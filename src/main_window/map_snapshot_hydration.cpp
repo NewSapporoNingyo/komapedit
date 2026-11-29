@@ -379,6 +379,12 @@ void normalize_cab_illuminance_preview_rows(MapModel& model) {
     }
 }
 
+static void hydrate_resource_list_comment(TableRow& row, const KvMapSnapshot& snapshot,
+                                         KvStringRef value) {
+    std::string comment = map_snapshot_string(snapshot, value);
+    if (!comment.empty()) row.resource_comments.push_back(std::move(comment));
+}
+
 std::vector<TableRow> hydrate_signal_aspect_rows(
     const KvMapSnapshot& snapshot) {
     std::vector<TableRow> rows;
@@ -427,6 +433,20 @@ std::vector<TableRow> hydrate_signal_aspect_rows(
             std::to_string(main_structure_key_count);
         row.cells["_signalGlareStructureKeyCount"] =
             std::to_string(glare_structure_key_count);
+        hydrate_resource_list_comment(row, snapshot, input.comment);
+        const KvSpan comments = input.glare_comments;
+        if (!map_snapshot_span_valid(comments, snapshot.string_ref_count) ||
+            (comments.count != 0 && !snapshot.string_refs)) {
+            throw std::runtime_error("Signal aspect snapshot has an invalid glare comment span");
+        }
+        if (comments.count != 0) {
+            if (row.resource_comments.empty()) row.resource_comments.emplace_back();
+            row.resource_comments.reserve(1 + static_cast<size_t>(comments.count));
+            for (std::uint64_t index = 0; index < comments.count; ++index) {
+                row.resource_comments.push_back(map_snapshot_string(
+                    snapshot, snapshot.string_refs[comments.offset + index]));
+            }
+        }
         apply_map_row_metadata(
             row, snapshot, input.metadata);
         rows.push_back(std::move(row));
@@ -947,6 +967,7 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
         row.cells["filePath"] = map_snapshot_string(snapshot, input.file_path);
         row.cells["resolvedFilePath"] = resolve_list_asset_path(
             snapshot, input.metadata, row.cells["filePath"]);
+        hydrate_resource_list_comment(row, snapshot, input.comment);
         apply_map_row_metadata(row, snapshot, input.metadata);
         model.structure_models.push_back(std::move(row));
     }
@@ -1063,6 +1084,7 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
         row.cells["bufferCount"] = raw_count == sound_source_counts.end()
             ? std::to_string(input.buffer_count) : map_snapshot_string(snapshot, raw_count->second);
         row.cells["is3D"] = input.is_3d ? "true" : "false";
+        hydrate_resource_list_comment(row, snapshot, input.comment);
         apply_map_row_metadata(row, snapshot, input.metadata);
         (input.is_3d ? model.sound_3d_list : model.sound_list).push_back(
             std::move(row));
@@ -1327,6 +1349,7 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
             row.cells[k_station_list_field_names[field]] =
                 map_snapshot_string(snapshot, input.fields[field]);
         }
+        hydrate_resource_list_comment(row, snapshot, input.comment);
         apply_map_row_metadata(row, snapshot, input.metadata);
         const std::string object_key = map_snapshot_string(snapshot, input.object_key);
         if (table_cell(row, "stationKey").empty()) row.cells["stationKey"] = object_key;

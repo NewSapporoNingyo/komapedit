@@ -313,6 +313,7 @@ void App::render_editable_list_table(
                  draft->secondary_row_deleted);
             const bool row_editable =
                 can_edit && !draft_deleted && !target_edit_id.empty();
+            const auto& comments = draft ? draft->comments : cached->resource_comments;
             const bool is_preview_model =
                 is_structure && model_preview_canvas_ &&
                 model_preview_canvas_->has_model() &&
@@ -443,6 +444,17 @@ void App::render_editable_list_table(
                     if (column == path_column && ImGui::IsItemHovered() &&
                         !resolved_path.empty()) {
                         ImGui::SetTooltip("%s", resolved_path.c_str());
+                    }
+                    if (display_field_index == 0 && !draft_deleted) {
+                        const auto& tooltip = secondary_row && comments.size() > 2
+                            ? (draft ? draft->glare_comment_tooltip : cached->glare_comment_tooltip)
+                            : resource_list_comment(comments, secondary_row ? 1 : 0);
+                        if (!tooltip.empty() && ImGui::IsItemHovered() && ImGui::BeginTooltip()) {
+                            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetFontSize() * 32.0f);
+                            ImGui::TextUnformatted(tooltip.c_str());
+                            ImGui::PopTextWrapPos();
+                            ImGui::EndTooltip();
+                        }
                     }
                     const char* popup_id =
                         is_station ? "##station_definition_context" : "##editable_list_context";
@@ -655,6 +667,42 @@ void App::render_editable_list_table(
                             return;
                         }
                         ImGui::EndDisabled();
+                    }
+                    if (display_field_index == 0) {
+                        ImGui::Separator();
+                        const auto render_comment_action = [&](const char* label_key, bool removing) {
+                            const auto kind = removing ? DeferredEditableListAction::Kind::DeleteComment
+                                                       : DeferredEditableListAction::Kind::EditComment;
+                            const auto queue_comment = [&](size_t index) {
+                                pending_editable_list_actions_.push_back(
+                                    {&edit, &spec, kind, logical_row, -1, secondary_row, column, index});
+                            };
+                            const std::string label = tr(label_key);
+                            if (secondary_row && comments.size() > 2) {
+                                if (ImGui::BeginMenu(label.c_str(),
+                                        row_editable && (!removing ||
+                                            !(draft ? draft->glare_comment_tooltip
+                                                    : cached->glare_comment_tooltip).empty()))) {
+                                    for (size_t index = 1; index < comments.size(); ++index) {
+                                        const std::string number = std::to_string(index);
+                                        if (ImGui::MenuItem(number.c_str(), nullptr, false,
+                                                !removing || !comments[index].empty())) {
+                                            queue_comment(index);
+                                        }
+                                    }
+                                    ImGui::EndMenu();
+                                }
+                            } else {
+                                const size_t index = secondary_row ? 1 : 0;
+                                if (ImGui::MenuItem(label.c_str(), nullptr, false,
+                                        row_editable &&
+                                        (!removing || !resource_list_comment(comments, index).empty()))) {
+                                    queue_comment(index);
+                                }
+                            }
+                        };
+                        render_comment_action("context.editable_list.edit_comment", false);
+                        render_comment_action("context.editable_list.delete_comment", true);
                     }
                     ImGui::EndPopup();
                 };

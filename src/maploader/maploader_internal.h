@@ -253,7 +253,14 @@ size_t scan_csv_fields(std::string_view line, bool stop_on_comment,
     return i;
 }
 
-std::vector<std::string> parse_comma_separated_fields(const std::string& line, bool stop_on_inline_comment);
+struct ResourceListLine {
+    std::vector<std::string> fields;
+    std::string comment;
+};
+ResourceListLine parse_resource_list_line(std::string_view line);
+std::string replace_resource_list_comment(std::string_view line,
+                                          size_t comment_start,
+                                          std::string_view content);
 std::string strip_ini_comment_copy(const std::string& line);
 std::string trim_matching_quotes(std::string text);
 enum class SoundBufferCountKind { Omitted, Valid, Invalid };
@@ -466,6 +473,7 @@ struct StructureModel {
     std::string file_path;
     size_t source_file_index = k_no_source_ref;
     EditSourceRef edit_ref;
+    std::string comment;
 };
 
 struct SoundListEntry {
@@ -475,6 +483,7 @@ struct SoundListEntry {
     bool is_3d = false;
     size_t source_file_index = k_no_source_ref;
     EditSourceRef edit_ref;
+    std::string comment;
 };
 
 struct OtherTrainDefinition {
@@ -554,18 +563,16 @@ struct SectionSpeedLimit {
     EditSourceRef edit_ref;
 };
 
-struct SignalAspect {
-    std::string signal_aspect_key;
-    std::vector<std::string> structure_keys;
-    size_t main_structure_key_count = 0;
-    EditSourceRef edit_ref;
-};
-
 struct SignalAspectSourceValues {
     std::string signal_aspect_key;
     std::vector<std::string> structure_keys;
     size_t main_structure_key_count = 0;
-    size_t glare_row_count = 0;
+    std::string comment;
+    std::vector<std::string> glare_comments;
+};
+
+struct SignalAspect : SignalAspectSourceValues {
+    EditSourceRef edit_ref;
 };
 
 struct SignalPut {
@@ -799,6 +806,7 @@ struct StationListEntry {
     std::array<std::string, 13> fields{};
     int order = 0;
     EditSourceRef edit_ref;
+    std::string comment;
 };
 
 inline constexpr std::array<const char*, 13> k_station_list_field_names = {
@@ -1251,6 +1259,8 @@ std::string signal_aspect_structure_key_field_name(size_t zero_based_index);
 bool parse_signal_aspect_structure_key_field_name(
     const std::string& field_name,
     size_t& zero_based_index);
+std::string glare_comment_field_name(size_t zero_based_index);
+bool parse_glare_comment_field_name(const std::string& field_name, size_t& zero_based_index);
 struct MapEditChange;
 std::string build_signal_aspect_statement(
     const MapEditChange& change,

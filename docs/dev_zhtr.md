@@ -108,7 +108,7 @@ ctest --test-dir build --output-on-failure
 
 | 區域 | 主要檔案與職責 |
 | --- | --- |
-| 地圖公開 ABI | `include/maploader.h`、`include/maploader_snapshot.h`：API v13 / 地圖快照 v9 函式、定寬 POD 快照、Scenario v2 快照與 v2 直寫草稿、編輯批次、報告、跨度、所有權、版本與結構尺寸 |
+| 地圖公開 ABI | `include/maploader.h`、`include/maploader_snapshot.h`：API v14 / 地圖快照 v10 函式、定寬 POD 快照、Scenario v2 快照與 v2 直寫草稿、編輯批次、報告、跨度、所有權、版本與結構尺寸 |
 | 地圖生命週期 | `src/maploader/maploader.cpp`：C ABI 入口、控制代碼、重建、分派、原始碼讀取與邊界錯誤處理 |
 | 地圖狀態 | `maploader_internal.h`：`MapContext`、剖析列、原始碼範圍、Include 堆疊、編輯引用、報告與計時 |
 | 剖析 | `maploader_core.cpp`、`maploader_parser.cpp`、`text_decoder.cpp/.h`：陳述式、值、Include、變數、編碼、原始碼錨點、唯一性檢查 |
@@ -588,7 +588,7 @@ App / MapModel
 - 使用 C++17，優先採用 RAII、標準容器、`std::filesystem` 和職責單一的輔助函式。
 - 保持 `UNICODE`、`_UNICODE`、`NOMINMAX` 和 `WIN32_LEAN_AND_MEAN` 定義。
 - 公開 C ABI 使用定寬 POD 和明確的記憶體所有權；在邊界捕捉例外，DLL 配置的記憶體由配對函式釋放。
-- EXE 要求 maploader API v13、地圖快照 v9 和 model-loader API v2 精確符合。`kv_load_map_ex()` 是唯一地圖載入入口；`KvScenarioSnapshot` 和 `KvScenarioEditDocument` 使用 v2。地圖、場景幾何、編輯目標和報告分別管理版本與結構尺寸。
+- EXE 要求 maploader API v14、地圖快照 v10 和 model-loader API v2 精確符合。`kv_load_map_ex()` 是唯一地圖載入入口；`KvScenarioSnapshot` 和 `KvScenarioEditDocument` 使用 v2。地圖、場景幾何、編輯目標和報告分別管理版本與結構尺寸。
 - ABI 輸入是呼叫期間檢視；巢狀快照由控制代碼持有，按公開標頭檔規定在幾何重建、編輯、重設、重剖析或釋放時失效。Scenario 快照獨立配置，由 `kv_free_scenario_snapshot()` 釋放。
 - 公開 ABI 變更須明確版本/結構尺寸策略，同步 EXE、DLL 和呼叫端，並記錄所有權與有效期。
 

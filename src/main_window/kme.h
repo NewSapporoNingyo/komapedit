@@ -474,6 +474,7 @@ struct TableRow {
     std::map<std::string, std::string> cells;
     std::string edit_id;
     EditSourceInfo source;
+    std::vector<std::string> resource_comments;
 };
 
 struct TableColumnDef {
@@ -502,6 +503,8 @@ struct CachedTableRow {
     size_t repeater_chain_begin_index = 0;
     size_t repeater_chain_begin_count = 1;
     bool invalid_track_key = false;
+    std::vector<std::string> resource_comments;
+    std::string glare_comment_tooltip;
 };
 
 struct CachedRepeaterRow : CachedTableRow {
@@ -1713,6 +1716,9 @@ struct EditableListDraftRow {
     size_t original_secondary_structure_field_count = 0;
     bool secondary_row_deleted = false;
     bool secondary_row_added = false;
+    std::vector<std::string> original_comments;
+    std::vector<std::string> comments;
+    std::string glare_comment_tooltip;
 };
 
 struct EditableListEditState {
@@ -1771,6 +1777,8 @@ struct DeferredEditableListAction {
         AppendSignalCell,
         RemoveLastSignalCell,
         TrimSignalCells,
+        EditComment,
+        DeleteComment,
     };
     EditableListEditState* edit = nullptr;
     const EditableListSpec* spec = nullptr;
@@ -1779,8 +1787,20 @@ struct DeferredEditableListAction {
     int field_column = -1;
     bool select_secondary = false;
     int display_column = -1;
+    size_t comment_index = 0;
 };
 
+struct EditableListCommentDialog {
+    EditableListEditState* edit;
+    std::string edit_id;
+    size_t comment_index;
+    std::string text;
+    bool popup_requested = true;
+};
+
+const std::string& resource_list_comment(const std::vector<std::string>& comments,
+                                         size_t index);
+std::string make_glare_comment_tooltip(const std::vector<std::string>& comments);
 bool editable_list_row_has_draft(const EditableListDraftRow& row);
 const std::string& editable_list_row_identity(const EditableListDraftRow& row);
 std::string editable_list_field_name(const EditableListSpec& spec,
@@ -1801,6 +1821,7 @@ bool build_editable_list_pending_changes(
     const EditableListSpec& spec,
     const std::vector<EditableListDraftRow>& rows,
     const std::map<std::string, MapElementPendingChange>& existing_changes,
+    const std::map<std::string, MapElementPreviewSnapshot>& original_rows,
     std::map<std::string, MapElementPendingChange>& candidate_changes,
     std::string& error_message);
 
@@ -2083,6 +2104,7 @@ private:
     // table/popup is rendering, executed after EndTable() so draft vectors are
     // never mutated mid-render.
     std::vector<DeferredEditableListAction> pending_editable_list_actions_;
+    std::optional<EditableListCommentDialog> editable_list_comment_dialog_;
     std::optional<SignalAspectColumnConfirmation> signal_aspect_column_confirmation_;
     NewElementWizardState new_element_wizard_;
     NewFileWizardState new_file_wizard_;
@@ -2677,6 +2699,9 @@ private:
     bool append_empty_list_row_draft(EditableListEditState& edit,
                                      const EditableListSpec& spec);
     void run_pending_editable_list_actions();
+    void start_editable_list_comment_action(const DeferredEditableListAction& action);
+    bool finish_editable_list_comment_dialog(bool accept);
+    void render_editable_list_comment_dialog();
     bool clear_editable_list_cell(EditableListEditState& edit,
                                   const EditableListSpec& spec,
                                   int visible_row, int column);

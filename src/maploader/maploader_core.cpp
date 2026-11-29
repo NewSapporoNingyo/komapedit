@@ -432,18 +432,115 @@ const Value& arg_or_null(const std::vector<Value>& values, size_t index) {
     return index < values.size() ? values[index] : null_value;
 }
 
-std::vector<std::string> parse_comma_separated_fields(
-    const std::string& line, bool stop_on_inline_comment) {
-    std::vector<std::string> fields;
+namespace {
+
+constexpr std::string_view k_resource_comment_prefix = "#--kme--comment:\"";
+constexpr std::string_view k_line_break_or_nul("\r\n\0", 3);
+
+struct ResourceCommentSuffix {
+    size_t begin = std::string_view::npos;
+    size_t end = 0;
+    std::string content;
+};
+
+std::optional<std::string> decode_resource_comment(std::string_view encoded) {
+    std::string decoded;
+    decoded.reserve(encoded.size());
+    for (size_t i = 0; i < encoded.size(); ++i) {
+        char ch = encoded[i];
+        if (ch == '\\') {
+            ++i;
+            if (i == encoded.size() || (encoded[i] != '\\' && encoded[i] != '"')) {
+                return std::nullopt;
+            }
+            ch = encoded[i];
+        } else if (ch == '"' || k_line_break_or_nul.find(ch) != std::string_view::npos) {
+            return std::nullopt;
+        }
+        decoded.push_back(ch);
+    }
+    return decoded;
+}
+
+ResourceCommentSuffix parse_resource_comment_suffix(std::string_view tail) {
+    ResourceCommentSuffix result;
+    while (!tail.empty()) {
+        while (!tail.empty() && (tail.back() == ' ' || tail.back() == '\t')) {
+            tail.remove_suffix(1);
+        }
+        const size_t begin = tail.rfind(k_resource_comment_prefix);
+        if (begin == std::string_view::npos ||
+            tail.size() <= begin + k_resource_comment_prefix.size() || tail.back() != '"') {
+            break;
+        }
+        const size_t content_start = begin + k_resource_comment_prefix.size();
+        auto decoded = decode_resource_comment(
+            tail.substr(content_start, tail.size() - content_start - 1));
+        if (!decoded) break;
+        if (result.begin == std::string_view::npos) {
+            result.end = tail.size();
+            result.content = std::move(*decoded);
+        }
+        result.begin = begin;
+        tail = tail.substr(0, begin);
+    }
+    return result;
+}
+
+} // namespace
+
+ResourceListLine parse_resource_list_line(std::string_view line) {
+    ResourceListLine result;
     std::string field;
-    const size_t stop = scan_csv_fields(line, stop_on_inline_comment,
+    const size_t stop = scan_csv_fields(line, true,
         [&](char ch) { field.push_back(ch); },
         [&](std::string_view) {
-            fields.push_back(trim_field_copy(field));
+            result.fields.push_back(trim_field_copy(field));
             field.clear();
         });
-    if (stop != line.size() && fields.size() == 1 && fields.front().empty()) fields.clear();
-    return fields;
+    if (stop != line.size()) {
+        if (result.fields.size() == 1 && result.fields.front().empty()) {
+            result.fields.clear();
+        } else {
+            result.comment = parse_resource_comment_suffix(line.substr(stop)).content;
+        }
+    }
+    return result;
+}
+
+std::string replace_resource_list_comment(std::string_view line,
+                                          size_t comment_start,
+                                          std::string_view content) {
+    if (content.find_first_of(k_line_break_or_nul) != std::string_view::npos) {
+        throw std::runtime_error("Resource list comment must be a single line without NUL");
+    }
+    const ResourceCommentSuffix suffix = parse_resource_comment_suffix(line.substr(comment_start));
+    const bool has_marker = suffix.begin != std::string_view::npos;
+    if (content.empty()) {
+        std::string result(line);
+        if (has_marker) {
+            size_t start = comment_start + suffix.begin;
+            if (start != 0 && line[start - 1] == ' ') --start;
+            result.erase(start, comment_start + suffix.end - start);
+        }
+        return result;
+    }
+    if (content == suffix.content) return std::string(line);
+
+    std::string marker(k_resource_comment_prefix);
+    for (char ch : content) {
+        if (ch == '\\' || ch == '"') marker.push_back('\\');
+        marker.push_back(ch);
+    }
+    marker.push_back('"');
+    std::string result(line);
+    if (has_marker) {
+        result.replace(comment_start + suffix.begin, suffix.end - suffix.begin, marker);
+    } else {
+        result.push_back(' ');
+        result += marker;
+    }
+    return result;
 }
 
 std::string strip_ini_comment_copy(const std::string& line) {
@@ -866,8 +963,7 @@ SignalAspectSourceValues parse_signal_aspect_source_values(
             source_text.substr(pos, content_end - pos);
         const std::string trimmed = trim_field_copy(line);
         if (!trimmed.empty() && trimmed[0] != '#') {
-            std::vector<std::string> fields =
-                parse_comma_separated_fields(line, true);
+            auto [fields, comment] = parse_resource_list_line(line);
             if (!fields.empty()) {
                 if (!has_main_row) {
                     if (fields[0].empty()) {
@@ -876,12 +972,13 @@ SignalAspectSourceValues parse_signal_aspect_source_values(
                     }
                     result.signal_aspect_key = fields[0];
                     result.main_structure_key_count = fields.size() - 1;
+                    result.comment = std::move(comment);
                     has_main_row = true;
                 } else if (!fields[0].empty()) {
                     throw std::runtime_error(
                         "Signal aspect source block contains multiple main rows");
                 } else {
-                    ++result.glare_row_count;
+                    result.glare_comments.push_back(std::move(comment));
                 }
                 for (size_t field = 1; field < fields.size(); ++field) {
                     result.structure_keys.push_back(fields[field]);
@@ -901,10 +998,9 @@ std::string signal_aspect_structure_key_field_name(size_t zero_based_index) {
     return "structureKey" + std::to_string(zero_based_index + 1);
 }
 
-bool parse_signal_aspect_structure_key_field_name(
-    const std::string& field_name,
+static bool parse_numbered_resource_field(
+    std::string_view field_name, std::string_view prefix,
     size_t& zero_based_index) {
-    constexpr std::string_view prefix = "structureKey";
     if (field_name.size() <= prefix.size() ||
         field_name.compare(0, prefix.size(), prefix) != 0) {
         return false;
@@ -922,6 +1018,20 @@ bool parse_signal_aspect_structure_key_field_name(
     if (value == 0) return false;
     zero_based_index = value - 1;
     return true;
+}
+
+bool parse_signal_aspect_structure_key_field_name(
+    const std::string& field_name, size_t& zero_based_index) {
+    return parse_numbered_resource_field(field_name, "structureKey", zero_based_index);
+}
+
+std::string glare_comment_field_name(size_t zero_based_index) {
+    return "glareComment" + std::to_string(zero_based_index + 1);
+}
+
+bool parse_glare_comment_field_name(const std::string& field_name, size_t& zero_based_index) {
+    return parse_numbered_resource_field(field_name, "glareComment", zero_based_index) &&
+        field_name[sizeof("glareComment") - 1] != '0';
 }
 
 bool value_equal(const Value& a, const Value& b) {

@@ -540,6 +540,11 @@ bool App::apply_local_preview_change(const MapElementPendingChange& change,
     // later Apply. Mirror the backend reset before applying its sparse fields.
     row = original_edit_rows_.at(change.edit_id).row;
     for (const auto& field : change.field_changes) {
+        if (field.first == "comment") {
+            row.resource_comments.clear();
+            if (!field.second.empty()) row.resource_comments.push_back(field.second);
+            continue;
+        }
         set_inspector_row_field_value(
             row, change.row_kind, field.first, field.second,
             model_.distance_origin);

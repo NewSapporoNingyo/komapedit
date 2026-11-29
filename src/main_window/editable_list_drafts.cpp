@@ -73,13 +73,31 @@
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
+const std::string& resource_list_comment(const std::vector<std::string>& comments,
+                                         size_t index) {
+    static const std::string empty;
+    return index < comments.size() ? comments[index] : empty;
+}
+
+std::string make_glare_comment_tooltip(const std::vector<std::string>& comments) {
+    std::string tooltip;
+    if (comments.size() <= 2) return tooltip;
+    for (size_t index = 1; index < comments.size(); ++index) {
+        if (comments[index].empty()) continue;
+        if (!tooltip.empty()) tooltip += '\n';
+        tooltip += std::to_string(index) + ". " + comments[index];
+    }
+    return tooltip;
+}
+
 bool editable_list_row_has_draft(const EditableListDraftRow& row) {
     return row.inserted || row.deleted || row.secondary_row_deleted ||
         row.secondary_row_added ||
         row.payload_edit_id != row.target_edit_id ||
         row.primary_structure_field_count != row.original_primary_structure_field_count ||
         row.secondary_structure_field_count != row.original_secondary_structure_field_count ||
-        row.values != row.original_values;
+        row.values != row.original_values ||
+        row.comments != row.original_comments;
 }
 
 std::optional<ResourceListKind> resource_list_kind_for_edit_spec(
@@ -105,6 +123,15 @@ const std::string& editable_list_row_identity(const EditableListDraftRow& row) {
 }
 
 namespace {
+std::string resource_list_comment_field(size_t index) {
+    return index == 0 ? "comment" : "glareComment" + std::to_string(index);
+}
+
+void set_resource_list_comment(EditableListDraftRow& row, size_t index, std::string value) {
+    row.comments[index] = std::move(value);
+    if (index != 0) row.glare_comment_tooltip = make_glare_comment_tooltip(row.comments);
+}
+
 EditableListDraftRow make_inserted_list_draft(
     EditableListEditState& edit, const EditableListSpec& spec,
     const std::map<std::string, MapElementPendingChange>& pending,
@@ -127,6 +154,8 @@ EditableListDraftRow make_inserted_list_draft(
         row.values.assign(spec.field_count, {});
     }
     row.original_values = row.values;
+    row.comments.emplace_back();
+    row.original_comments = row.comments;
     return row;
 }
 } // namespace
@@ -169,6 +198,8 @@ bool move_editable_list_draft_row(
     std::swap(left.payload_column, right.payload_column);
     std::swap(left.payload_raw_statement, right.payload_raw_statement);
     std::swap(left.values, right.values);
+    std::swap(left.comments, right.comments);
+    std::swap(left.glare_comment_tooltip, right.glare_comment_tooltip);
     std::swap(left.resolved_path, right.resolved_path);
     std::swap(left.primary_structure_field_count,
               right.primary_structure_field_count);
@@ -249,6 +280,7 @@ bool build_editable_list_pending_changes(
     const EditableListSpec& spec,
     const std::vector<EditableListDraftRow>& rows,
     const std::map<std::string, MapElementPendingChange>& existing_changes,
+    const std::map<std::string, MapElementPreviewSnapshot>& original_rows,
     std::map<std::string, MapElementPendingChange>& candidate_changes,
     std::string& error_message) {
     candidate_changes = existing_changes;
@@ -284,6 +316,11 @@ bool build_editable_list_pending_changes(
     };
     const auto append_insert_fields = [&](MapElementPendingChange& change,
                                           const EditableListDraftRow& row) {
+        for (size_t index = 0; index < row.comments.size(); ++index) {
+            if (!row.comments[index].empty()) {
+                change.field_changes[resource_list_comment_field(index)] = row.comments[index];
+            }
+        }
         // A replayed insert describes the final block. A glare row removed
         // after Apply still has draft cells, but never existed on disk.
         if (!spec.numbered_structure_key_fields) {
@@ -462,6 +499,27 @@ bool build_editable_list_pending_changes(
             // Complete shape counts also describe glare creation/removal.
             // Do not replay addGlare/deleteGlare against the disk baseline:
             // that baseline may still contain a glare deleted in memory.
+            if (!pending_insert) {
+                const auto original = original_rows.find(row.target_edit_id);
+                const auto& baseline = original == original_rows.end()
+                    ? row.original_comments : original->second.row.resource_comments;
+                change.field_changes.erase("comment");
+                for (auto field = change.field_changes.lower_bound("glareComment");
+                     field != change.field_changes.end() &&
+                     field->first.compare(0, sizeof("glareComment") - 1, "glareComment") == 0;) {
+                    field = change.field_changes.erase(field);
+                }
+                for (size_t index = 0; index < row.comments.size(); ++index) {
+                    if (!change.replacement_statement.empty() ||
+                        row.comments[index] != resource_list_comment(baseline, index)) {
+                        change.field_changes[resource_list_comment_field(index)] = row.comments[index];
+                    }
+                }
+                if (change.field_changes.empty() && change.replacement_statement.empty()) {
+                    candidate_changes.erase(row.target_edit_id);
+                    continue;
+                }
+            }
         }
         candidate_changes[row.target_edit_id] = std::move(change);
     }
@@ -553,6 +611,10 @@ bool App::initialize_editable_list_draft_rows(EditableListEditState& edit,
             }
         }
         row.original_values = row.values;
+        row.comments = cached.resource_comments;
+        if (row.comments.empty()) row.comments.emplace_back();
+        row.original_comments = row.comments;
+        row.glare_comment_tooltip = cached.glare_comment_tooltip;
         row.resolved_path = cached.open_path;
         row.primary_structure_field_count =
             cached.primary_structure_field_count;
@@ -614,6 +676,7 @@ void App::discard_all_editable_list_drafts() {
     clear_creator_message_drafts();
     signal_aspect_column_confirmation_.reset();
     pending_editable_list_actions_.clear();
+    editable_list_comment_dialog_.reset();
     station_definition_edit_ = EditableListEditState{};
     structure_model_edit_ = EditableListEditState{};
     signal_aspect_edit_ = EditableListEditState{};
@@ -676,8 +739,70 @@ void App::run_pending_editable_list_actions() {
             request_signal_aspect_column_action(SignalAspectColumnAction::TrimTrailing,
                 action.visible_row, action.select_secondary);
             break;
+        case DeferredEditableListAction::Kind::EditComment:
+        case DeferredEditableListAction::Kind::DeleteComment:
+            start_editable_list_comment_action(action);
+            break;
         }
     }
+}
+
+void App::start_editable_list_comment_action(const DeferredEditableListAction& action) {
+    EditableListEditState& edit = *action.edit;
+    const EditableListSpec& spec = *action.spec;
+    commit_editable_list_active_edit(edit, spec);
+    if (!initialize_editable_list_draft_rows(edit, spec) ||
+        action.visible_row < 0 || static_cast<size_t>(action.visible_row) >= edit.rows.size()) return;
+    auto& row = edit.rows[static_cast<size_t>(action.visible_row)];
+    if (row.deleted || action.comment_index >= row.comments.size()) return;
+    if (action.kind == DeferredEditableListAction::Kind::DeleteComment) {
+        set_resource_list_comment(row, action.comment_index, {});
+    } else {
+        editable_list_comment_dialog_ = EditableListCommentDialog{
+            &edit, editable_list_row_identity(row), action.comment_index, row.comments[action.comment_index]};
+    }
+}
+
+bool App::finish_editable_list_comment_dialog(bool accept) {
+    auto dialog = std::move(*editable_list_comment_dialog_);
+    editable_list_comment_dialog_.reset();
+    if (!accept) return false;
+    auto& rows = dialog.edit->rows;
+    const auto row = std::find_if(rows.begin(), rows.end(), [&](const EditableListDraftRow& candidate) {
+        return editable_list_row_identity(candidate) == dialog.edit_id;
+    });
+    if (row == rows.end() || row->deleted || dialog.comment_index >= row->comments.size()) return false;
+    set_resource_list_comment(*row, dialog.comment_index, std::move(dialog.text));
+    return true;
+}
+
+void App::render_editable_list_comment_dialog() {
+    constexpr const char* popup_id = "###ResourceListComment";
+    if (!editable_list_comment_dialog_ && !ImGui::IsPopupOpen(popup_id)) return;
+    const std::string title = tr("context.editable_list.edit_comment") + popup_id;
+    const bool focus_input = editable_list_comment_dialog_ && editable_list_comment_dialog_->popup_requested;
+    if (focus_input) {
+        ImGui::OpenPopup(title.c_str());
+        editable_list_comment_dialog_->popup_requested = false;
+    }
+    if (!ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    if (editable_list_comment_dialog_) {
+        if (focus_input) ImGui::SetKeyboardFocusHere();
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 28.0f);
+        const bool submitted = ImGui::InputText("##comment", &editable_list_comment_dialog_->text,
+                                                ImGuiInputTextFlags_EnterReturnsTrue);
+        const bool confirm = ImGui::Button(tr("button.ok").c_str()) || submitted;
+        ImGui::SameLine();
+        const bool cancel = ImGui::Button(tr("button.cancel").c_str()) ||
+            ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+        if (confirm || cancel) {
+            finish_editable_list_comment_dialog(confirm);
+            ImGui::CloseCurrentPopup();
+        }
+    } else {
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
 }
 
 bool App::move_editable_list_row(EditableListEditState& edit,
@@ -998,6 +1123,8 @@ bool App::delete_editable_list_secondary_row(
         row.secondary_structure_field_count == 0) {
         return false;
     }
+    row.comments.resize(1);
+    row.glare_comment_tooltip.clear();
     if (row.secondary_row_added) {
         if (row.values.size() < row.secondary_structure_field_count) return false;
         row.values.resize(
@@ -1037,6 +1164,7 @@ bool App::add_editable_list_secondary_row(
         row.values.size() + row.primary_structure_field_count);
     row.secondary_structure_field_count = row.primary_structure_field_count;
     row.secondary_row_added = true;
+    row.comments.emplace_back();
     edit.selected_row = visible_row;
     edit.selected_secondary_row = true;
     rebuild_editable_list_display_rows(edit, spec);
@@ -1120,7 +1248,7 @@ void App::apply_editable_list_drafts(EditableListEditState& edit,
     std::map<std::string, MapElementPendingChange> candidate;
     std::string error;
     if (!build_editable_list_pending_changes(
-            spec, edit.rows, pending_edit_changes_, candidate, error)) {
+            spec, edit.rows, pending_edit_changes_, original_edit_rows_, candidate, error)) {
         KME_ADD_LOG("[error]" + std::string(spec.row_kind) +
                 " apply blocked: " + error);
         set_program_status("status.edit.pending");

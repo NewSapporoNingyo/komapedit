@@ -306,11 +306,23 @@ void changed_cab_illuminance_value(SemanticWriter& out,
     }
 }
 
+void write_resource_list_comment(SemanticWriter& out, const KvMapSnapshot& snapshot,
+                                 KvStringRef comment, const MapEditChange* change) {
+    if (const auto* edited = changed_field(change, "comment")) {
+        field(out, "comment", *edited);
+    } else if (change && !change->replacement_statement.empty()) {
+        field(out, "comment", parse_resource_list_line(change->replacement_statement).comment);
+    } else {
+        field(out, "comment", text(snapshot, comment));
+    }
+}
+
 void write_structure_model(SemanticWriter& out, const KvMapSnapshot& snapshot,
                            const KvStructureModelRow& row,
                            const MapEditChange* change = nullptr) {
     field(out, "structureKey", changed_string(snapshot, change, "structureKey", row.structure_key));
     field(out, "filePath", changed_string(snapshot, change, "filePath", row.file_path));
+    write_resource_list_comment(out, snapshot, row.comment, change);
 }
 
 void write_sound_list(SemanticWriter& out, const KvMapSnapshot& snapshot,
@@ -327,6 +339,7 @@ void write_sound_list(SemanticWriter& out, const KvMapSnapshot& snapshot,
     field(out, "filePath", changed_string(snapshot, change, "filePath", row.file_path));
     field(out, "bufferCount", static_cast<std::int64_t>(buffer_count));
     field(out, "is3D", row.is_3d != 0);
+    write_resource_list_comment(out, snapshot, row.comment, change);
 }
 
 void write_structure_put(SemanticWriter& out, const KvMapSnapshot& snapshot,
@@ -670,6 +683,7 @@ void write_station_list(SemanticWriter& out, const KvMapSnapshot& snapshot,
         out.label("field");
         out.string(value);
     }
+    write_resource_list_comment(out, snapshot, row.comment, change);
 }
 
 void write_signal_aspect_values(
@@ -691,6 +705,10 @@ void write_signal_aspect_values(
         out.string(normalized_signal_aspect_edit_value(
             values.structure_keys[index], field_name, false));
     }
+    field(out, "comment", values.comment);
+    out.label("glareComments");
+    out.signed_integer(static_cast<std::int64_t>(values.glare_comments.size()));
+    for (const std::string& comment : values.glare_comments) out.string(comment);
 }
 
 void write_signal_aspect(SemanticWriter& out,
@@ -699,6 +717,7 @@ void write_signal_aspect(SemanticWriter& out,
     SignalAspectSourceValues values;
     values.signal_aspect_key = text(snapshot, row.signal_aspect_key);
     values.main_structure_key_count = row.metadata.reserved;
+    values.comment = text(snapshot, row.comment);
     if (!span_valid(row.structure_keys, snapshot.string_ref_count) ||
         (row.structure_keys.count != 0 && !snapshot.string_refs)) {
         throw std::runtime_error(
@@ -712,6 +731,33 @@ void write_signal_aspect(SemanticWriter& out,
             snapshot,
             snapshot.string_refs[
                 row.structure_keys.offset + index]));
+    }
+    if (!span_valid(row.glare_comments, snapshot.string_ref_count) ||
+        (row.glare_comments.count != 0 && !snapshot.string_refs)) {
+        throw std::runtime_error("typed snapshot Signal glare comment span is out of bounds");
+    }
+    values.glare_comments.reserve(static_cast<size_t>(row.glare_comments.count));
+    for (std::uint64_t index = 0; index < row.glare_comments.count; ++index) {
+        values.glare_comments.push_back(
+            text(snapshot, snapshot.string_refs[row.glare_comments.offset + index]));
+    }
+    write_signal_aspect_values(out, std::move(values));
+}
+
+void write_expected_signal_aspect(SemanticWriter& out, SignalAspectSourceValues values,
+                                  const SignalAspectSourceValues& source,
+                                  const MapEditChange& change) {
+    const auto* comment = changed_field(&change, "comment");
+    values.comment = comment ? *comment : source.comment;
+    for (size_t index = 0; index < values.glare_comments.size(); ++index) {
+        const auto edited = change.field_changes.find(glare_comment_field_name(index));
+        if (edited != change.field_changes.end()) {
+            values.glare_comments[index] = edited->second;
+        } else if (index < source.glare_comments.size()) {
+            values.glare_comments[index] = source.glare_comments[index];
+        } else {
+            values.glare_comments[index].clear();
+        }
     }
     write_signal_aspect_values(out, std::move(values));
 }
@@ -800,7 +846,7 @@ void reject_unknown_target_fields(const SemanticElementSnapshot& target,
                                   const MapEditChange& change) {
     std::set<std::string> allowed;
     if (target.row_kind == "structure.model") {
-        allowed = {"structureKey", "filePath"};
+        allowed = {"structureKey", "filePath", "comment"};
     } else if (target.row_kind == "structure.put") {
         allowed = {"distance", "method", "structureKey", "trackKey", "x", "y", "z",
                    "rx", "ry", "rz", "tilt", "span"};
@@ -865,13 +911,13 @@ void reject_unknown_target_fields(const SemanticElementSnapshot& target,
         allowed = {"stationKey", "stationName", "arrivalTime", "depertureTime",
                    "stoppageTime", "defaultTime", "signalFlag", "alightingTime",
                    "passengers", "arrivalSoundKey", "depertureSoundKey",
-                   "doorReopen", "stuckInDoor"};
+                   "doorReopen", "stuckInDoor", "comment"};
     } else if (target.row_kind == "sound.list" ||
                target.row_kind == "sound3D.list") {
-        allowed = {"soundKey", "filePath", "bufferCount"};
+        allowed = {"soundKey", "filePath", "bufferCount", "comment"};
     } else if (target.row_kind == "signal.aspect") {
         for (const auto& input : change.field_changes) {
-            if (input.first == "signalAspectKey" ||
+            if (input.first == "comment" || input.first == "signalAspectKey" ||
                 input.first == "deleteGlare" ||
                 input.first == "addGlare" ||
                 input.first == "mainStructureKeyCount" ||
@@ -880,7 +926,8 @@ void reject_unknown_target_fields(const SemanticElementSnapshot& target,
             }
             size_t key_index = 0;
             if (!parse_signal_aspect_structure_key_field_name(
-                    input.first, key_index)) {
+                    input.first, key_index) &&
+                !parse_glare_comment_field_name(input.first, key_index)) {
                 throw std::runtime_error(
                     "unsupported semantic edit field " + input.first +
                     " for " + target.row_kind);
@@ -1470,9 +1517,16 @@ std::string expected_target_semantic(MapContext& ctx,
         write_section_row(out, snapshot, row, begins ? "signalIndices" : "speeds", &change);
     } else if (target.row_kind == "signal.aspect") {
         row_at(snapshot.signal_aspects, snapshot.signal_aspect_count, target.row_index);
-        const EditSourceRef ref = ctx.signal_aspects[target.row_index].edit_ref;
-        const std::string rebuilt = build_signal_aspect_statement(change, ctx.parsed_statements[ref.statement_index]);
-        write_signal_aspect_values(out, parse_signal_aspect_source_values(rebuilt));
+        const SignalAspect& source = ctx.signal_aspects[target.row_index];
+        const std::string rebuilt =
+            build_signal_aspect_statement(change, ctx.parsed_statements[source.edit_ref.statement_index]);
+        auto values = parse_signal_aspect_source_values(rebuilt);
+        if (change.replacement_statement.empty()) {
+            write_expected_signal_aspect(out, std::move(values), source, change);
+        } else {
+            write_expected_signal_aspect(out, std::move(values),
+                parse_signal_aspect_source_values(change.replacement_statement), change);
+        }
     } else {
         throw std::runtime_error("unsupported semantic edit target: " + target.row_kind);
     }
@@ -1535,8 +1589,7 @@ std::vector<std::string> resource_list_insert_fields(
     const MapEditChange& change) {
     const std::string statement = build_insert_statement(change);
     const size_t line_end = statement.find_first_of("\r\n");
-    return parse_comma_separated_fields(
-        statement.substr(0, line_end), true);
+    return parse_resource_list_line(std::string_view(statement).substr(0, line_end)).fields;
 }
 
 std::string expected_resource_list_content_insert_semantic(
@@ -1545,12 +1598,14 @@ std::string expected_resource_list_content_insert_semantic(
     SemanticWriter out;
     if (change.row_kind == "signal.aspect") {
         begin_element(out, target.file_path, "signal.aspects");
-        write_signal_aspect_values(
-            out, parse_signal_aspect_source_values(build_insert_statement(change)));
+        write_expected_signal_aspect(out,
+            parse_signal_aspect_source_values(build_insert_statement(change)), {}, change);
         return out.take();
     }
 
     const std::vector<std::string> fields = resource_list_insert_fields(change);
+    const auto* comment = changed_field(&change, "comment");
+    const std::string_view comment_text = comment ? std::string_view(*comment) : std::string_view{};
     if (change.row_kind == "structure.model") {
         if (fields.size() != k_structure_list_field_names.size()) {
             throw std::runtime_error("Structure List insert has an invalid field count");
@@ -1558,6 +1613,7 @@ std::string expected_resource_list_content_insert_semantic(
         begin_element(out, target.file_path, "structure.models");
         field(out, "structureKey", fields[0]);
         field(out, "filePath", fields[1]);
+        field(out, "comment", comment_text);
         return out.take();
     }
     if (change.row_kind == "sound.list" || change.row_kind == "sound3D.list") {
@@ -1570,6 +1626,7 @@ std::string expected_resource_list_content_insert_semantic(
         field(out, "bufferCount", static_cast<std::int64_t>(
             parse_sound_buffer_count(fields[2]).value));
         field(out, "is3D", change.row_kind == "sound3D.list");
+        field(out, "comment", comment_text);
         return out.take();
     }
     if (change.row_kind == "station.list") {
@@ -1582,6 +1639,7 @@ std::string expected_resource_list_content_insert_semantic(
             out.label("field");
             out.string(field_value);
         }
+        field(out, "comment", comment_text);
         return out.take();
     }
     throw std::runtime_error(

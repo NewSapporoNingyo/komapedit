@@ -120,7 +120,7 @@ foreach ($size in 16, 20, 24, 28, 32, 40, 48, 64, 80) {
 
 | 区域 | 主要文件与职责 |
 | --- | --- |
-| 地图公共 ABI | `include/maploader.h`、`include/maploader_snapshot.h`：API v13 / 地图快照 v9 函数、定宽 POD 快照、Scenario v2 快照与 v2 直写草稿、编辑批次、报告、跨度、所有权、版本与结构尺寸 |
+| 地图公共 ABI | `include/maploader.h`、`include/maploader_snapshot.h`：API v14 / 地图快照 v10 函数、定宽 POD 快照、Scenario v2 快照与 v2 直写草稿、编辑批次、报告、跨度、所有权、版本与结构尺寸 |
 | 地图生命周期 | `src/maploader/maploader.cpp`：C ABI 入口、句柄、重建、分发、源码读取与边界错误处理 |
 | 地图状态 | `maploader_internal.h`：`MapContext`、解析行、源码跨度、Include 栈、编辑引用、报告与计时 |
 | 解析 | `maploader_core.cpp`、`maploader_parser.cpp`、`text_decoder.cpp/.h`：语句、值、Include、变量、编码、源码锚点、唯一性检查 |
@@ -611,7 +611,7 @@ App / MapModel
 - 使用 C++17，优先采用 RAII、标准容器、`std::filesystem` 和职责单一的帮助函数。
 - 保持 `UNICODE`、`_UNICODE`、`NOMINMAX` 和 `WIN32_LEAN_AND_MEAN` 定义。
 - 公共 C ABI 使用定宽 POD 和明确的内存所有权；异常在边界捕获，DLL 分配的内存由配对函数释放。
-- EXE 要求 maploader API v13、地图快照 v9 和 model-loader API v2 精确匹配。`kv_load_map_ex()` 是唯一地图加载入口；`KvScenarioSnapshot` 和 `KvScenarioEditDocument` 使用 v2。地图、场景几何、编辑目标和报告分别管理版本与结构尺寸。
+- EXE 要求 maploader API v14、地图快照 v10 和 model-loader API v2 精确匹配。`kv_load_map_ex()` 是唯一地图加载入口；`KvScenarioSnapshot` 和 `KvScenarioEditDocument` 使用 v2。地图、场景几何、编辑目标和报告分别管理版本与结构尺寸。
 - ABI 输入是调用期视图；嵌套快照由句柄持有，按公共头文件规定在几何重建、编辑、重置、重解析或释放时失效。Scenario 快照独立分配，由 `kv_free_scenario_snapshot()` 释放。
 - 公共 ABI 变更须明确版本/结构尺寸策略，同步 EXE、DLL 和调用方，并记录所有权与有效期。
 
@@ -672,6 +672,7 @@ GUI 的首次处理和缓存复用共用动作判断，优先处理阻断错误�
 - **方法转换**：常规编辑保留方法与参数形状。Inspector 坐标偏移按钮显式切换 `Put`/`Put0`、`Begin`/`Begin0`；丢弃非零偏移、短式 `Signal.Put` 转换及 Repeater 修剪按对应流程确认。
 - **Legacy.Fog**：`legacyFog.change` 支持更新、删除和插入，字段为 `distance/start/end/red/green/blue`。五个语句参数均为必填有限数，允许负值、等值、反向区间及标度外的有限 RGB；未改表达式原样保留。基线与修改共用语义写入函数，Include 替换按子树排除规则保护非目标值，刷新覆盖表格、场景雾与标记。
 - **资源列表行**：Station、Structure、Signal、Sound、Sound3D 共用行内草稿。右键可在上下新增行；Structure、Sound/Sound3D、Station 分别使用 2、3、13 个 CSV 字段。Signal 主行初始为 6 字段，后续保留调整后的宽度；主行/glare 成对插入，glare 由用户显式新增。
+- 资源列表快照的每个定义用 UTF-8 字符串池引用存储 `comment`。`KvSignalAspectRow::glare_comments` 索引 `string_refs`，按源码顺序为每条物理辉光行保留一项。类型化字段 `comment` 和 `glareCommentN` 沿用定义行的编辑身份，参与完整重解析校验。
 - **Signal 列**：保留物理行尾空字段。`KvSignalAspectRow::metadata.reserved` 记录主行结构字段数，`structure_keys` 余项属于 glare。形状编辑提供 `mainStructureKeyCount`、`glareStructureKeyCount` 及完整编号字段，单元格编辑保留原形状；每条已有物理行至少保留一个结构字段，允许全空。主行/glare 分界参与语义和脏状态判断；509 个结构列的显示上限之外，列操作仍使用实际完整宽度。
 - **Repeater 关联与改名**：各层共用 `repeater_linkage` 和过渡关联。生命周期为半开区间 `[第一个 Begin, End)`，按距离、全局顺序和源行排序，同里程末事件决定活动状态；空区间保留源码身份。改名批次须包含整链 Begin/Begin0 与显式 End，并通过重名区间及链归属检查；重解析校验非目标边界，零长度新段按 Begin、End 顺序生成。
 - **Repeater 结构键**：水合、Inspector 和场景通过 `repeater_structure_keys()`、`set_repeater_structure_keys()` 共用 `_structureKeys.count`、`_structureKeys.N`；`structureKeys` 拼接文本用于显示。模型数组保留缺失项位置，以原列表长度计算 `k % N`；端点模型缺失时，相机使用放置几何锚点。

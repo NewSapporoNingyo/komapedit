@@ -41,6 +41,7 @@ namespace {
 void copy_table_row_metadata(const TableRow& source, CachedTableRow& dest) {
     dest.edit_id = source.edit_id;
     dest.source = source.source;
+    dest.resource_comments = source.resource_comments;
 }
 
 template <size_t N>
@@ -501,6 +502,7 @@ void App::ensure_table_cache() {
             main_structure_key_count;
         cached.secondary_structure_field_count =
             glare_structure_key_count;
+        cached.glare_comment_tooltip = make_glare_comment_tooltip(cached.resource_comments);
         cached.cells.resize(
             k_signal_aspect_structure_key_column_offset +
             std::max(structure_key_count,

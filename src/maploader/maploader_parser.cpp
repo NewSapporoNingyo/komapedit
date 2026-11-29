@@ -1564,10 +1564,11 @@ private:
         std::vector<std::string> stack = include_stack_for_file(ctx_, loaded.path);
         for_each_loaded_body_line(loaded, [&](const std::string& line, size_t line_start,
                                               size_t line_end, int line_number) {
-            std::vector<std::string> fields = parse_comma_separated_fields(line, true);
+            auto [fields, comment] = parse_resource_list_line(line);
             if (fields.size() < 2) return;
 
             StationListEntry row;
+            row.comment = std::move(comment);
             for (size_t i = 0; i < row.fields.size() && i < fields.size(); ++i) row.fields[i] = fields[i];
             row.order = ctx_.next_parse_order();
             row.edit_ref = add_loaded_line_statement(ctx_, loaded, stack, "StationList.Row",
@@ -1590,11 +1591,12 @@ private:
             std::string trimmed = trim_field_copy(line);
             if (trimmed.empty() || trimmed[0] == '#') return;
 
-            std::vector<std::string> fields = parse_comma_separated_fields(line, true);
+            auto [fields, comment] = parse_resource_list_line(line);
             if (fields.empty()) return;
 
             StructureModel row;
             row.structure_key = fields[0];
+            row.comment = std::move(comment);
             if (fields.size() > 1) row.file_path = fields[1];
             row.source_file_index = source_file_index;
             row.edit_ref = add_loaded_line_statement(ctx_, loaded, stack, "StructureList.Row",
@@ -1612,7 +1614,7 @@ private:
             std::string trimmed = trim_field_copy(line);
             if (trimmed.empty() || trimmed[0] == '#') return;
 
-            std::vector<std::string> fields = parse_comma_separated_fields(line, true);
+            auto [fields, comment] = parse_resource_list_line(line);
             if (fields.empty()) return;
             const bool starts_glare_row = fields[0].empty();
             if (starts_glare_row && !current_aspect) return;
@@ -1620,6 +1622,7 @@ private:
             if (!starts_glare_row) {
                 SignalAspect row;
                 row.signal_aspect_key = fields[0];
+                row.comment = std::move(comment);
                 row.edit_ref = add_loaded_line_statement(ctx_, loaded, stack, "SignalList.Row",
                                                          line_start, line_end, line, fields, true);
                 ctx_.signal_aspects.push_back(std::move(row));
@@ -1635,6 +1638,7 @@ private:
                     current_aspect->structure_keys.size();
             }
             if (starts_glare_row) {
+                current_aspect->glare_comments.push_back(std::move(comment));
                 std::vector<std::string> flattened_fields;
                 flattened_fields.reserve(
                     current_aspect->structure_keys.size() + 1);
@@ -1659,11 +1663,12 @@ private:
             std::string trimmed = trim_field_copy(line);
             if (trimmed.empty() || trimmed[0] == '#') return;
 
-            std::vector<std::string> fields = parse_comma_separated_fields(line, true);
+            auto [fields, comment] = parse_resource_list_line(line);
             if (fields.empty()) return;
 
             SoundListEntry row;
             row.sound_key = fields[0];
+            row.comment = std::move(comment);
             row.is_3d = is_3d;
             if (fields.size() > 1) row.file_path = fields[1];
             if (fields.size() > 2) {

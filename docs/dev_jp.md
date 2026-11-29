@@ -108,7 +108,7 @@ ctest --test-dir build --output-on-failure
 
 | 分野 | 主なファイルと役割 |
 | --- | --- |
-| マップの公開 ABI | `include/maploader.h`、`include/maploader_snapshot.h`：API v13・マップスナップショット v9、固定幅 POD、Scenario v2 スナップショットと v2 直接保存用下書き、編集バッチ、レポート、span、所有権、バージョン、構造体サイズ |
+| マップの公開 ABI | `include/maploader.h`、`include/maploader_snapshot.h`：API v14・マップスナップショット v10、固定幅 POD、Scenario v2 スナップショットと v2 直接保存用下書き、編集バッチ、レポート、span、所有権、バージョン、構造体サイズ |
 | マップのライフサイクル | `src/maploader/maploader.cpp`：C ABI の入口、ハンドル、再構築、処理の振り分け、ソースへのアクセス、境界でのエラー処理 |
 | マップの状態 | `maploader_internal.h`：`MapContext`、解析済み行、ソース範囲、Include スタック、編集参照、レポート、計時 |
 | 解析 | `maploader_core.cpp`、`maploader_parser.cpp`、`text_decoder.cpp/.h`：文、値、Include、変数、文字コード、ソース位置、一意性検証 |
@@ -588,7 +588,7 @@ App / MapModel
 - C++17 を使い、RAII、標準コンテナー、`std::filesystem`、役割の明確なヘルパーを優先します。
 - `UNICODE`、`_UNICODE`、`NOMINMAX`、`WIN32_LEAN_AND_MEAN` の定義を維持します。
 - 公開 C ABI は固定幅 POD と明示的な所有権を使います。境界で例外を捕捉し、DLL が確保したメモリは対応する関数で解放します。
-- EXE は maploader API v13、マップスナップショット v9、モデルローダー API v2 の完全一致を要求します。マップ読み込み入口は `kv_load_map_ex()`、`KvScenarioSnapshot` と `KvScenarioEditDocument` は v2 です。マップ、シーン形状、編集対象、レポートはそれぞれバージョンと構造体サイズを管理します。
+- EXE は maploader API v14、マップスナップショット v10、モデルローダー API v2 の完全一致を要求します。マップ読み込み入口は `kv_load_map_ex()`、`KvScenarioSnapshot` と `KvScenarioEditDocument` は v2 です。マップ、シーン形状、編集対象、レポートはそれぞれバージョンと構造体サイズを管理します。
 - ABI 入力は呼び出し中のみ有効なビューです。入れ子のスナップショットはハンドルが所有し、公開ヘッダーの規定に従い、形状再構築、編集、reset、再解析、解放で無効になります。Scenario は独立して確保し、`kv_free_scenario_snapshot()` で解放します。
 - 公開 ABI の変更ではバージョン・構造体サイズの方針を明示し、EXE・DLL・呼び出し側を同時に更新して、所有権と寿命を文書化します。
 

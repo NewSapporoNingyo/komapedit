@@ -277,6 +277,7 @@ private:
                 row.fields[i] = string_ref(input->fields[i]);
             }
             row.metadata = metadata(input->edit_ref, "station.list");
+            row.comment = string_ref(input->comment);
             storage_.station_list.push_back(row);
         }
     }
@@ -329,6 +330,7 @@ private:
             row.file_path = string_ref(input.file_path);
             row.metadata = metadata(input.edit_ref, "structure.model",
                                     input.source_file_index);
+            row.comment = string_ref(input.comment);
             storage_.structure_models.push_back(row);
         }
     }
@@ -423,6 +425,8 @@ private:
             KvSignalAspectRow row{};
             row.signal_aspect_key = string_ref(input.signal_aspect_key);
             row.structure_keys = append_strings(input.structure_keys);
+            row.comment = string_ref(input.comment);
+            row.glare_comments = append_strings(input.glare_comments);
             row.metadata = metadata(input.edit_ref, "signal.aspect");
             if (input.main_structure_key_count >
                     input.structure_keys.size() ||
@@ -482,6 +486,7 @@ private:
             row.metadata = metadata(input.edit_ref,
                 input.is_3d ? "sound3D.list" : "sound.list",
                 input.source_file_index);
+            row.comment = string_ref(input.comment);
             storage_.sound_list.push_back(row);
         }
         storage_.map_sounds.reserve(ctx_.map_sounds.size());

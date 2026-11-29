@@ -279,6 +279,10 @@ A map can load one resource list of each type. To add a missing list, click `New
 
 komapedit supports Station List 0.04+, Structure List 1.00+, and Signal Aspects List and Sound List 2.00+. Ordinary and 3D sounds use the same Sound List format. The standard resource-list comment marker is `#`; komapedit also accepts `//` comments outside CSV double quotes.
 
+Hover over a resource key cell to read its comment. In Edit Mode, right-click the key and choose **Add or Edit Comment** or **Delete Comment**, then use the table's **Apply** and the toolbar's **Save**. Confirming an empty comment clears it. For a grouped glare row, the tooltip and menu number the physical rows in source order.
+
+Store comments at the end of a resource definition as `#--kme--comment:"content"`. The marker follows any ordinary inline comment. Use `\"` for a double quote and `\\` for a backslash. In a sequence of valid trailing markers, the last marker supplies the comment.
+
 ### 7. File Structure Diagram and Text Preview
 
 Open this window from `Auxiliary Info -> Other -> File Structure Diagram`. The entry map is on the left, and its included submaps are shown by level to the right. Hover over a node to see the Include argument and absolute path.

@@ -762,7 +762,21 @@ struct CsvSourceLine {
     std::vector<std::string_view> fields;
     std::vector<std::string> values;
     std::string_view comment_suffix;
+    size_t comment_start = 0;
 };
+
+bool is_comment_only_list_edit(const MapEditChange& change) {
+    return change.field_changes.size() == 1 && has_field_change(change, "comment");
+}
+
+std::string write_csv_list_comment(std::string body, std::string_view suffix,
+                                   const MapEditChange& change, const std::string& field_name) {
+    const size_t comment_start = body.size();
+    body += suffix;
+    const auto comment = change.field_changes.find(field_name);
+    if (comment == change.field_changes.end()) return body;
+    return replace_resource_list_comment(body, comment_start, comment->second);
+}
 
 bool editable_csv_list_values_equivalent(const char* field_name,
                                          const std::string& edited,
@@ -784,6 +798,7 @@ CsvSourceLine split_csv_source_line(std::string_view line) {
             result.values.push_back(trim_field_copy(value));
             value.clear();
         });
+    result.comment_start = stop;
     if (stop != line.size()) {
         if (result.values.size() == 1 && result.values.front().empty()) result.values.clear();
         auto& last = result.fields.back();
@@ -810,6 +825,10 @@ std::string build_editable_csv_list_statement(
         ? statement.raw_arguments
         : change.replacement_statement;
     const CsvSourceLine source = split_csv_source_line(source_text);
+    if (is_comment_only_list_edit(change)) {
+        return replace_resource_list_comment(
+            source_text, source.comment_start, change.field_changes.at("comment"));
+    }
     const auto& source_values = source.values;
     const size_t output_count =
         std::max(source.fields.size(), FieldCount);
@@ -843,8 +862,7 @@ std::string build_editable_csv_list_statement(
             out << csv_field(fallback_values[i]);
         }
     }
-    out << source.comment_suffix;
-    return out.str();
+    return write_csv_list_comment(out.str(), source.comment_suffix, change, "comment");
 }
 
 std::string build_structure_model_statement(const MapEditChange& change,
@@ -889,23 +907,16 @@ std::string build_station_list_statement(const MapEditChange& change,
     const std::string& source_text = change.replacement_statement.empty()
         ? statement.raw_arguments
         : change.replacement_statement;
-    const std::vector<std::string> source_values =
-        parse_comma_separated_fields(source_text, true);
-    for (size_t field_index = 0;
-         field_index < k_station_list_field_names.size(); ++field_index) {
-        const char* field_name = k_station_list_field_names[field_index];
-        if (!station_list_empty_field_defaults_to_zero(field_index) ||
-            effective_change.field_changes.find(field_name) !=
-                effective_change.field_changes.end()) {
-            continue;
-        }
-        const bool source_is_blank =
-            field_index >= source_values.size() ||
-            trim_field_copy(source_values[field_index]).empty();
-        if (source_is_blank) {
-            effective_change.field_changes.emplace(
-                field_name,
-                normalized_station_list_edit_value({}, field_index));
+    if (!is_comment_only_list_edit(change)) {
+        const auto source_values = parse_resource_list_line(source_text).fields;
+        for (size_t field_index = 0; field_index < k_station_list_field_names.size(); ++field_index) {
+            const char* field_name = k_station_list_field_names[field_index];
+            if (!station_list_empty_field_defaults_to_zero(field_index) ||
+                has_field_change(effective_change, field_name)) continue;
+            if (field_index >= source_values.size() || source_values[field_index].empty()) {
+                effective_change.field_changes.emplace(
+                    field_name, normalized_station_list_edit_value({}, field_index));
+            }
         }
     }
     return build_editable_csv_list_statement(
@@ -985,6 +996,7 @@ std::string build_signal_aspect_statement(
         : change.replacement_statement;
     const SignalAspectSourceValues source_values =
         parse_signal_aspect_source_values(source_text);
+    const size_t source_glare_row_count = source_values.glare_comments.size();
     bool delete_glare = false;
     if (const auto input =
             change.field_changes.find("deleteGlare");
@@ -1007,7 +1019,7 @@ std::string build_signal_aspect_statement(
             throw std::runtime_error("Signal aspect glare operation conflicts with final shape");
         }
         delete_glare = shape->glare_count == 0;
-        if (source_values.glare_row_count > 1 && shape->glare_count != 0 &&
+        if (source_glare_row_count > 1 && shape->glare_count != 0 &&
             shape->glare_count != source_glare_count) {
             throw std::runtime_error("Cannot resize multiple Signal glare rows as one row");
         }
@@ -1020,6 +1032,7 @@ std::string build_signal_aspect_statement(
     std::ostringstream out;
     size_t pos = 0;
     size_t structure_index = 0;
+    size_t glare_index = 0;
     while (pos <= source_text.size()) {
         const TextLineSpan source_line = text_line_span(source_text, pos);
         const size_t content_end = source_line.content_end;
@@ -1041,19 +1054,22 @@ std::string build_signal_aspect_statement(
                     structure_index += semantic_fields.size() - 1;
                     emit_line = false;
                 } else {
+                    const std::string comment_field = main_row
+                        ? "comment" : glare_comment_field_name(glare_index++);
+                    std::ostringstream row;
                     // Historical lists can contain multiple glare source rows.
                     // Their aggregate span is displayed as one row, so resizing
                     // that span is ambiguous. Unchanged glare counts retain each
                     // physical row's width, including on moves and main resizes.
                     const size_t final_field_count = !shape ? source.fields.size()
                         : main_row ? 1 + shape->main_count
-                        : source_values.glare_row_count > 1 ? source.fields.size()
+                        : source_glare_row_count > 1 ? source.fields.size()
                         : 1 + shape->glare_count;
                     const size_t final_key_offset = main_row ? 0 :
                         (shape ? shape->main_count + structure_index -
                             source_values.main_structure_key_count : structure_index);
                     for (size_t field = 0; field < final_field_count; ++field) {
-                        if (field) out << ",";
+                        if (field) row << ",";
                         std::string field_name;
                         bool required = false;
                         if (main_row && field == 0) {
@@ -1067,21 +1083,21 @@ std::string build_signal_aspect_statement(
                             ? change.field_changes.end()
                             : change.field_changes.find(field_name);
                         if (edited == change.field_changes.end()) {
-                            if (field < source.fields.size()) out << source.fields[field];
+                            if (field < source.fields.size()) row << source.fields[field];
                             continue;
                         }
                         const std::string normalized =
                             normalized_signal_aspect_edit_value(
                                 edited->second, field_name, required);
                         if (field >= source.fields.size()) {
-                            out << csv_field(normalized);
+                            row << csv_field(normalized);
                             continue;
                         }
                         const std::string source_value =
                             normalized_signal_aspect_edit_value(
                                 semantic_fields[field], field_name, required);
                         if (normalized == source_value) {
-                            out << source.fields[field];
+                            row << source.fields[field];
                         } else {
                             const std::string_view raw_field =
                                 source.fields[field];
@@ -1097,12 +1113,12 @@ std::string build_signal_aspect_statement(
                                     raw_field[value_end - 1] == '\t')) {
                                 --value_end;
                             }
-                            out << raw_field.substr(0, value_begin)
+                            row << raw_field.substr(0, value_begin)
                                 << csv_field(normalized)
                                 << raw_field.substr(value_end);
                         }
                     }
-                    out << source.comment_suffix;
+                    out << write_csv_list_comment(row.str(), source.comment_suffix, change, comment_field);
                     structure_index += semantic_fields.size() - 1;
                 }
             }
@@ -1121,7 +1137,7 @@ std::string build_signal_aspect_statement(
     const size_t new_glare_count = shape && source_glare_count == 0
         ? shape->glare_count : add_glare_count.value_or(0);
     if (new_glare_count != 0) {
-        if (source_values.glare_row_count != 0) {
+        if (source_glare_row_count != 0) {
             throw std::runtime_error(
                 "Signal aspect already has a glare row");
         }
@@ -1145,14 +1161,18 @@ std::string build_signal_aspect_statement(
                 value->second, field_name, false));
         }
     }
+    const size_t final_glare_row_count = delete_glare ? 0 :
+        source_glare_row_count + static_cast<size_t>(!added_glare_values.empty());
     for (const auto& field : change.field_changes) {
-        if (field.first == "signalAspectKey" ||
+        if (field.first == "comment" || field.first == "signalAspectKey" ||
             field.first == "deleteGlare" ||
             field.first == "addGlare" || field.first == "mainStructureKeyCount" ||
             field.first == "glareStructureKeyCount") {
             continue;
         }
         size_t key_index = 0;
+        if (parse_glare_comment_field_name(field.first, key_index) &&
+            key_index < final_glare_row_count) continue;
         if (!parse_signal_aspect_structure_key_field_name(
                 field.first, key_index)) {
             throw std::runtime_error(
@@ -1168,9 +1188,9 @@ std::string build_signal_aspect_statement(
     }
     if (!added_glare_values.empty()) {
         out << (inserted_newline.empty() ? std::string_view("\n") : inserted_newline);
-        for (size_t index = 0; index < added_glare_values.size(); ++index) {
-            out << "," << csv_field(added_glare_values[index]);
-        }
+        std::ostringstream row;
+        for (const std::string& value : added_glare_values) row << "," << csv_field(value);
+        out << write_csv_list_comment(row.str(), {}, change, "glareComment1");
     }
     return out.str();
 }
@@ -2804,6 +2824,7 @@ void validate_resource_list_insert_fields(
     const MapEditChange& change,
     const std::array<const char*, FieldCount>& field_names) {
     for (const auto& field : change.field_changes) {
+        if (field.first == "comment") continue;
         const bool known = std::any_of(
             field_names.begin(), field_names.end(),
             [&](const char* name) { return field.first == name; });
@@ -2840,7 +2861,9 @@ void validate_signal_aspect_insert_fields(const MapEditChange& change) {
         throw std::runtime_error("Signal aspect insert is missing structure-key fields");
     }
     for (const auto& field : change.field_changes) {
-        if (field.first == "signalAspectKey" || field.first == "addGlare" ||
+        if (field.first == "comment" ||
+            (field.first == "glareComment1" && glare_count != 0) ||
+            field.first == "signalAspectKey" || field.first == "addGlare" ||
             field.first == "mainStructureKeyCount" || field.first == "glareStructureKeyCount") {
             continue;
         }
@@ -3222,7 +3245,7 @@ std::string build_resource_list_insert_csv(
         }
         out << csv_field(normalize(field->second, index));
     }
-    return out.str();
+    return write_csv_list_comment(out.str(), {}, change, "comment");
 }
 
 std::string build_resource_list_content_insert_statement(
@@ -3284,9 +3307,10 @@ std::string build_resource_list_content_insert_statement(
     const std::optional<size_t> add_glare_count =
         signal_aspect_add_glare_count(change);
     const size_t glare_count = shape ? shape->glare_count : add_glare_count.value_or(0);
-    if (glare_count == 0) return out.str();
+    std::string result = write_csv_list_comment(out.str(), {}, change, "comment");
+    if (glare_count == 0) return result;
 
-    out << (inserted_newline.empty() ? std::string_view("\n") : inserted_newline);
+    std::ostringstream glare;
     for (size_t index = 0; index < glare_count; ++index) {
         const std::string field_name = signal_aspect_structure_key_field_name(
             primary_structure_key_count + index);
@@ -3295,10 +3319,12 @@ std::string build_resource_list_content_insert_statement(
             throw std::runtime_error(
                 "Signal aspect insert is missing field: " + field_name);
         }
-        out << "," << csv_field(normalized_signal_aspect_edit_value(
+        glare << "," << csv_field(normalized_signal_aspect_edit_value(
             field->second, field_name, false));
     }
-    return out.str();
+    result += inserted_newline.empty() ? std::string_view("\n") : inserted_newline;
+    result += write_csv_list_comment(glare.str(), {}, change, "glareComment1");
+    return result;
 }
 
 // Builds the complete single-statement text for a KV_EDIT_INSERT change from

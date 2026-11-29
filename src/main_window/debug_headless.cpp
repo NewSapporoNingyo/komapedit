@@ -2470,7 +2470,7 @@ int App::run_debug_headless_table_find(const std::string& output_path) {
             std::string error;
             const auto rebuild = [&]() {
                 return build_editable_list_pending_changes(
-                    k_structure_model_edit_spec, rows, {}, pending, error);
+                    k_structure_model_edit_spec, rows, {}, {}, pending, error);
             };
             check(rebuild() && pending.at("new-a1").insert_before_edit_id == "existing-a" &&
                       pending.at("new-a2").insert_before_edit_id == "existing-a" &&
@@ -4799,6 +4799,59 @@ void App::debug_check_pending_edit_counts(const std::filesystem::path& map_path,
     finish_open();
     require(app.file_path_ == other_map, "switched_map_loaded");
     expect_counts("switched_map", 0, 0, 0);
+
+    const auto list_path = other_map_path.parent_path() / "structures.csv";
+    const auto read_list = [&]() {
+        std::ifstream input(list_path, std::ios::binary);
+        require(static_cast<bool>(input), "comment_fixture_readable");
+        return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    };
+    const std::string list_baseline = read_list();
+    auto& list_edit = app.structure_model_edit_;
+    const auto& list_spec = k_structure_model_edit_spec;
+    using CommentAction = DeferredEditableListAction::Kind;
+    const auto queue_comment = [&](CommentAction action) {
+        app.pending_editable_list_actions_.push_back({&list_edit, &list_spec, action, 0});
+        app.run_pending_editable_list_actions();
+    };
+    const auto draft_comment = [&](const std::string& value, bool accept) {
+        queue_comment(CommentAction::EditComment);
+        require(app.editable_list_comment_dialog_.has_value(), "comment_dialog_opened");
+        app.editable_list_comment_dialog_->text = value;
+        require(app.finish_editable_list_comment_dialog(accept) == accept, "comment_dialog_closed");
+    };
+    const auto list_comment_matches = [&](const std::string& value) {
+        app.ensure_table_cache();
+        return resource_list_comment(app.table_cache_.structure_model_rows.front().resource_comments, 0) ==
+            value;
+    };
+    draft_comment("cancelled", false);
+    require(!app.has_unapplied_editable_list_drafts(), "comment_cancel_keeps_draft_clean");
+    draft_comment("first comment", true);
+    expect_counts("comment_draft", 0, 0, 0);
+    require(!app.save_pending_document_changes() && read_list() == list_baseline,
+            "comment_requires_table_apply");
+    app.apply_editable_list_drafts(list_edit, list_spec);
+    expect_counts("comment_first_apply", 0, 0, 1);
+    require(list_comment_matches("first comment") && read_list() == list_baseline,
+            "comment_refreshes_cache_in_memory");
+    queue_comment(CommentAction::DeleteComment);
+    app.apply_editable_list_drafts(list_edit, list_spec);
+    expect_counts("comment_reapplied_to_baseline", 0, 0, 0);
+    require(list_comment_matches("") && read_list() == list_baseline,
+            "comment_baseline_restores_cache");
+    draft_comment("saved comment", true);
+    app.apply_editable_list_drafts(list_edit, list_spec);
+    require(app.save_pending_document_changes() && read_list() != list_baseline, "comment_saved");
+    expect_counts("comment_saved", 0, 0, 0);
+    app.reload_current_map_and_model_preview();
+    finish_open();
+    require(list_comment_matches("saved comment"), "comment_reload_refreshes_cache");
+    queue_comment(CommentAction::DeleteComment);
+    app.apply_editable_list_drafts(list_edit, list_spec);
+    expect_counts("comment_deletion_applied", 0, 0, 1);
+    require(app.save_pending_document_changes() && read_list() == list_baseline, "comment_cleanup_saved");
+    expect_counts("comment_cleanup_saved", 0, 0, 0);
 }
 
 int App::run_debug_headless_edit_roundtrip(const std::string& path, double unit_distance,
@@ -5356,7 +5409,12 @@ int App::run_debug_headless_edit_roundtrip(const std::string& path, double unit_
         write_map_fixture(temp_map);
         ImGui::CreateContext();
         ImPlot::CreateContext();
-        ImGui::GetIO().IniFilename = nullptr;
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = ImVec2(1280.0f, 720.0f);
+        io.Fonts->AddFontDefault();
+        io.Fonts->Build();
+        ImGui::NewFrame();
         try {
             debug_check_pending_edit_counts(temp_map, temp_direct_map, unit_distance, *out);
             *out << "pending_edit_counts.result=PASS\n";
@@ -5364,6 +5422,7 @@ int App::run_debug_headless_edit_roundtrip(const std::string& path, double unit_
             *out << "pending_edit_counts.result=FAIL " << error.what() << '\n';
             exit_code = 16;
         }
+        ImGui::EndFrame();
         ImPlot::DestroyContext();
         ImGui::DestroyContext();
     }
@@ -7942,7 +8001,7 @@ std::map<std::string, MapElementPendingChange> build_pending(
     std::map<std::string, MapElementPendingChange> result;
     std::string error;
     if (!build_editable_list_pending_changes(
-            k_station_definition_edit_spec, drafts, {}, result, error)) {
+            k_station_definition_edit_spec, drafts, {}, {}, result, error)) {
         throw std::runtime_error(error.empty()
             ? "shared Station.List draft builder failed" : error);
     }

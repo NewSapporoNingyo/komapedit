@@ -392,6 +392,7 @@ void App::render_background_adjust_window() {
 }
 
 void App::render_popups() {
+    render_editable_list_comment_dialog();
     if (signal_aspect_column_confirmation_ &&
         signal_aspect_column_confirmation_->popup_requested) {
         ImGui::OpenPopup(tr("dialog.signal_columns_delete_title").c_str());

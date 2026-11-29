@@ -108,7 +108,7 @@ ctest --test-dir build --output-on-failure
 
 | 영역 | 주요 파일과 역할 |
 | --- | --- |
-| 공개 맵 ABI | `include/maploader.h`, `include/maploader_snapshot.h`. API v13 및 맵 스냅샷 v9 함수, 고정 폭 POD 스냅샷, Scenario v2 스냅샷 및 v2 직접 저장 초안, 편집 배치, 보고서, 범위, 소유권, 버전과 구조체 크기 |
+| 공개 맵 ABI | `include/maploader.h`, `include/maploader_snapshot.h`. API v14 및 맵 스냅샷 v10 함수, 고정 폭 POD 스냅샷, Scenario v2 스냅샷 및 v2 직접 저장 초안, 편집 배치, 보고서, 범위, 소유권, 버전과 구조체 크기 |
 | 맵 수명 주기 | `src/maploader/maploader.cpp`. C ABI 진입점, 핸들, 재구축, 디스패치, 원본 접근, 경계의 오류 처리 |
 | 맵 상태 | `maploader_internal.h`. `MapContext`, 파싱한 행, 원본 범위, Include 스택, 편집 참조, 보고서, 시간 측정 |
 | 파싱 | `maploader_core.cpp`, `maploader_parser.cpp`, `text_decoder.cpp/.h`. 구문, 값, Include, 변수, 인코딩, 원본 기준점, 중복 확인 |
@@ -588,7 +588,7 @@ App / MapModel
 - C++17을 사용하고 RAII, 표준 컨테이너, `std::filesystem`, 책임이 분명한 도우미를 우선합니다.
 - `UNICODE`, `_UNICODE`, `NOMINMAX`, `WIN32_LEAN_AND_MEAN` 정의를 유지합니다.
 - 공개 C ABI는 고정 폭 POD 타입과 명시적 메모리 소유권을 사용합니다. 경계에서 예외를 처리하고 DLL에서 할당한 메모리는 짝이 되는 함수로 해제합니다.
-- EXE는 maploader API v13, 맵 스냅샷 v9, model-loader API v2와 정확히 일치해야 합니다. `kv_load_map_ex()`가 유일한 맵 불러오기 진입점입니다. `KvScenarioSnapshot`과 `KvScenarioEditDocument`는 v2를 사용합니다. 맵, 장면 선형, 편집 대상, 보고서 계약은 각각 버전과 구조체 크기를 관리합니다.
+- EXE는 maploader API v14, 맵 스냅샷 v10, model-loader API v2와 정확히 일치해야 합니다. `kv_load_map_ex()`가 유일한 맵 불러오기 진입점입니다. `KvScenarioSnapshot`과 `KvScenarioEditDocument`는 v2를 사용합니다. 맵, 장면 선형, 편집 대상, 보고서 계약은 각각 버전과 구조체 크기를 관리합니다.
 - ABI 입력은 호출 동안만 유효한 뷰입니다. 중첩 스냅샷은 핸들이 소유하며 공개 헤더에 정의된 선형 재구축, 편집, 초기화, 재파싱, 해제 시 무효화됩니다. 시나리오 스냅샷은 별도로 할당하고 `kv_free_scenario_snapshot()`으로 해제합니다.
 - 공개 ABI를 바꿀 때는 버전과 구조체 크기 정책을 명시하고 EXE·DLL·호출자를 함께 갱신하며 소유권과 수명을 문서화합니다.
 

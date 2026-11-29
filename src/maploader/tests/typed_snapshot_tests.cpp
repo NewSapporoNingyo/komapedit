@@ -458,7 +458,8 @@ int scenario_route_contract();
 void light_contract();
 
 int snapshot_contract() {
-    static_assert(KV_MAPLOADER_API_VERSION == 13u, "maploader API contract version");
+    static_assert(KV_MAPLOADER_API_VERSION == 14u, "maploader API contract version");
+    static_assert(KV_MAP_SNAPSHOT_VERSION == 10u, "map snapshot contract version");
     static_assert(KV_SCENARIO_EDIT_DOCUMENT_VERSION == 2u,
                   "Scenario edit document contract version");
     TempFixture fixture(true);
@@ -9512,6 +9513,142 @@ void signal_list_column_snapshot_contract() {
     }
 }
 
+void resource_list_comment_contract() {
+    TempFixture fixture;
+    const std::array<const char*, 5> files = {
+        "stations.csv", "structures.csv", "signals.csv", "sounds.csv", "sounds3d.csv"};
+    const std::array<std::string, 5> headers = {
+        "BveTs Station List 2.00\r\n",
+        "\xEF\xBB\xBF" "BveTs Structure List 2.00:utf-8\r\n",
+        "BveTs Signal Aspects List 2.00\r\n",
+        "BveTs Sound List 2.00:shift_jis\n",
+        "BveTs Sound List 2.00\r\n"};
+    const std::string station = u8"STA , \"車站, A\"  \t // retain  ";
+    const std::string structure = "pole , pole.x ,unknown  # ordinary";
+    const std::string other_structures =
+        "quoted,\"file#--kme--comment:\"\"inside\"\"\"\r\n"
+        "invalid,invalid.x #--kme--comment:\"invalid\\q\"\r\n";
+    const std::string first_glare = "  ,pole,, #--kme--comment:\"first\"\r\n"
+                                    "#--kme--comment:\"standalone\"\r\n";
+    const std::array<std::string, 5> original = {
+        headers[0] + station + "\r\n",
+        headers[1] + structure + " #--kme--comment:\"old\" #--kme--comment:\"effective\"\t\r\n" +
+            other_structures,
+        headers[2] + "aspect,pole,, #--kme--comment:\"main\"\r\n" + first_glare +
+            "  ,pole,, # note #--kme--comment:\"second\"",
+        headers[3] + "tone,tone.wav # plain #--kme--comment:\"\x93\xFA\x96\x7B\"\n",
+        headers[4] + "ambient,ambient.wav #--kme--comment:\"\"\t\r\n"};
+    for (size_t i = 0; i < files.size(); ++i) {
+        std::ofstream(fixture.directory / files[i], std::ios::binary) << original[i];
+    }
+    std::ofstream(fixture.map_path, std::ios::binary)
+        << "BveTs Map 2.02\nStation.Load('stations.csv');\n"
+           "Structure.Load('structures.csv');\nSignal.Load('signals.csv');\n"
+           "Sound.Load('sounds.csv');\nSound3D.Load('sounds3d.csv');\n0;\n100;\n";
+    const auto read_disk = [&](size_t i) {
+        std::ifstream input(fixture.directory / files[i], std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    };
+    const std::string annotation = u8"中文 #, \"quote\" \\path";
+    using Comments = std::array<std::string, 7>;
+    const auto valid_rows = [](const KvMapSnapshot& snapshot) {
+        return snapshot.station_list_count == 1 && snapshot.structure_model_count == 3 &&
+            snapshot.signal_aspect_count == 1 && snapshot.signal_aspects[0].glare_comments.count == 2 &&
+            snapshot.sound_list_count == 2 && !snapshot.sound_list[0].is_3d && snapshot.sound_list[1].is_3d;
+    };
+    const auto comments_match = [&](const KvMapSnapshot& snapshot, const Comments& expected) {
+        if (!valid_rows(snapshot)) return false;
+        const auto& signal = snapshot.signal_aspects[0];
+        return map_string(snapshot, snapshot.station_list[0].comment) == expected[0] &&
+            map_string(snapshot, snapshot.structure_models[0].comment) == expected[1] &&
+            map_string(snapshot, snapshot.structure_models[1].comment).empty() &&
+            map_string(snapshot, snapshot.structure_models[2].comment).empty() &&
+            map_string(snapshot, signal.comment) == expected[2] &&
+            map_string(snapshot, snapshot.string_refs[signal.glare_comments.offset]) == expected[3] &&
+            map_string(snapshot, snapshot.string_refs[signal.glare_comments.offset + 1]) == expected[4] &&
+            map_string(snapshot, snapshot.sound_list[0].comment) == expected[5] &&
+            map_string(snapshot, snapshot.sound_list[1].comment) == expected[6];
+    };
+    const auto get_snapshot = [](void* handle, KvMapSnapshot& snapshot) {
+        return handle && kv_get_map_snapshot(handle, KV_MAP_SNAPSHOT_VERSION, &snapshot, sizeof(snapshot));
+    };
+    const Comments baseline_comments{"", "effective", "main", "first", "second", u8"日本", ""};
+    {
+        MapHandle preview(kv_load_map_ex(fixture.path_utf8().c_str(), 25.0, KV_LOAD_PREVIEW));
+        KvMapSnapshot snapshot{};
+        check(get_snapshot(preview.value, snapshot) && comments_match(snapshot, baseline_comments),
+              "resource comments publish in preview with physical Signal ownership");
+    }
+
+    MapHandle handle(kv_load_map_ex(fixture.path_utf8().c_str(), 25.0, KV_LOAD_EDIT_METADATA));
+    KvMapSnapshot snapshot{};
+    const bool ready = get_snapshot(handle.value, snapshot) && comments_match(snapshot, baseline_comments);
+    check(ready, "resource comments publish with edit metadata");
+    if (!ready) return;
+    const std::array<KvRowMetadata, 5> rows = {
+        snapshot.station_list[0].metadata, snapshot.structure_models[0].metadata,
+        snapshot.signal_aspects[0].metadata, snapshot.sound_list[0].metadata, snapshot.sound_list[1].metadata};
+    std::array<std::string, 5> ids;
+    std::array<std::string, 5> hashes;
+    for (size_t i = 0; i < rows.size(); ++i) {
+        ids[i] = map_string(snapshot, rows[i].edit_id);
+        hashes[i] = map_string(snapshot, snapshot.source_files[rows[i].source_file_index].source_hash);
+    }
+    using Fields = std::vector<std::pair<std::string, std::string>>;
+    const auto apply = [&](size_t i, Fields fields) {
+        MultiFieldUpdateBatch update("comment-edit", ids[i], hashes[i], std::move(fields));
+        KvEditReportSnapshot report{};
+        return kv_edit_apply_to_memory_typed(handle.value, &update.batch, &report, sizeof(report)) &&
+            report.ok && report.full_reparse_ok && report.non_target_changed_count == 0;
+    };
+    check(!apply(0, {{"comment", "line\nbreak"}}) &&
+          !apply(2, {{"glareComment3", "missing"}}) &&
+          !apply(3, {{"comment", u8"\U0001F600"}}),
+          "invalid comment text, source row, and encoding are rejected");
+    check(apply(0, {{"comment", annotation}}) && apply(1, {{"comment", ""}}) &&
+          apply(2, {{"comment", annotation}, {"glareComment2", ""}}) &&
+          apply(3, {{"comment", "sound updated"}}) && apply(4, {{"comment", annotation}}),
+          "all five resource list comment updates pass semantic reparse");
+    const Comments updated{annotation, "", annotation, "first", "", "sound updated", annotation};
+    check(get_snapshot(handle.value, snapshot) && comments_match(snapshot, updated),
+          "resource comment working copy reflects only the targets");
+    for (size_t i = 0; i < files.size(); ++i) {
+        check(read_disk(i) == original[i], "comment Apply preserves resource list disk bytes");
+    }
+    KvEditReportSnapshot report{};
+    check(kv_edit_commit_typed(handle.value, &report, sizeof(report)) && report.ok,
+          "resource comment Save");
+    const std::string escaped = u8R"(#--kme--comment:"中文 #, \"quote\" \\path")";
+    const std::array<std::string, 5> expected = {
+        headers[0] + station + " " + escaped + "\r\n",
+        headers[1] + structure + "\t\r\n" + other_structures,
+        headers[2] + "aspect,pole,, " + escaped + "\r\n" + first_glare + "  ,pole,, # note",
+        headers[3] + "tone,tone.wav # plain #--kme--comment:\"sound updated\"\n",
+        headers[4] + "ambient,ambient.wav " + escaped + "\t\r\n"};
+    for (size_t i = 0; i < files.size(); ++i) {
+        check(read_disk(i) == expected[i], "comment Save changes only the expected suffix bytes");
+    }
+    MapHandle reloaded(kv_load_map_ex(fixture.path_utf8().c_str(), 25.0, KV_LOAD_EDIT_METADATA));
+    check(get_snapshot(reloaded.value, snapshot) && comments_match(snapshot, updated),
+          "resource comments survive reload");
+    if (!reloaded.value) return;
+    SimpleInsertBatch insert((fixture.directory / files[2]).u8string(), "signal-comment-insert",
+        {{"rowKind", "signal.aspect"}, {"signalAspectKey", "added"},
+         {"mainStructureKeyCount", "1"}, {"glareStructureKeyCount", "1"},
+         {"structureKey1", "pole"}, {"structureKey2", "pole"},
+         {"comment", "new main"}, {"glareComment1", "new glare"}});
+    const bool inserted = kv_edit_apply_to_memory_typed(
+        reloaded.value, &insert.batch, &report, sizeof(report)) && report.ok &&
+        get_snapshot(reloaded.value, snapshot);
+    const auto* added = inserted ? find_signal_aspect_key(snapshot, "added") : nullptr;
+    check(added && map_string(snapshot, added->comment) == "new main" &&
+          added->glare_comments.count == 1 &&
+          map_string(snapshot, snapshot.string_refs[added->glare_comments.offset]) == "new glare",
+          "new Signal main and glare rows can include comments in their first Apply");
+    check(kv_edit_reset_memory(reloaded.value) && read_disk(2) == expected[2],
+          "resource comment Revert retains the saved list");
+}
+
 void signal_list_column_shape_contract() {
     using Fields = std::vector<std::pair<std::string, std::string>>;
     const auto shape_fields = [](size_t main, const std::vector<std::string>& values) {
@@ -11741,6 +11878,7 @@ int edit_contract() {
     legacy_fog_edit_contract();
     other_track_key_argument_layout_contract();
     signal_list_append_layout_contract();
+    resource_list_comment_contract();
     signal_list_column_shape_contract();
     signal_list_multiple_glare_contract();
     multiline_statement_removal_contract();
