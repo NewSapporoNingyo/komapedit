@@ -9,8 +9,6 @@
 
 #include <tuple>
 
-thread_local std::vector<std::string>* App::map_edit_worker_logs_ = nullptr;
-
 namespace {
 
 auto edit_values(const MapElementPendingChange& value) {

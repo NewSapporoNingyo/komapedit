@@ -2189,6 +2189,13 @@ private:
     };
     struct MapEditHandleDeleter { void operator()(void* handle) const; };
     using MapEditHandle = std::unique_ptr<void, MapEditHandleDeleter>;
+    class MapEditLogCapture {
+    public:
+        explicit MapEditLogCapture(std::vector<std::string>& logs) noexcept;
+        ~MapEditLogCapture() noexcept;
+        MapEditLogCapture(const MapEditLogCapture&) = delete;
+        MapEditLogCapture& operator=(const MapEditLogCapture&) = delete;
+    };
     struct PreparedMapEdit {
         MapEditHandle handle;
         std::shared_ptr<const KvEditReportSnapshot> report;
@@ -2223,7 +2230,6 @@ private:
     std::optional<PendingEditUiOperation> queued_document_save_;
     std::set<std::string> failed_map_edit_origins_;
     std::map<std::string, MapElementInspectorState> failed_inspector_drafts_;
-    static thread_local std::vector<std::string>* map_edit_worker_logs_;
 
     struct LoadResult {
         bool ok = false;

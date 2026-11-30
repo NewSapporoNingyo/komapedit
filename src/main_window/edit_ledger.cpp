@@ -1541,7 +1541,7 @@ App::MapEditRefresh App::map_edit_refresh(const MapEditStep& step) {
 App::PreparedMapEdit App::prepare_map_edit(KvEditReplay* replay,
         const MapEditLedger& ledger, const MapEditRefresh& refresh, const std::string& path) {
     PreparedMapEdit result;
-    map_edit_worker_logs_ = &result.logs;
+    MapEditLogCapture log_capture(result.logs);
     try {
         GuiTiming::Stage timing(kme::timing::GuiStage::BackendBatch);
         TypedEditBatchStorage storage = typed_edit_batch(ledger);
@@ -1578,14 +1578,13 @@ App::PreparedMapEdit App::prepare_map_edit(KvEditReplay* replay,
         result.error = error.what();
         result.handle.reset();
     }
-    map_edit_worker_logs_ = nullptr;
     return result;
 }
 
 App::PreparedMapEdit App::prepare_map_commit(MapEditHandle handle) {
     PreparedMapEdit result;
     result.handle = std::move(handle);
-    map_edit_worker_logs_ = &result.logs;
+    MapEditLogCapture log_capture(result.logs);
     try {
         KvEditReportSnapshot report{};
         if (!kv_edit_commit_typed(result.handle.get(), &report, sizeof(report))) {
@@ -1595,7 +1594,6 @@ App::PreparedMapEdit App::prepare_map_commit(MapEditHandle handle) {
     } catch (const std::exception& error) {
         result.error = error.what();
     }
-    map_edit_worker_logs_ = nullptr;
     return result;
 }
 

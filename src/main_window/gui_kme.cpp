@@ -78,6 +78,13 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg
 std::ostream* g_debug_plan_benchmark_log = nullptr;
 #endif
 
+namespace {
+
+// Keep TLS access in this translation unit for optimized TDM-GCC builds.
+thread_local std::vector<std::string>* map_edit_worker_logs = nullptr;
+
+} // namespace
+
 App::App(ID3D11Device* device, UserSettings settings, float dpi_scale, bool viewports_enabled, bool has_saved_layout)
     : device_(device), toolbar_icons_(device), dpi_scale_(dpi_scale), viewports_enabled_(viewports_enabled),
       settings_(std::move(settings)),
@@ -141,9 +148,17 @@ App::~App() {
     g_app = nullptr;
 }
 
+App::MapEditLogCapture::MapEditLogCapture(std::vector<std::string>& logs) noexcept {
+    map_edit_worker_logs = &logs;
+}
+
+App::MapEditLogCapture::~MapEditLogCapture() noexcept {
+    map_edit_worker_logs = nullptr;
+}
+
 void App::log_callback(const char* message) {
-    if (map_edit_worker_logs_) {
-        map_edit_worker_logs_->emplace_back(message);
+    if (map_edit_worker_logs) {
+        map_edit_worker_logs->emplace_back(message);
         return;
     }
     if (g_app && message) g_app->add_forwarded_log(message);
