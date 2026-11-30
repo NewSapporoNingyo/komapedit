@@ -651,10 +651,13 @@ bool App::write_runtime_settings() {
 
 std::uint32_t App::idle_wait_timeout_ms() const {
     const bool layout_pending = ImGui::GetCurrentContext() && ImGui::GetIO().WantSaveIniSettings;
-    if (!settings_save_pending_ && !layout_pending) return INFINITE;
-    auto deadline = settings_save_pending_ ? settings_save_retry_at_ : imgui_layout_save_retry_at_;
+    const bool hot_edit_pending = hot_edit_submit_ && !hot_edit_input_active_ && !hot_edit_gesture_active_;
+    if (!settings_save_pending_ && !layout_pending && !hot_edit_pending) return INFINITE;
+    auto deadline = std::chrono::steady_clock::time_point::max();
+    if (settings_save_pending_) deadline = settings_save_retry_at_;
     if (layout_pending) deadline = std::min(deadline, imgui_layout_save_retry_at_);
-    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+    if (hot_edit_pending) deadline = std::min(deadline, hot_edit_due_);
+    const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(
         deadline - std::chrono::steady_clock::now()).count();
     return static_cast<std::uint32_t>(std::clamp<std::chrono::milliseconds::rep>(remaining, 0, 1000));
 }
@@ -1049,21 +1052,35 @@ void App::render_toolbar() {
         ImGui::EndDisabled();
 
         ImGui::SameLine();
-        const bool plan_drafts_pending = plan_alignment_->dirty();
         ImGui::BeginDisabled(operation_pending ||
                              !(edit_actions_available() || scenario_edit_actions_available()) ||
-                             !(has_pending_edits() || has_scenario_unsaved_changes() || plan_drafts_pending) ||
-                             (has_unapplied_editable_list_drafts() && !plan_drafts_pending));
+                             !(has_unsaved_edit_state() || hot_edit_input_active_));
         if (toolbar_icons_.button(toolbar_icons::Icon::Save, tr("button.save").c_str())) {
             request_edit_ui_operation(PendingEditUiOperation::Save);
         }
         ImGui::EndDisabled();
 
         ImGui::SameLine();
+        ImGui::BeginDisabled(operation_pending || !edit_actions_available() ||
+            (!map_edit_history_cursor_ && !map_edit_queue_busy()));
+        if (toolbar_icons_.button(toolbar_icons::Icon::Undo, tr("button.undo").c_str())) {
+            request_edit_ui_operation(PendingEditUiOperation::Undo);
+        }
+        ImGui::EndDisabled();
+
+        ImGui::SameLine();
+        ImGui::BeginDisabled(operation_pending || !edit_actions_available() ||
+            map_edit_history_cursor_ == map_edit_history_.size());
+        if (toolbar_icons_.button(toolbar_icons::Icon::Redo, tr("button.redo").c_str())) {
+            request_edit_ui_operation(PendingEditUiOperation::Redo);
+        }
+        ImGui::EndDisabled();
+
+        ImGui::SameLine();
         ImGui::BeginDisabled(operation_pending ||
                              !(edit_actions_available() || scenario_edit_actions_available()) ||
-                             !has_unsaved_edit_state());
-        if (toolbar_icons_.button(toolbar_icons::Icon::Revert, tr("button.revert").c_str())) {
+                             (!has_unsaved_edit_state() && map_edit_history_.empty()));
+        if (toolbar_icons_.button(toolbar_icons::Icon::Revert, tr("button.revert_all").c_str())) {
             popups_.revert_all_edits_confirm = true;
         }
         ImGui::EndDisabled();
@@ -1176,7 +1193,7 @@ void App::render_status_bar() {
             ImGui::TextUnformatted(program_status_elapsed_suffix_.c_str());
         }
         ImGui::PopClipRect();
-        if (edit_ui_operation_pending() &&
+        if (pending_edit_ui_operation_.operation != PendingEditUiOperation::None &&
             std::string_view(program_status_key_) ==
                 pending_edit_ui_operation_.progress_status_key) {
             pending_edit_ui_operation_.progress_rendered = true;
@@ -1356,6 +1373,7 @@ void App::handle_shortcuts() {
         reload_current_map_and_model_preview();
     }
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_S)) {
+        if (hot_edit_input_active_) ImGui::ClearActiveID();
         request_edit_ui_operation(PendingEditUiOperation::Save);
     }
 }
@@ -1366,7 +1384,9 @@ void App::render() {
     if (!plan_preview_error.empty()) KME_ADD_LOG("[error]2D alignment preview: " + plan_preview_error);
     touch_input::new_frame();
     poll_loader();
+    poll_map_edit_queue();
     handle_shortcuts();
+    hot_edit_input_active_ = false;
     render_menu();
     render_toolbar();
     render_status_bar();
@@ -1422,6 +1442,16 @@ void App::render() {
     render_popups();
     render_creator_message_popup();
     process_distance_resolution_retry();
+    if (auto completed = plan_alignment_->take_edit_completion()) {
+        ++plan_edit_version_;
+        schedule_hot_edit("plan:" + completed->first, [this] { apply_plan_alignment_drafts(); },
+                          completed->second);
+    }
+    const bool gesture_active = plan_alignment_->dragging() || inspector_.scene_rotation_draft.has_value() ||
+        inspector_.scene_translation_draft.has_value();
+    if (hot_edit_gesture_active_ && !gesture_active) wake_main_window();
+    hot_edit_gesture_active_ = gesture_active;
+    flush_hot_edit(false);
     finish_edit_timing();
     touch_input::apply_touch_scroll_to_hovered_window();
     save_runtime_settings_if_changed();

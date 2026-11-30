@@ -108,7 +108,7 @@ ctest --test-dir build --output-on-failure
 
 | 分野 | 主なファイルと役割 |
 | --- | --- |
-| マップの公開 ABI | `include/maploader.h`、`include/maploader_snapshot.h`：API v14・マップスナップショット v10、固定幅 POD、Scenario v2 スナップショットと v2 直接保存用下書き、編集バッチ、レポート、span、所有権、バージョン、構造体サイズ |
+| マップの公開 ABI | `include/maploader.h`、`include/maploader_snapshot.h`：API v15・マップスナップショット v10、固定幅 POD、Scenario v2 スナップショットと v2 直接保存用下書き、編集バッチ、レポート、span、所有権、バージョン、構造体サイズ |
 | マップのライフサイクル | `src/maploader/maploader.cpp`：C ABI の入口、ハンドル、再構築、処理の振り分け、ソースへのアクセス、境界でのエラー処理 |
 | マップの状態 | `maploader_internal.h`：`MapContext`、解析済み行、ソース範囲、Include スタック、編集参照、レポート、計時 |
 | 解析 | `maploader_core.cpp`、`maploader_parser.cpp`、`text_decoder.cpp/.h`：文、値、Include、変数、文字コード、ソース位置、一意性検証 |
@@ -372,7 +372,7 @@ ctest --test-dir build --output-on-failure
 - `win32_dx11_bootstrap.cpp` は D3D11 デバイスと描画先、`WndProc()`、メッセージループ、`main()` を所有します。
 - `gui_common_utils.cpp` はフォント、テーマ・ログ色、文字コード変換、数値書式、パス、距離程ジャンプを集約します。`background_image.cpp` は WIC デコード、背景テクスチャ再構築、履歴への背景保存を担当します。
 - `map_snapshot_hydration.cpp` は型付きスナップショットから `MapModel`、行メタデータ、Station 編集 ID、速度制限キャッシュ、移行区間の対応を構築し、読み込みと保存の両方で使う Scenario スナップショットのコピーも担当します。`map_load_pipeline.cpp` は Map/Scenario 判別、Scenario 下書き基準、Route 候補、非同期マップ読み込み、入口の履歴、結果適用、メタデータ結合、読み込み計時、形状再生成を扱います。
-- `edit_ledger.cpp` は型付きバッチ・レポート、変更台帳の同期、局所プレビュー、削除、Save、Revert、終了処理を担当します。`distance_resolution_workflow.cpp` は距離程解決要求と Apply の再開を担当します。
+- `map_edit_queue.cpp` は型付き編集、元に戻す、やり直す、すべて元に戻す、保存を順番に処理します。`edit_ledger.cpp` は候補を準備し、作業コピーとビューを更新します。`distance_resolution_workflow.cpp` は距離程の配置選択を担当します。
 - `edit_benchmark.cpp` は独立した Debug 編集ベンチマークです。実入力をバイト単位で保護してメモリ内 Apply/Delete/Revert を測り、Save は相対依存関係を保った通常ファイルのコピーを専用一時ディレクトリで使います。更新の集約、ロールバック、段階別計時の契約も確認します。
 - `element_inspector_data.cpp` は Inspector の開始・対象移動、項目・シーン編集データ、Apply を管理します。`element_inspector_render.cpp` は項目、省略可能な挿入引数、可変長の Repeater/Section 操作部品を描画します。
 - `editable_list_drafts.cpp` はリソースリスト下書き、`new_element_wizard.cpp` はテンプレート、要素追加、構造化挿入、新規ファイルウィザードの状態・描画を担当します。`headless_entrypoints.cpp` は実際の App 操作経路を使い、要素追加、リスト置換・挿入、新規ファイル、Scenario 作成を検証します。
@@ -588,7 +588,8 @@ App / MapModel
 - C++17 を使い、RAII、標準コンテナー、`std::filesystem`、役割の明確なヘルパーを優先します。
 - `UNICODE`、`_UNICODE`、`NOMINMAX`、`WIN32_LEAN_AND_MEAN` の定義を維持します。
 - 公開 C ABI は固定幅 POD と明示的な所有権を使います。境界で例外を捕捉し、DLL が確保したメモリは対応する関数で解放します。
-- EXE は maploader API v14、マップスナップショット v10、モデルローダー API v2 の完全一致を要求します。マップ読み込み入口は `kv_load_map_ex()`、`KvScenarioSnapshot` と `KvScenarioEditDocument` は v2 です。マップ、シーン形状、編集対象、レポートはそれぞれバージョンと構造体サイズを管理します。
+- EXE は maploader API v15、マップスナップショット v10、モデルローダー API v2 の完全一致を要求します。マップ読み込み入口は `kv_load_map_ex()`、`KvScenarioSnapshot` と `KvScenarioEditDocument` は v2 です。マップ、シーン形状、編集対象、レポートはそれぞれバージョンと構造体サイズを管理します。
+- `kv_edit_replay_create` はディスク上の基準を記録します。ワーカーで `kv_edit_replay_prepare_typed` を呼び、候補を検証し、次の呼び出し前にレポートをコピーします。候補は `kv_free`、リプレイは `kv_edit_replay_free` で解放します。
 - ABI 入力は呼び出し中のみ有効なビューです。入れ子のスナップショットはハンドルが所有し、公開ヘッダーの規定に従い、形状再構築、編集、reset、再解析、解放で無効になります。Scenario は独立して確保し、`kv_free_scenario_snapshot()` で解放します。
 - 公開 ABI の変更ではバージョン・構造体サイズの方針を明示し、EXE・DLL・呼び出し側を同時に更新して、所有権と寿命を文書化します。
 

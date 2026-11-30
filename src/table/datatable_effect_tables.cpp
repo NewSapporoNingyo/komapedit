@@ -756,13 +756,14 @@ void App::sync_lighting_edit_state() {
          {"pitch", "yaw"});
 }
 
-bool App::apply_lighting_changes() {
+bool App::apply_lighting_changes(const std::string& target) {
     if (!edit_actions_available()) return false;
     sync_lighting_edit_state();
 
     std::map<std::string, MapElementPendingChange> candidate = pending_edit_changes_;
-    const auto apply_statement = [this, &candidate](LightingStatementEditState& state) {
+    const auto apply_statement = [this, &candidate, &target](LightingStatementEditState& state) {
         if (state.edit_id.empty() || state.row_kind.empty()) return true;
+        if (!target.empty() && state.edit_id != target) return true;
 
         MapElementPendingChange update;
         update.change_id = "change-" + state.edit_id;
@@ -803,13 +804,16 @@ bool App::apply_lighting_changes() {
     if (!apply_statement(lighting_edit_.ambient) ||
         !apply_statement(lighting_edit_.diffuse) ||
         !apply_statement(lighting_edit_.direction)) {
+        if (live_map_edits_) failed_map_edit_origins_.insert("light:" + target);
         return false;
     }
-    if (!apply_edit_ledger_to_preview(candidate, std::nullopt, false)) return false;
-
-    lighting_edit_ = LightingEditState{};
-    set_program_status("status.edit.applied_to_preview");
-    return true;
+    return apply_edit_ledger_to_preview(candidate, std::nullopt, false, "light:" + target, false,
+        [this, revision = lighting_edit_version_, target](bool applied) {
+        if (!applied || revision != lighting_edit_version_) return;
+        for (auto* form : {&lighting_edit_.ambient, &lighting_edit_.diffuse, &lighting_edit_.direction}) {
+            if (target.empty() || form->edit_id == target) *form = {};
+        }
+    });
 }
 
 void App::render_lighting_window() {
@@ -827,25 +831,6 @@ void App::render_lighting_window() {
     }
 
     sync_lighting_edit_state();
-    const auto has_form_changes = [this](const LightingStatementEditState& state) {
-        if (std::any_of(state.fields.begin(), state.fields.end(),
-                        [](const MapElementEditFieldState& field) {
-                            return edit_field_buffer_text(field) != field.original_value;
-                        })) {
-            return true;
-        }
-        const auto pending = pending_edit_changes_.find(state.edit_id);
-        return pending != pending_edit_changes_.end() &&
-            pending->second.operation == "update";
-    };
-    const bool has_changes = has_form_changes(lighting_edit_.ambient) ||
-        has_form_changes(lighting_edit_.diffuse) || has_form_changes(lighting_edit_.direction);
-    ImGui::BeginDisabled(!edit_actions_available() || !has_changes);
-    if (ImGui::Button(tr("button.apply").c_str())) {
-        apply_lighting_changes();
-    }
-    ImGui::EndDisabled();
-    ImGui::Separator();
 
     static constexpr std::array<const char*, 3> k_color_parameter_labels = {
         "red", "green", "blue",
@@ -883,12 +868,15 @@ void App::render_lighting_window() {
                         ImGuiCol_FrameBg, ImVec4(0.28f, 0.23f, 0.08f, 1.0f));
                 }
                 ImGui::BeginDisabled(!edit_actions_available());
-                render_map_element_field_control(
-                    field, std::max(160.0f, ImGui::GetContentRegionAvail().x));
+                if (render_map_element_field_control(
+                    field, std::max(160.0f, ImGui::GetContentRegionAvail().x))) {
+                    ++lighting_edit_version_;
+                }
+                if (ImGui::IsItemActive()) hot_edit_input_active_ = true;
                 ImGui::EndDisabled();
-                if (ImGui::IsItemDeactivatedAfterEdit() &&
-                    !validate_and_canonicalize_edit_field(field, true)) {
-                    set_program_status("status.edit.invalid_number");
+                if (ImGui::IsItemDeactivatedAfterEdit()) {
+                    schedule_hot_edit("light:" + state.edit_id,
+                        [this, id = state.edit_id] { apply_lighting_changes(id); });
                 }
                 if (changed) ImGui::PopStyleColor();
             } else {

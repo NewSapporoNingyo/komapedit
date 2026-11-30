@@ -75,7 +75,8 @@
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 bool App::edit_ui_operation_pending() const {
-    return pending_edit_ui_operation_.operation != PendingEditUiOperation::None;
+    return map_commit_running_ ||
+        pending_edit_ui_operation_.operation != PendingEditUiOperation::None;
 }
 
 App::GuiTiming::Trace* App::begin_edit_timing(const char* operation) noexcept {
@@ -144,12 +145,16 @@ void App::request_edit_ui_operation(PendingEditUiOperation operation) {
         return;
     }
     const bool document_edit_available = edit_actions_available() || scenario_edit_actions_available();
-    if (!apply_operation &&
-        (!document_edit_available || load_state_.running || !has_unsaved_edit_state())) return;
+    const bool history_action = operation == PendingEditUiOperation::Undo ||
+        operation == PendingEditUiOperation::Redo;
+    const bool has_redo = map_edit_history_cursor_ < map_edit_history_.size();
+    if (!apply_operation && (!document_edit_available || load_state_.running ||
+        !(has_unsaved_edit_state() || hot_edit_input_active_ || history_action ||
+          (operation == PendingEditUiOperation::Revert && has_redo)))) return;
 
     PendingEditUiOperationState pending;
     pending.operation = operation;
-    pending.progress_status_key = apply_operation
+    pending.progress_status_key = apply_operation || history_action
         ? "status.edit.applying"
         : (operation == PendingEditUiOperation::Revert ||
            operation == PendingEditUiOperation::DiscardAndResolveClose)
@@ -163,7 +168,7 @@ void App::request_edit_ui_operation(PendingEditUiOperation operation) {
 }
 
 void App::process_pending_edit_ui_operation() {
-    if (!edit_ui_operation_pending() ||
+    if (pending_edit_ui_operation_.operation == PendingEditUiOperation::None ||
         !pending_edit_ui_operation_.progress_presented) {
         return;
     }
@@ -188,16 +193,40 @@ void App::process_pending_edit_ui_operation() {
         apply_other_track_rename();
         break;
     case PendingEditUiOperation::Save:
-        save_pending_document_changes();
+        if (live_map_edits_) {
+            queued_document_save_ = pending.operation;
+            if (!blocked_map_edit_) set_program_status("status.edit.waiting_to_save");
+        } else {
+            save_pending_document_changes();
+        }
         break;
     case PendingEditUiOperation::SaveAndResolveClose:
-        if (save_pending_document_changes(false)) finish_pending_close_action();
+        if (live_map_edits_) {
+            queued_document_save_ = pending.operation;
+            if (!blocked_map_edit_) set_program_status("status.edit.waiting_to_save");
+        } else if (save_pending_document_changes(false)) {
+            finish_pending_close_action();
+        }
+        break;
+    case PendingEditUiOperation::Undo:
+        request_map_history_action(MapEditAction::Undo);
+        break;
+    case PendingEditUiOperation::Redo:
+        request_map_history_action(MapEditAction::Redo);
         break;
     case PendingEditUiOperation::Revert:
-        revert_all_pending_edits();
+        if (live_map_edits_) request_map_history_action(MapEditAction::Revert);
+        else revert_all_pending_edits();
         break;
     case PendingEditUiOperation::DiscardAndResolveClose:
-        if (pending_close_action_ != PendingCloseAction::DisableEditMode ||
+        if (live_map_edits_ && pending_close_action_ == PendingCloseAction::DisableEditMode) {
+            request_map_history_action(MapEditAction::Revert);
+            auto reverted = std::move(map_edit_queue_.back().completed);
+            map_edit_queue_.back().completed = [this, reverted = std::move(reverted)](bool ok) {
+                reverted(ok);
+                if (ok) finish_pending_close_action();
+            };
+        } else if (pending_close_action_ != PendingCloseAction::DisableEditMode ||
             discard_pending_edits()) {
             finish_pending_close_action();
         }
@@ -327,7 +356,8 @@ std::string App::current_document_entry_path() const {
 
 bool App::has_unsaved_edit_state() const {
     return has_pending_edits() || has_unapplied_editable_list_drafts() ||
-        has_scenario_unsaved_changes() || plan_alignment_->dirty();
+        has_scenario_unsaved_changes() || plan_alignment_->dirty() ||
+        map_edit_queue_busy() || !failed_map_edit_origins_.empty();
 }
 
 bool App::row_has_pending_edit(const std::string& edit_id) const {
@@ -340,7 +370,8 @@ bool App::row_is_pending_delete(const std::string& edit_id) const {
 }
 
 bool App::edit_actions_available() const {
-    return edit_mode_enabled_ && edit_registry_loaded_ && handle_ && has_model_ && !load_state_.running;
+    return edit_mode_enabled_ && edit_registry_loaded_ && handle_ && has_model_ &&
+        !load_state_.running && !map_commit_running_;
 }
 
 bool App::plan_alignment_actions_available() const {
@@ -883,8 +914,8 @@ bool App::delete_element_target(const MapElementDeleteRequest& request) {
         !row_kind_supports_delete(request.row_kind)) {
         return false;
     }
-    if (distance_resolution_workflow_.phase != DistanceResolutionPhase::None ||
-        distance_resolution_workflow_.retry_requested) {
+    if (!live_map_edits_ && (distance_resolution_workflow_.phase != DistanceResolutionPhase::None ||
+                           distance_resolution_workflow_.retry_requested)) {
         cancel_distance_resolution_workflow();
     }
     std::map<std::string, MapElementPendingChange> candidate = pending_edit_changes_;
@@ -1049,7 +1080,10 @@ bool App::delete_element_target(const MapElementDeleteRequest& request) {
     }
 
     timing.next(kme::timing::GuiStage::DeleteApply);
-    if (apply_edit_ledger_to_preview(candidate, std::nullopt, true)) {
+    return apply_edit_ledger_to_preview(candidate, std::nullopt, true, {}, false,
+        [this, request, repeater_chain_edit_ids = std::move(repeater_chain_edit_ids),
+         related_delete_ids = std::move(related_delete_ids)](bool applied) {
+        if (!applied) return;
         const bool close_repeater_inspector = inspector_.open && inspector_.row_kind == "repeater" &&
             repeater_chain_edit_ids.find(inspector_.edit_id) != repeater_chain_edit_ids.end();
         if (close_repeater_inspector ||
@@ -1061,9 +1095,7 @@ bool App::delete_element_target(const MapElementDeleteRequest& request) {
             pending_inspector_request_.reset();
         }
         set_program_status("status.edit.pending_delete");
-        return true;
-    }
-    return false;
+    });
 }
 
 KvUtf8View edit_utf8_view(const std::string& text) {
@@ -1193,59 +1225,6 @@ static std::string_view edit_report_text(const KvEditReportSnapshot& report, KvS
 
 std::string edit_report_string(const KvEditReportSnapshot& report, KvStringRef ref) {
     return std::string(edit_report_text(report, ref));
-}
-
-bool App::validate_resource_list_file_change_candidate(
-    const std::map<std::string, MapElementPendingChange>& changes,
-    ResourceListKind kind) {
-    if (!edit_actions_available()) return false;
-    TypedEditBatchStorage batch_storage = typed_edit_batch(changes);
-    const KvEditBatch batch = batch_storage.view();
-    KvEditReportSnapshot report{};
-    if (!kv_edit_dry_run_typed(handle_, &batch, &report, sizeof(report))) {
-        const char* error = kv_get_last_error();
-        KME_ADD_LOG(std::string("[error]resource-list replacement dry run failed: ") +
-                (error && *error ? error : "unknown error"));
-        return false;
-    }
-
-    const char* header_error = nullptr;
-    const char* status_key = nullptr;
-    switch (kind) {
-    case ResourceListKind::Station:
-        header_error = "resource-list-header-mismatch:station";
-        status_key = "status.edit.not_station_list_file";
-        break;
-    case ResourceListKind::Structure:
-        header_error = "resource-list-header-mismatch:structure";
-        status_key = "status.edit.not_structure_list_file";
-        break;
-    case ResourceListKind::Signal:
-        header_error = "resource-list-header-mismatch:signal";
-        status_key = "status.edit.not_signal_aspect_list_file";
-        break;
-    case ResourceListKind::Sound:
-    case ResourceListKind::Sound3D:
-        header_error = "resource-list-header-mismatch:sound";
-        status_key = "status.edit.not_sound_list_file";
-        break;
-    case ResourceListKind::Count:
-        return false;
-    }
-    bool header_mismatch = false;
-    if (report.blocking_errors) {
-        for (std::uint64_t i = 0; i < report.blocking_error_count; ++i) {
-            const std::string message = edit_report_string(
-                report, report.blocking_errors[i]);
-            header_mismatch = header_mismatch ||
-                message.find(header_error) != std::string::npos;
-        }
-    }
-    if (!parse_and_log_edit_report(report, {})) {
-        if (header_mismatch) set_program_status(status_key);
-        return false;
-    }
-    return true;
 }
 
 bool edit_report_span_valid(KvSpan span, std::uint64_t size) {
@@ -1437,6 +1416,7 @@ bool App::parse_and_log_edit_report(const KvEditReportSnapshot& report,
     }
     bool repeater_key_conflict = false;
     bool other_track_key_conflict = false;
+    const char* invalid_resource_list = nullptr;
     if (report.blocking_errors) {
         for (std::uint64_t i = 0; i < report.blocking_error_count; ++i) {
             const std::string message =
@@ -1446,6 +1426,15 @@ bool App::parse_and_log_edit_report(const KvEditReportSnapshot& report,
                     "Repeater key overlaps another Repeater interval", 0) == 0;
             other_track_key_conflict = other_track_key_conflict ||
                 message.rfind("Other-track key already exists in map", 0) == 0;
+            const std::pair<std::string_view, const char*> list_header_errors[] = {
+                {"resource-list-header-mismatch:station", "status.edit.not_station_list_file"},
+                {"resource-list-header-mismatch:structure", "status.edit.not_structure_list_file"},
+                {"resource-list-header-mismatch:signal", "status.edit.not_signal_aspect_list_file"},
+                {"resource-list-header-mismatch:sound", "status.edit.not_sound_list_file"},
+            };
+            for (const auto& [reason, status] : list_header_errors) {
+                if (message.find(reason) != std::string::npos) invalid_resource_list = status;
+            }
             KME_ADD_LOG("[error]" + message);
         }
     }
@@ -1467,6 +1456,8 @@ bool App::parse_and_log_edit_report(const KvEditReportSnapshot& report,
         set_program_status("status.edit.repeater_key_conflict");
     } else if (!ok && other_track_key_conflict) {
         set_program_status("status.edit.other_track_key_conflict");
+    } else if (!ok && invalid_resource_list) {
+        set_program_status(invalid_resource_list);
     }
     if (ok) {
         std::string committed_state_error;
@@ -1486,174 +1477,197 @@ bool App::parse_and_log_edit_report(const KvEditReportSnapshot& report,
     return ok;
 }
 
-bool App::sync_edit_memory_with_ledger(
-    const std::map<std::string, MapElementPendingChange>& changes,
-    std::vector<DistanceResolutionRequest>* resolution_requests) {
-    if (resolution_requests) resolution_requests->clear();
-    if (!edit_actions_available()) return false;
+namespace {
 
-    GuiTiming::Stage timing(kme::timing::GuiStage::BackendReset);
+struct EditReportCopy {
+    KvEditReportSnapshot view{};
+    std::string strings;
+    std::vector<KvStringRef> refs, files, warnings, errors;
+    std::vector<KvDistanceBoundaryRow> boundaries;
+    std::vector<KvEditCommittedFileRow> committed_files;
+    std::vector<KvEditCommittedRow> committed_rows;
+    std::vector<KvDistanceResolutionRow> resolutions;
+    std::vector<KvEditPreviewRow> previews;
+};
 
-    if (!kv_edit_reset_memory(handle_)) {
-        edit_memory_matches_pending_ledger_ = false;
-        const char* err = kv_get_last_error();
-        KME_ADD_LOG(std::string("[error]edit memory reset failed: ") +
-                (err ? err : "unknown error"));
-        return false;
-    }
-    edit_memory_matches_pending_ledger_ = changes.empty();
-    if (changes.empty()) {
-        KME_ADD_LOG("[info]edit memory reset to disk baseline");
-        return true;
-    }
-
-    timing.next(kme::timing::GuiStage::BackendBatch);
-    TypedEditBatchStorage batch_storage = typed_edit_batch(changes);
-    const KvEditBatch batch = batch_storage.view();
-    KvEditReportSnapshot report{};
-    timing.next(kme::timing::GuiStage::BackendApply);
-    if (!kv_edit_apply_to_memory_typed(handle_, &batch, &report, sizeof(report))) {
-        edit_memory_matches_pending_ledger_ = false;
-        const char* err = kv_get_last_error();
-        KME_ADD_LOG(std::string("[error]edit memory apply failed: ") +
-                (err ? err : "unknown error"));
-        return false;
-    }
-
-    timing.next(kme::timing::GuiStage::BackendReport);
-    if (!parse_and_log_edit_report(report, "[info]edit memory updated",
-                                   nullptr, nullptr, nullptr, resolution_requests)) {
-        edit_memory_matches_pending_ledger_ = false;
-        return false;
-    }
-    edit_memory_matches_pending_ledger_ = true;
-    return true;
+template<class T>
+const T* copy_edit_report_rows(std::vector<T>& storage, const T* rows, uint64_t count) {
+    if (!count) return nullptr;
+    storage.assign(rows, rows + count);
+    return storage.data();
 }
 
-bool App::apply_edit_ledger_to_preview(const std::map<std::string, MapElementPendingChange>& changes,
-                                       std::optional<MapElementInspectorRequest> reload_request,
-                                       bool applying_delete,
-                                       std::string resolution_origin_edit_id,
-                                       bool applying_plan_alignment) {
-    EditTimingScope operation(*this, applying_delete ? "delete" : "apply");
-    GuiTiming::Stage timing(kme::timing::GuiStage::PreviewBackup);
-    edit_timing_change_count_ = changes.size();
-    if (!edit_actions_available()) return false;
-    prepare_distance_resolution_operation(changes);
-    const bool ended_batch = !pending_edit_changes_.empty() && changes.empty();
-    const bool reapplies_inspector_change = reload_request.has_value();
+std::shared_ptr<const KvEditReportSnapshot> own_edit_report(const KvEditReportSnapshot& report) {
+    auto copy = std::make_shared<EditReportCopy>();
+    if (report.string_size) copy->strings.assign(report.string_data, report.string_size);
+    auto& view = copy->view;
+    view = report;
+    view.string_data = copy->strings.data();
+    view.string_refs = copy_edit_report_rows(copy->refs, report.string_refs, report.string_ref_count);
+    view.boundaries = copy_edit_report_rows(copy->boundaries, report.boundaries, report.boundary_count);
+    view.changed_files = copy_edit_report_rows(copy->files, report.changed_files, report.changed_file_count);
+    view.committed_files = copy_edit_report_rows(copy->committed_files, report.committed_files, report.committed_file_count);
+    view.committed_rows = copy_edit_report_rows(copy->committed_rows, report.committed_rows, report.committed_row_count);
+    view.warnings = copy_edit_report_rows(copy->warnings, report.warnings, report.warning_count);
+    view.blocking_errors = copy_edit_report_rows(copy->errors, report.blocking_errors, report.blocking_error_count);
+    view.resolution_requests = copy_edit_report_rows(copy->resolutions, report.resolution_requests, report.resolution_request_count);
+    view.preview_snippets = copy_edit_report_rows(copy->previews, report.preview_snippets, report.preview_snippet_count);
+    return std::shared_ptr<const KvEditReportSnapshot>(copy, &view);
+}
 
-    // The backend working copy and the locally patched table rows form one
-    // preview transaction. Back up only the row kinds touched by either ledger
-    // so a local lookup failure cannot leave a validated backend candidate that
-    // Save would commit while the GUI still shows the previous ledger.
-    std::set<std::string> affected_row_kinds;
-    for (const auto& entry : pending_edit_changes_) {
-        if (!entry.second.row_kind.empty()) affected_row_kinds.insert(entry.second.row_kind);
-    }
-    for (const auto& entry : changes) {
-        if (!entry.second.row_kind.empty()) affected_row_kinds.insert(entry.second.row_kind);
-    }
-    std::map<std::string, std::vector<TableRow>> row_backups;
-    for (const std::string& row_kind : affected_row_kinds) {
-        if (std::vector<TableRow>* rows = inspector_rows_for_kind(model_, row_kind)) {
-            row_backups.emplace(row_kind, *rows);
+}
+
+void App::MapEditHandleDeleter::operator()(void* handle) const {
+    kv_free(handle);
+}
+
+App::MapEditRefresh App::map_edit_refresh(const MapEditStep& step) {
+    MapEditRefresh refresh;
+    for (const auto& item : step) {
+        for (const auto* change : {&item.before, &item.after}) {
+            if (!*change) continue;
+            const auto& entry = **change;
+            refresh.kinds.insert(entry.row_kind);
+            refresh.full = refresh.full || entry.operation == "insert" ||
+                entry.operation == "delete" || entry.row_kind == "include" ||
+                entry.row_kind == "resourceList.load";
         }
     }
-    const auto snapshot_backup = original_edit_rows_;
-    // Keep the disk-relative originals across partial and full hydration. New
-    // inserts have no baseline row; their insert operation owns all fields.
-    for (const auto& entry : changes) {
-        if (entry.second.operation != "insert" &&
-            inspector_rows_for_kind(model_, entry.second.row_kind) &&
-            !snapshot_local_preview_row(entry.first, entry.second.row_kind)) {
-            original_edit_rows_ = snapshot_backup;
-            KME_ADD_LOG("[error]failed to capture local edit baseline: " + entry.first);
+    refresh.alignment = refresh.kinds.count("curve") || refresh.kinds.count("gradient") ||
+        refresh.kinds.count("otherTrack.change");
+    return refresh;
+}
+
+App::PreparedMapEdit App::prepare_map_edit(KvEditReplay* replay,
+        const MapEditLedger& ledger, const MapEditRefresh& refresh, const std::string& path) {
+    PreparedMapEdit result;
+    map_edit_worker_logs_ = &result.logs;
+    try {
+        GuiTiming::Stage timing(kme::timing::GuiStage::BackendBatch);
+        TypedEditBatchStorage storage = typed_edit_batch(ledger);
+        const KvEditBatch batch = storage.view();
+        KvEditReportSnapshot report{};
+        void* candidate = nullptr;
+        timing.next(kme::timing::GuiStage::BackendApply);
+        const int processed = kv_edit_replay_prepare_typed(replay, &batch, &candidate, &report, sizeof(report));
+        result.handle.reset(candidate);
+        if (!processed) throw std::runtime_error(kv_get_last_error());
+        timing.next(kme::timing::GuiStage::BackendReport);
+        result.report = own_edit_report(report);
+        timing.finish();
+        const bool signal = refresh.kinds.count("signal.aspect") != 0;
+        const bool messages = refresh.kinds.count("creator.message") != 0;
+        if (candidate && (refresh.full || refresh.alignment || signal || messages)) {
+            GuiTiming::Stage prepare(kme::timing::GuiStage::SnapshotGet);
+            KvMapSnapshot snapshot{};
+            if (!kv_get_map_snapshot(candidate, KV_MAP_SNAPSHOT_VERSION, &snapshot, sizeof(snapshot))) {
+                throw std::runtime_error(kv_get_last_error());
+            }
+            prepare.finish();
+            if (refresh.full || refresh.alignment) {
+                GuiTiming::Stage project(refresh.full ? kme::timing::GuiStage::SnapshotFullRefresh :
+                                                       kme::timing::GuiStage::SnapshotPartialRefresh);
+                result.model = hydrate_map_snapshot(snapshot, path, 0.0);
+                normalize_station_preview_rows(*result.model);
+            } else {
+                if (signal) result.signal_aspects = hydrate_signal_aspect_rows(snapshot);
+                if (messages) result.creator_messages = hydrate_creator_message_rows(snapshot);
+            }
+        }
+    } catch (const std::exception& error) {
+        result.error = error.what();
+        result.handle.reset();
+    }
+    map_edit_worker_logs_ = nullptr;
+    return result;
+}
+
+App::PreparedMapEdit App::prepare_map_commit(MapEditHandle handle) {
+    PreparedMapEdit result;
+    result.handle = std::move(handle);
+    map_edit_worker_logs_ = &result.logs;
+    try {
+        KvEditReportSnapshot report{};
+        if (!kv_edit_commit_typed(result.handle.get(), &report, sizeof(report))) {
+            throw std::runtime_error(kv_get_last_error());
+        }
+        result.report = own_edit_report(report);
+    } catch (const std::exception& error) {
+        result.error = error.what();
+    }
+    map_edit_worker_logs_ = nullptr;
+    return result;
+}
+
+bool App::publish_map_edit(ActiveMapEdit& edit, PreparedMapEdit& result) {
+    const auto& changes = edit.ledger;
+    const auto& refresh = edit.refresh;
+    EditTimingScope operation(*this, edit.intent.deleting ? "delete" : "apply");
+    GuiTiming::Stage timing(kme::timing::GuiStage::PreviewBackup);
+    edit_timing_change_count_ = changes.size();
+
+    const auto originals = original_edit_rows_;
+    for (const auto& item : edit.intent.step) {
+        if (item.after && item.after->operation != "insert" &&
+            inspector_rows_for_kind(model_, item.after->row_kind) &&
+            !snapshot_local_preview_row(item.id, item.after->row_kind)) {
+            original_edit_rows_ = originals;
+            KME_ADD_LOG("[error]failed to capture local edit baseline: " + item.id);
             return false;
         }
     }
 
-    timing.next(kme::timing::GuiStage::PreviewBackend);
-    std::vector<DistanceResolutionRequest> resolution_requests;
-    if (!sync_edit_memory_with_ledger(changes, &resolution_requests)) {
-        GuiTiming::Stage rollback_timing(kme::timing::GuiStage::PreviewRollback);
-        original_edit_rows_ = snapshot_backup;
-        if (!pending_edit_changes_.empty()) {
-            sync_edit_memory_with_ledger(pending_edit_changes_);
+    std::map<std::string, std::string> targets;
+    const auto note_target = [&](const std::string& kind, const std::string& id) {
+        auto [entry, added] = targets.try_emplace(kind, id);
+        if (!added && entry->second != id) entry->second.clear();
+    };
+    const auto uses_projection = [&](const std::string& kind) {
+        return refresh.full || kind == "signal.aspect" || kind == "creator.message" ||
+            kind == "curve" || kind == "gradient" || kind == "otherTrack.change";
+    };
+    const auto needs_family_refresh = [](const MapElementPendingChange& change) {
+        return change.operation == "delete" ||
+            (change.row_kind == "structure.put" && change.field_changes.count("structureKey")) ||
+            (change.row_kind == "signal.put" && change.field_changes.count("signalAspectKey")) ||
+            (change.row_kind == "repeater" &&
+                std::any_of(change.field_changes.begin(), change.field_changes.end(), [](const auto& field) {
+                    return field.first != "x" && field.first != "y" && field.first != "z";
+                }));
+    };
+    std::vector<std::pair<TableRow*, TableRow>> row_backups;
+    timing.next(kme::timing::GuiStage::PreviewRows);
+    for (const auto& item : edit.intent.step) {
+        const auto& change = item.after ? *item.after : *item.before;
+        const std::string& kind = change.row_kind;
+        if (uses_projection(kind)) {
+            note_target(kind, {});
+            continue;
         }
-        if (!resolution_requests.empty()) {
-            edit_timing_outcome_ = "needs_source_choice";
-            begin_distance_resolution_workflow(
-                changes, std::move(reload_request), applying_delete,
-                std::move(resolution_origin_edit_id), resolution_requests, applying_plan_alignment);
+        const bool family = (item.before && needs_family_refresh(*item.before)) ||
+                            (item.after && needs_family_refresh(*item.after));
+        note_target(kind, family ? std::string{} : item.id);
+        auto& rows = *inspector_rows_for_kind(model_, kind);
+        size_t index = 0;
+        if (find_row_index_by_edit_id(rows, item.id, index)) {
+            row_backups.emplace_back(&rows[index], rows[index]);
         }
-        return false;
+        const bool updated = item.after ? apply_local_preview_change(*item.after, false)
+                                         : restore_local_preview_change(item.id, kind, false);
+        if (!updated) {
+            for (auto& backup : row_backups) *backup.first = std::move(backup.second);
+            original_edit_rows_ = originals;
+            KME_ADD_LOG("[error]failed to project validated edit: " + item.id);
+            return false;
+        }
     }
 
-    auto rollback_local_preview = [&]() {
-        GuiTiming::Stage rollback_timing(kme::timing::GuiStage::PreviewRollback);
-        for (auto& backup : row_backups) {
-            if (std::vector<TableRow>* rows =
-                    inspector_rows_for_kind(model_, backup.first)) {
-                *rows = std::move(backup.second);
-            }
-        }
-        original_edit_rows_ = snapshot_backup;
-        std::map<std::string, std::string> rollback_targets;
-        for (const std::string& row_kind : affected_row_kinds) rollback_targets.emplace(row_kind, "");
-        refresh_local_preview_after_edits(rollback_targets);
-
-        edit_memory_matches_pending_ledger_ = false;
-        if (!sync_edit_memory_with_ledger(pending_edit_changes_)) {
-            KME_ADD_LOG("[error]failed to restore maploader working copy after "
-                    "a local preview error; Save is blocked");
-        }
-        refresh_text_preview_from_working_copy();
-        return false;
-    };
-
     timing.next(kme::timing::GuiStage::PreviewHydration);
-    const bool signal_aspects_hydrated =
-        affected_row_kinds.find("signal.aspect") !=
-        affected_row_kinds.end();
-    const bool creator_messages_hydrated =
-        affected_row_kinds.count("creator.message") != 0;
-    const bool alignment_hydrated =
-        affected_row_kinds.find("curve") != affected_row_kinds.end() ||
-        affected_row_kinds.find("gradient") != affected_row_kinds.end() ||
-        affected_row_kinds.find("otherTrack.change") != affected_row_kinds.end();
-    const auto ledger_contains_insert = [](const auto& ledger) {
-        return std::any_of(
-            ledger.begin(), ledger.end(),
-            [](const auto& entry) { return entry.second.operation == "insert"; });
-    };
-    const auto ledger_contains_include_edit = [](const auto& ledger) {
-        return std::any_of(ledger.begin(), ledger.end(), [](const auto& entry) {
-            return entry.second.row_kind == "include" &&
-                (entry.second.operation == "delete" ||
-                 entry.second.operation == "update");
-        });
-    };
-    const auto ledger_contains_resource_list_load_edit = [](const auto& ledger) {
-        return std::any_of(ledger.begin(), ledger.end(), [](const auto& entry) {
-            return entry.second.row_kind == "resourceList.load" &&
-                entry.second.operation == "update";
-        });
-    };
-    const bool full_insert_hydration =
-        ledger_contains_insert(changes) ||
-        ledger_contains_insert(pending_edit_changes_) ||
-        ledger_contains_include_edit(changes) ||
-        ledger_contains_include_edit(pending_edit_changes_) ||
-        ledger_contains_resource_list_load_edit(changes) ||
-        ledger_contains_resource_list_load_edit(pending_edit_changes_);
-    const auto hydrate_preview_snapshot = [&](const KvMapSnapshot& snapshot) {
-        MapModel refreshed = hydrate_map_snapshot(snapshot, model_.path, 0.0);
+    if (result.model) {
+        MapModel& refreshed = *result.model;
         std::map<std::string, const OtherTrack*> previous_tracks;
-        for (const OtherTrack& track : model_.other_tracks) {
-            previous_tracks[track.key] = &track;
-        }
-        for (OtherTrack& track : refreshed.other_tracks) {
+        for (const auto& track : model_.other_tracks) previous_tracks.emplace(track.key, &track);
+        for (auto& track : refreshed.other_tracks) {
             const auto previous = previous_tracks.find(track.key);
             if (previous == previous_tracks.end()) continue;
             track.visible = previous->second->visible;
@@ -1661,46 +1675,9 @@ bool App::apply_edit_ledger_to_preview(const std::map<std::string, MapElementPen
             track.range_min = previous->second->range_min;
             track.range_max = previous->second->range_max;
         }
-        return refreshed;
-    };
-    if (!full_insert_hydration &&
-        (signal_aspects_hydrated || alignment_hydrated || creator_messages_hydrated)) {
-        GuiTiming::Stage partial_refresh(kme::timing::GuiStage::SnapshotPartialRefresh);
-        KvMapSnapshot snapshot{};
-        GuiTiming::Stage snapshot_fetch(kme::timing::GuiStage::SnapshotGet);
-        const bool snapshot_loaded = kv_get_map_snapshot(
-                handle_, KV_MAP_SNAPSHOT_VERSION,
-                &snapshot, sizeof(snapshot)) != 0;
-        snapshot_fetch.finish();
-        if (!snapshot_loaded ||
-            snapshot.version != KV_MAP_SNAPSHOT_VERSION ||
-            snapshot.structure_size < sizeof(KvMapSnapshot) ||
-            (signal_aspects_hydrated && snapshot.signal_aspect_count != 0 &&
-             !snapshot.signal_aspects) ||
-            (creator_messages_hydrated && snapshot.creator_message_count != 0 &&
-             !snapshot.creator_messages) ||
-            (alignment_hydrated &&
-             ((snapshot.curve_count != 0 && !snapshot.curves) ||
-              (snapshot.gradient_count != 0 && !snapshot.gradients) ||
-              (snapshot.other_track_change_count != 0 &&
-               !snapshot.other_track_changes)))) {
-            const char* error = kv_get_last_error();
-            KME_ADD_LOG(
-                "[error]failed to refresh typed rows from the "
-                "validated working copy" +
-                std::string(error && *error
-                    ? ": " + std::string(error)
-                    : std::string{}));
-            return rollback_local_preview();
-        }
-        if (signal_aspects_hydrated) {
-            model_.signal_aspects = hydrate_signal_aspect_rows(snapshot);
-        }
-        if (creator_messages_hydrated) {
-            model_.creator_messages = hydrate_creator_message_rows(snapshot);
-        }
-        if (alignment_hydrated) {
-            MapModel refreshed = hydrate_preview_snapshot(snapshot);
+        if (refresh.full) {
+            std::swap(model_, refreshed);
+        } else {
             model_.own = std::move(refreshed.own);
             model_.curve = std::move(refreshed.curve);
             model_.other_tracks = std::move(refreshed.other_tracks);
@@ -1714,139 +1691,41 @@ bool App::apply_edit_ledger_to_preview(const std::map<std::string, MapElementPen
             model_.origin_angle = refreshed.origin_angle;
             model_.default_min = refreshed.default_min;
             model_.default_max = refreshed.default_max;
-            for (size_t i = 0; i < 3; ++i) model_.cp_arb[i] = refreshed.cp_arb[i];
-            normalize_station_preview_rows(model_);
+            std::copy(std::begin(refreshed.cp_arb), std::end(refreshed.cp_arb), std::begin(model_.cp_arb));
+            if (refresh.kinds.count("signal.aspect")) model_.signal_aspects = std::move(refreshed.signal_aspects);
+            if (refresh.kinds.count("creator.message")) model_.creator_messages = std::move(refreshed.creator_messages);
         }
+    } else {
+        if (result.signal_aspects) model_.signal_aspects = std::move(*result.signal_aspects);
+        if (result.creator_messages) model_.creator_messages = std::move(*result.creator_messages);
+    }
+    if (refresh.alignment) {
+        for (const char* kind : {"curve", "gradient", "otherTrack.change"}) note_target(kind, {});
     }
 
-    if (full_insert_hydration) {
-        // An insert creates rows with brand-new edit ids, so the local
-        // row-patching loops below cannot target them. Re-hydrate the whole
-        // model from the validated working-copy snapshot; every pending
-        // change of the batch is already reflected in it.
-        GuiTiming::Stage full_refresh(kme::timing::GuiStage::SnapshotFullRefresh);
-        KvMapSnapshot snapshot{};
-        GuiTiming::Stage snapshot_fetch(kme::timing::GuiStage::SnapshotGet);
-        const bool snapshot_loaded = kv_get_map_snapshot(
-                handle_, KV_MAP_SNAPSHOT_VERSION,
-                &snapshot, sizeof(snapshot)) != 0;
-        snapshot_fetch.finish();
-        if (!snapshot_loaded ||
-            snapshot.version != KV_MAP_SNAPSHOT_VERSION ||
-            snapshot.structure_size < sizeof(KvMapSnapshot)) {
-            const char* error = kv_get_last_error();
-            KME_ADD_LOG(
-                "[error]failed to refresh the model after element "
-                "insertion" +
-                std::string(error && *error
-                    ? ": " + std::string(error)
-                    : std::string{}));
-            return rollback_local_preview();
-        }
-        model_ = hydrate_preview_snapshot(snapshot);
-        normalize_station_preview_rows(model_);
-    }
-
-    timing.next(kme::timing::GuiStage::PreviewRows);
-    std::map<std::string, std::string> refresh_targets;
-    auto note_refresh_target = [&](const std::string& row_kind, const std::string& edit_id,
-                                   bool force_full_refresh) {
-        auto entry = refresh_targets.emplace(row_kind, force_full_refresh ? std::string{} : edit_id);
-        if (!entry.second && (force_full_refresh || entry.first->second != edit_id)) {
-            entry.first->second.clear();
-        }
-    };
-    auto needs_full_refresh = [](const MapElementPendingChange& change) {
-        return change.operation == "delete" ||
-            (change.row_kind == "structure.put" && change.field_changes.count("structureKey") != 0) ||
-            (change.row_kind == "signal.put" && change.field_changes.count("signalAspectKey") != 0) ||
-            (change.row_kind == "repeater" &&
-             std::any_of(change.field_changes.begin(), change.field_changes.end(),
-                         [](const auto& field) {
-                             return field.first != "x" && field.first != "y" && field.first != "z";
-                         }));
-    };
-    if (signal_aspects_hydrated) {
-        note_refresh_target("signal.aspect", std::string{}, true);
-    }
-    if (creator_messages_hydrated) {
-        note_refresh_target("creator.message", std::string{}, true);
-    }
-    if (alignment_hydrated) {
-        note_refresh_target("curve", std::string{}, true);
-        note_refresh_target("gradient", std::string{}, true);
-        note_refresh_target("otherTrack.change", std::string{}, true);
-    }
-    if (full_insert_hydration) {
-        for (const std::string& row_kind : affected_row_kinds) {
-            note_refresh_target(row_kind, std::string{}, true);
-        }
-    }
-
-    for (const auto& kv : pending_edit_changes_) {
-        if (changes.find(kv.first) != changes.end()) continue;
-        if ((signal_aspects_hydrated && kv.second.row_kind == "signal.aspect") ||
-            (creator_messages_hydrated && kv.second.row_kind == "creator.message") ||
-            (alignment_hydrated &&
-             (kv.second.row_kind == "curve" || kv.second.row_kind == "gradient" ||
-              kv.second.row_kind == "otherTrack.change")) ||
-            full_insert_hydration) {
-            continue;
-        }
-        if (!restore_local_preview_change(kv.first, kv.second.row_kind, false)) {
-            KME_ADD_LOG("[error]failed to restore local edit preview: " + kv.first);
-            return rollback_local_preview();
-        }
-        note_refresh_target(kv.second.row_kind, kv.first, needs_full_refresh(kv.second));
-    }
-
-    for (const auto& kv : changes) {
-        if ((signal_aspects_hydrated && kv.second.row_kind == "signal.aspect") ||
-            (creator_messages_hydrated && kv.second.row_kind == "creator.message") ||
-            (alignment_hydrated &&
-             (kv.second.row_kind == "curve" || kv.second.row_kind == "gradient" ||
-              kv.second.row_kind == "otherTrack.change")) ||
-            full_insert_hydration) {
-            continue;
-        }
-        if (!apply_local_preview_change(kv.second, false)) {
-            KME_ADD_LOG("[error]failed to apply local edit preview: " + kv.first);
-            return rollback_local_preview();
-        }
-        // A reverted resource field is absent from the new baseline-relative
-        // ledger, but its previous preview still needs a dynamic refresh.
-        const auto previous = pending_edit_changes_.find(kv.first);
-        const bool force_full_refresh = needs_full_refresh(kv.second) ||
-            (previous != pending_edit_changes_.end() && needs_full_refresh(previous->second));
-        note_refresh_target(kv.second.row_kind, kv.first, force_full_refresh);
-    }
-    for (auto original = original_edit_rows_.begin(); original != original_edit_rows_.end();) {
-        const auto pending = changes.find(original->first);
+    for (auto it = original_edit_rows_.begin(); it != original_edit_rows_.end();) {
+        const auto pending = changes.find(it->first);
         if (pending == changes.end() || pending->second.operation == "insert") {
-            original = original_edit_rows_.erase(original);
+            it = original_edit_rows_.erase(it);
         } else {
-            ++original;
+            ++it;
         }
     }
-    pending_edit_changes_ = changes;
+    result.handle.reset(std::exchange(handle_, result.handle.release()));
+    pending_edit_changes_ = std::move(edit.ledger);
     refresh_pending_edit_counts();
     timing.next(kme::timing::GuiStage::PreviewRefresh);
-    refresh_local_preview_after_edits(refresh_targets);
-    if (ended_batch) {
-        distance_resolution_choices_.clear();
+    refresh_local_preview_after_edits(targets);
+    if (pending_edit_changes_.empty()) distance_resolution_choices_.clear();
+    if (edit.intent.inspector &&
+        (!live_map_edits_ || edit.intent.origin.empty() ||
+         (inspector_.open && inspector_.edit_id == edit.intent.origin &&
+          inspector_edit_version_ == edit.intent.inspector_version))) {
+        pending_inspector_request_ = std::move(edit.intent.inspector);
     }
-    if (reload_request) {
-        pending_inspector_request_ = std::move(reload_request);
-    } else if (applying_delete && inspector_.open) {
-        set_program_status("status.edit.pending_delete");
-    } else if (!pending_edit_changes_.empty() && inspector_.open) {
-        set_program_status("status.edit.applied_to_preview");
-    }
-    if (reapplies_inspector_change) set_program_status("status.edit.applied_to_preview");
-    if (applying_plan_alignment) {
-        plan_alignment_->clear_drafts();
-        set_program_status("status.edit.applied_to_preview");
-    }
+    if (edit.intent.alignment && (!live_map_edits_ ||
+        plan_edit_version_ == edit.intent.alignment_version)) plan_alignment_->clear_drafts();
+    set_program_status(edit.intent.deleting ? "status.edit.pending_delete" : "status.edit.applied_to_preview");
     timing.next(kme::timing::GuiStage::PreviewText);
     refresh_text_preview_from_working_copy();
     distance_resolution_attempt_history_.rejected_choices.clear();
@@ -1855,13 +1734,17 @@ bool App::apply_edit_ledger_to_preview(const std::map<std::string, MapElementPen
 }
 
 bool App::check_save_drafts() {
+    if (live_map_edits_ && !failed_map_edit_origins_.empty()) {
+        set_program_status("status.edit.resolve_before_save");
+        return false;
+    }
     if (plan_alignment_->dirty()) {
-        set_program_status("status.edit.apply_plan_before_save");
+        set_program_status(live_map_edits_ ? "status.edit.resolve_before_save" : "status.edit.apply_plan_before_save");
         return false;
     }
     if (has_unapplied_editable_list_drafts()) {
         KME_ADD_LOG("[warning]Save blocked by unapplied editable-list drafts");
-        set_program_status("status.edit.apply_list_before_save");
+        set_program_status(live_map_edits_ ? "status.edit.resolve_before_save" : "status.edit.apply_list_before_save");
         return false;
     }
     return true;
@@ -1879,15 +1762,6 @@ bool App::save_pending_edits(bool refresh_inspector) {
 
 bool App::commit_pending_map_edits(bool refresh_inspector) {
     GuiTiming::Stage timing(kme::timing::GuiStage::SavePrepare);
-
-    if (!edit_memory_matches_pending_ledger_) {
-        std::vector<DistanceResolutionRequest> replay_requests;
-        if (!sync_edit_memory_with_ledger(pending_edit_changes_, &replay_requests)) {
-            KME_ADD_LOG("[error]edit save blocked because the pending ledger "
-                    "could not be restored to the maploader working copy");
-            return false;
-        }
-    }
 
     const bool inspector_target_deleted = inspector_.open && row_is_pending_delete(inspector_.edit_id);
     if (inspector_.scene_rotation_draft) clear_scene_placement_edit_target();
@@ -1908,7 +1782,12 @@ bool App::commit_pending_map_edits(bool refresh_inspector) {
         return false;
     }
 
-    timing.next(kme::timing::GuiStage::SaveMetadata);
+    return publish_map_commit(report, refresh_inspector, inspector_request);
+}
+
+bool App::publish_map_commit(const KvEditReportSnapshot& report, bool refresh_inspector,
+                             const std::optional<MapElementInspectorRequest>& inspector_request) {
+    GuiTiming::Stage timing(kme::timing::GuiStage::SaveMetadata);
     int committed_file_count = 0;
     if (!parse_and_log_edit_report(report, "[info]edit save committed",
                                    nullptr, nullptr, &committed_file_count)) {
@@ -1925,13 +1804,17 @@ bool App::commit_pending_map_edits(bool refresh_inspector) {
     distance_resolution_attempt_history_ = DistanceResolutionAttemptHistory{};
     text_preview_.placement = TextPreviewPlacementState{};
     pending_edit_changes_.clear();
+    map_edit_replay_.reset();
+    map_edit_history_.clear();
+    map_edit_history_cursor_ = 0;
+    ++edit_working_revision_;
     refresh_pending_edit_counts();
     edit_memory_matches_pending_ledger_ = true;
     original_edit_rows_.clear();
     timing.next(kme::timing::GuiStage::SaveText);
     refresh_text_preview_from_working_copy();
     timing.next(kme::timing::GuiStage::SaveInspector);
-    if (refresh_inspector && inspector_target_deleted) {
+    if (refresh_inspector && inspector_.open && !inspector_request) {
         inspector_.open = false;
     } else if (inspector_request) {
         open_element_inspector(*inspector_request);
@@ -1942,7 +1825,7 @@ bool App::commit_pending_map_edits(bool refresh_inspector) {
     return true;
 }
 
-bool App::save_pending_document_changes(bool refresh_inspector) {
+bool App::save_pending_document_changes(bool refresh_inspector, bool map_saved) {
     EditTimingScope operation(*this, "save");
     if (load_state_.running || !(edit_actions_available() || scenario_edit_actions_available())) {
         return false;
@@ -1951,20 +1834,21 @@ bool App::save_pending_document_changes(bool refresh_inspector) {
     const bool map_dirty = has_pending_edits();
     const bool scenario_dirty = has_scenario_unsaved_changes();
     const bool scenario_route_warning_before_save = scenario_route_changed_;
-    if (!map_dirty && !scenario_dirty) {
+    if (!map_dirty && !scenario_dirty && !map_saved) {
         edit_timing_outcome_ = "no_changes";
         return false;
     }
 
     if (map_dirty) {
         if (!edit_actions_available() || !commit_pending_map_edits(refresh_inspector)) return false;
-        if (scenario_dirty && scenario_route_changed_) {
-            KME_ADD_LOG(LogSeverity::Warning,
-                        "Scenario save deferred because its Route path changed after Map save.");
-            set_program_status("status.scenario_save_deferred");
-            edit_timing_outcome_ = "partial_success";
-            return false;
-        }
+        map_saved = true;
+    }
+    if (map_saved && scenario_dirty && scenario_route_changed_) {
+        KME_ADD_LOG(LogSeverity::Warning,
+                    "Scenario save deferred because its Route path changed after Map save.");
+        set_program_status("status.scenario_save_deferred");
+        edit_timing_outcome_ = "partial_success";
+        return false;
     }
     if (!scenario_dirty) return true;
     edit_timing_outcome_ = "failed";
@@ -2007,7 +1891,7 @@ bool App::save_pending_document_changes(bool refresh_inspector) {
         const char* error = kv_get_last_error();
         KME_ADD_LOG(std::string("[error]Scenario save failed: ") +
                     (error && *error ? error : "maploader failed"));
-        if (map_dirty) {
+        if (map_saved) {
             KME_ADD_LOG("[error]Map was saved, Scenario was not saved; Scenario draft retained.");
             set_program_status("status.scenario_save_failed_after_map");
         } else {
@@ -2040,6 +1924,13 @@ bool App::save_pending_document_changes(bool refresh_inspector) {
 
 bool App::discard_pending_edits() {
     if (has_pending_edits() && !apply_edit_ledger_to_preview({}, std::nullopt, false)) return false;
+    discard_edit_drafts();
+    map_edit_history_.clear();
+    map_edit_history_cursor_ = 0;
+    return true;
+}
+
+void App::discard_edit_drafts() {
     clear_scene_placement_edit_target();
     distance_resolution_choices_.clear();
     distance_resolution_workflow_ = DistanceResolutionWorkflowState{};
@@ -2047,8 +1938,13 @@ bool App::discard_pending_edits() {
     text_preview_.placement = TextPreviewPlacementState{};
     discard_all_editable_list_drafts();
     plan_alignment_->clear_drafts();
+    failed_map_edit_origins_.clear();
+    failed_inspector_drafts_.clear();
+    lighting_edit_ = {};
+    new_element_wizard_ = {};
+    hot_edit_submit_ = {};
+    hot_edit_object_.clear();
     if (has_scenario_unsaved_changes()) revert_scenario_draft();
-    return true;
 }
 
 bool App::revert_all_pending_edits() {

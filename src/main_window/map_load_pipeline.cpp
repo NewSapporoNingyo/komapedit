@@ -125,7 +125,7 @@ void App::poll_loader() {
 }
 
 bool App::on_frame_presented() {
-    if (!edit_ui_operation_pending()) return false;
+    if (pending_edit_ui_operation_.operation == PendingEditUiOperation::None) return false;
     if (pending_edit_ui_operation_.progress_rendered) {
         pending_edit_ui_operation_.progress_presented = true;
         pending_edit_ui_operation_.progress_rendered = false;
@@ -151,6 +151,7 @@ void App::open_document(std::string path, bool record_history,
 }
 
 void App::reset_document_for_open(bool preserve_scene_preview) {
+    invalidate_map_edit_queue();
     stop_loader();
     discard_pending_load_result();
     if (handle_) {
@@ -167,7 +168,6 @@ void App::reset_document_for_open(bool preserve_scene_preview) {
     pending_include_file_insert_request_.reset();
     pending_new_file_create_request_.reset();
     pending_resource_list_file_change_request_.reset();
-    resource_list_file_change_confirmation_.reset();
     new_file_wizard_ = NewFileWizardState{};
     pending_document_open_.reset();
     popups_.resource_list_file_change_confirm = false;
@@ -319,6 +319,7 @@ void App::begin_map_load(std::string path, bool preserve_settings, bool record_h
                          std::optional<MapViewRestoreState> view_to_restore,
                          bool notify_creator_messages) {
     if (path.empty() || load_state_.running || edit_ui_operation_pending()) return;
+    invalidate_map_edit_queue();
     auto load_started_at = std::chrono::steady_clock::now();
     close_background_adjust();
 
@@ -673,12 +674,13 @@ void App::finish_pending_load_timing(std::chrono::steady_clock::time_point finis
 }
 
 void App::regenerate_geometry() {
-    if (!handle_ || load_state_.running) return;
+    if (!handle_ || load_state_.running || map_edit_queue_busy()) return;
     if (!kv_generate_geometry(handle_, unit_distance_, 1, cp_start_, cp_end_, cp_interval_)) {
         const char* err = kv_get_last_error();
         KME_ADD_LOG(std::string("[ERROR]") + (err ? err : "geometry failed"));
         return;
     }
+    map_edit_replay_.reset();
     std::map<std::string, MapViewRestoreState::OtherTrackSettings> old_other;
     for (const auto& t : model_.other_tracks) {
         old_other[t.key] = {t.visible, t.color, t.range_min, t.range_max};

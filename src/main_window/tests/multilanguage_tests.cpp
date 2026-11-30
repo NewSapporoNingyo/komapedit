@@ -57,7 +57,7 @@ std::multiset<std::string> placeholders(std::string_view text) {
 }
 
 bool complete_translations(const Translation& translation) {
-    constexpr std::size_t expected_key_count = 621;
+    constexpr std::size_t expected_key_count = 628;
     struct LanguageTable {
         const char* name;
         Language language;
@@ -103,7 +103,7 @@ int main() {
     ok = expect_value(translation.ko, "menu.lang", "언어") && ok;
     ok = expect_value(translation.ko, "button.save", "저장") && ok;
     ok = expect_value(translation.ko, "button.apply", "적용") && ok;
-    ok = expect_value(translation.ko, "button.revert", "되돌리기") && ok;
+    ok = expect_value(translation.ko, "button.revert_all", "모두 되돌리기") && ok;
     ok = expect_value(translation.ko, "button.reset", "초기화") && ok;
     ok = expect_value(translation.ko, "dialog.element_properties", "속성/편집") && ok;
     ok = expect_value(translation.ko, "label.track_key", "trackKey") && ok;
@@ -113,7 +113,7 @@ int main() {
     ok = expect_value(translation.zh_hk, "menu.ui_settings", "用戶界面設定...") && ok;
     ok = expect_value(translation.zh_hk, "button.save", "儲存") && ok;
     ok = expect_value(translation.zh_hk, "button.apply", "套用") && ok;
-    ok = expect_value(translation.zh_hk, "button.revert", "還原") && ok;
+    ok = expect_value(translation.zh_hk, "button.revert_all", "全部還原") && ok;
     ok = expect_value(translation.zh_hk, "button.reset", "重設") && ok;
     ok = expect_value(translation.zh_hk, "button.copy", "複製") && ok;
     ok = expect_value(translation.zh_hk, "button.select_directory", "選擇資料夾") && ok;
@@ -154,7 +154,7 @@ int main() {
     ok = expect_value(translation.zh_tw, "menu.reload", "重新載入") && ok;
     ok = expect_value(translation.zh_tw, "button.save", "儲存") && ok;
     ok = expect_value(translation.zh_tw, "button.apply", "套用") && ok;
-    ok = expect_value(translation.zh_tw, "button.revert", "復原") && ok;
+    ok = expect_value(translation.zh_tw, "button.revert_all", "全部還原") && ok;
     ok = expect_value(translation.zh_tw, "button.reset", "重設") && ok;
     ok = expect_value(translation.zh_tw, "button.copy", "複製") && ok;
     ok = expect_value(translation.zh_tw, "button.select_directory", "選取資料夾") && ok;

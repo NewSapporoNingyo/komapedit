@@ -111,6 +111,6 @@ First compare the actual code diff with the task scope and acceptance criteria, 
 - **Performance:** compare before/after data using the same route, parameters, build type, and workload; also review repeated I/O, per-frame rebuilding, and cache invalidation.
 - **Dependencies and distribution:** check Windows and toolchain compatibility, licenses and notices, and the runtime DLL layout.
 
-For maps and resource lists, Apply updates the in-memory working copy and preview, Save writes changes to files, Revert discards pending changes, and Reload rereads disk after requesting confirmation if there are unsaved changes. Resource-list drafts need to be applied in their table first; Scenario drafts are saved directly through Save. Use this sequence to plan complete editing-workflow checks.
+For maps and resource lists, completed inputs enter the serial edit queue. Check publication of the validated working copy, Undo and Redo, then Save and Reload. Save waits for queued work before writing. Revert All restores the disk baseline and clears the history. Scenario uses its separate direct Save.
 
 The acceptance report should list the commands actually run, their results, and known failures, with separate records for builds, CTest, headless checks, and manual GUI checks. Rendering, menus, dialogs, and dragging also need to be checked in the actual interface. If work drifts outside scope, repeatedly stalls on the same failed operation, or the report conflicts with the evidence, you can pause the task, inspect the current diff, and clarify the objective.

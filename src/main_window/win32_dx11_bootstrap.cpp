@@ -487,6 +487,7 @@ int main(int, char**) {
     int exit_code = EXIT_SUCCESS;
     try {
         App app(g_pd3dDevice, std::move(settings), scale, viewports_enabled, has_saved_layout);
+        app.enable_live_map_edits();
 
         bool done = false;
         bool needs_render = true;

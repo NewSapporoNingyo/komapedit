@@ -108,7 +108,7 @@ ctest --test-dir build --output-on-failure
 
 | 영역 | 주요 파일과 역할 |
 | --- | --- |
-| 공개 맵 ABI | `include/maploader.h`, `include/maploader_snapshot.h`. API v14 및 맵 스냅샷 v10 함수, 고정 폭 POD 스냅샷, Scenario v2 스냅샷 및 v2 직접 저장 초안, 편집 배치, 보고서, 범위, 소유권, 버전과 구조체 크기 |
+| 공개 맵 ABI | `include/maploader.h`, `include/maploader_snapshot.h`. API v15 및 맵 스냅샷 v10 함수, 고정 폭 POD 스냅샷, Scenario v2 스냅샷 및 v2 직접 저장 초안, 편집 배치, 보고서, 범위, 소유권, 버전과 구조체 크기 |
 | 맵 수명 주기 | `src/maploader/maploader.cpp`. C ABI 진입점, 핸들, 재구축, 디스패치, 원본 접근, 경계의 오류 처리 |
 | 맵 상태 | `maploader_internal.h`. `MapContext`, 파싱한 행, 원본 범위, Include 스택, 편집 참조, 보고서, 시간 측정 |
 | 파싱 | `maploader_core.cpp`, `maploader_parser.cpp`, `text_decoder.cpp/.h`. 구문, 값, Include, 변수, 인코딩, 원본 기준점, 중복 확인 |
@@ -372,7 +372,7 @@ ctest --test-dir build --output-on-failure
 - `win32_dx11_bootstrap.cpp`는 D3D11 장치, 렌더 타깃, `WndProc()`, 창 메시지 루프, `main()`을 담당합니다.
 - `gui_common_utils.cpp`에는 글꼴, 테마·로그 색상, 인코딩 변환, 숫자 서식, 경로, 거리 이동 조작을 모읍니다. `background_image.cpp`는 WIC 디코딩, 배경 텍스처 재구축, 기록에 배경 설정 저장을 담당합니다.
 - `map_snapshot_hydration.cpp`는 타입 스냅샷으로 `MapModel`, 행 메타데이터, 역 편집 ID, 제한 속도 캐시와 완화 구간 연결을 만들고, 불러오기와 저장에 필요한 시나리오 스냅샷을 복사합니다. `map_load_pipeline.cpp`는 맵·시나리오 판별, 시나리오 초안 기준, Route 후보, 비동기 맵 불러오기, 시작 문서 기록, 결과 적용, 메타데이터 병합, 불러오기 시간, 선형 재생성을 처리합니다.
-- `edit_ledger.cpp`는 타입 배치와 보고서, 원장 동기화, 로컬 미리 보기, 삭제, 저장, 되돌리기, 닫기를 처리합니다. `distance_resolution_workflow.cpp`는 거리 배치 요청과 적용 재개를 담당합니다.
+- `map_edit_queue.cpp`는 타입 편집, 실행 취소, 다시 실행, 모두 되돌리기, 저장을 순서대로 처리합니다. `edit_ledger.cpp`는 후보를 준비하고 작업 사본과 보기를 갱신합니다. `distance_resolution_workflow.cpp`는 거리 배치 선택을 처리합니다.
 - `edit_benchmark.cpp`는 별도 Debug 편집 벤치마크를 제공합니다. 실제 입력 파일의 바이트를 보호하면서 메모리 적용·삭제·되돌리기를 수행합니다. 저장은 상대 경로 의존성을 유지한 전용 임시 폴더의 일반 파일 사본에서 실행합니다. 갱신 병합, 롤백, 단계 시간 계약도 검사합니다.
 - `element_inspector_data.cpp`는 속성 창 열기와 위치 찾기, 필드와 장면 편집 데이터, 적용을 처리합니다. `element_inspector_render.cpp`는 속성 필드, 삽입의 선택 인수, 가변 길이 Repeater/Section 조작을 그립니다.
 - `editable_list_drafts.cpp`는 리소스 목록 초안을 관리합니다. `new_element_wizard.cpp`는 새 요소 템플릿, 마법사, 구조화된 삽입, 새 파일 마법사 상태와 렌더링을 담당합니다. `headless_entrypoints.cpp`는 실제 App 절차를 재사용해 새 요소, 리소스 목록 교체·삽입, 새 파일 마법사, 시나리오 생성 계약을 검증합니다.
@@ -588,7 +588,8 @@ App / MapModel
 - C++17을 사용하고 RAII, 표준 컨테이너, `std::filesystem`, 책임이 분명한 도우미를 우선합니다.
 - `UNICODE`, `_UNICODE`, `NOMINMAX`, `WIN32_LEAN_AND_MEAN` 정의를 유지합니다.
 - 공개 C ABI는 고정 폭 POD 타입과 명시적 메모리 소유권을 사용합니다. 경계에서 예외를 처리하고 DLL에서 할당한 메모리는 짝이 되는 함수로 해제합니다.
-- EXE는 maploader API v14, 맵 스냅샷 v10, model-loader API v2와 정확히 일치해야 합니다. `kv_load_map_ex()`가 유일한 맵 불러오기 진입점입니다. `KvScenarioSnapshot`과 `KvScenarioEditDocument`는 v2를 사용합니다. 맵, 장면 선형, 편집 대상, 보고서 계약은 각각 버전과 구조체 크기를 관리합니다.
+- EXE는 maploader API v15, 맵 스냅샷 v10, model-loader API v2와 정확히 일치해야 합니다. `kv_load_map_ex()`가 유일한 맵 불러오기 진입점입니다. `KvScenarioSnapshot`과 `KvScenarioEditDocument`는 v2를 사용합니다. 맵, 장면 선형, 편집 대상, 보고서 계약은 각각 버전과 구조체 크기를 관리합니다.
+- `kv_edit_replay_create`는 디스크 기준을 기록합니다. 작업 스레드에서 `kv_edit_replay_prepare_typed`로 후보를 검증하고, 다음 호출 전에 보고서를 복사합니다. 후보는 `kv_free`, 재생 객체는 `kv_edit_replay_free`로 해제합니다.
 - ABI 입력은 호출 동안만 유효한 뷰입니다. 중첩 스냅샷은 핸들이 소유하며 공개 헤더에 정의된 선형 재구축, 편집, 초기화, 재파싱, 해제 시 무효화됩니다. 시나리오 스냅샷은 별도로 할당하고 `kv_free_scenario_snapshot()`으로 해제합니다.
 - 공개 ABI를 바꿀 때는 버전과 구조체 크기 정책을 명시하고 EXE·DLL·호출자를 함께 갱신하며 소유권과 수명을 문서화합니다.
 

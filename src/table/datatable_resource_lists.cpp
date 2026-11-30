@@ -712,6 +712,8 @@ void App::render_editable_list_table(
                             edit.edit_buffer, edit.edit_buffer_fresh,
                             render_context_menu)) {
                         commit_editable_list_active_edit(edit, spec);
+                    } else {
+                        hot_edit_input_active_ = true;
                     }
                     ImGui::PopID();
                     continue;
@@ -852,14 +854,6 @@ void App::render_station_list_window() {
                          table_cache_.station_position_rows, true);
     ImGui::Separator();
     ImGui::TextUnformatted(tr("frame.station_definitions").c_str());
-    ImGui::SameLine();
-    ImGui::BeginDisabled(!edit_actions_available() ||
-        !has_editable_list_drafts(station_definition_edit_));
-    if (ImGui::Button(tr("button.apply").c_str())) {
-        apply_editable_list_drafts(station_definition_edit_, k_station_definition_edit_spec);
-        finish_edit_timing();
-    }
-    ImGui::EndDisabled();
     render_editable_list_table("station_definitions", k_station_definition_columns,
         IM_ARRAYSIZE(k_station_definition_columns), table_cache_.station_definition_rows,
         station_definition_edit_, k_station_definition_edit_spec);
@@ -883,16 +877,6 @@ void App::render_structure_models_window() {
         [this](int delta) { step_structure_model_find(delta); },
         [this]() { return structure_model_find_status_text(); });
 
-    ImGui::BeginDisabled(
-        !edit_actions_available() ||
-        !has_editable_list_drafts(
-            structure_model_edit_));
-    if (ImGui::Button(tr("button.apply").c_str())) {
-        apply_editable_list_drafts(
-            structure_model_edit_, k_structure_model_edit_spec);
-        finish_edit_timing();
-    }
-    ImGui::EndDisabled();
     render_editable_list_table(
         "structure_models", k_structure_model_columns,
         IM_ARRAYSIZE(k_structure_model_columns),
@@ -924,14 +908,6 @@ void App::render_sound_list_window() {
     if (!window || !render_resource_list_header(ResourceListKind::Sound, NewFileKind::Sound)) return;
     ensure_table_cache();
     render_sound_file_find_panel(false);
-    ImGui::BeginDisabled(
-        !edit_actions_available() ||
-        !has_editable_list_drafts(sound_list_edit_));
-    if (ImGui::Button(tr("button.apply").c_str())) {
-        apply_editable_list_drafts(sound_list_edit_, k_sound_list_edit_spec);
-        finish_edit_timing();
-    }
-    ImGui::EndDisabled();
     render_editable_list_table(
         "sound_list", k_sound_list_columns, IM_ARRAYSIZE(k_sound_list_columns),
         table_cache_.sound_list_rows, sound_list_edit_, k_sound_list_edit_spec,
@@ -945,16 +921,6 @@ void App::render_sound_3d_list_window() {
     if (!window || !render_resource_list_header(ResourceListKind::Sound3D, NewFileKind::Sound3D)) return;
     ensure_table_cache();
     render_sound_file_find_panel(true);
-    ImGui::BeginDisabled(
-        !edit_actions_available() ||
-        !has_editable_list_drafts(
-            sound_3d_list_edit_));
-    if (ImGui::Button(tr("button.apply").c_str())) {
-        apply_editable_list_drafts(
-            sound_3d_list_edit_, k_sound_3d_list_edit_spec);
-        finish_edit_timing();
-    }
-    ImGui::EndDisabled();
     render_editable_list_table(
         "sound_3d_list", k_sound_list_columns,
         IM_ARRAYSIZE(k_sound_list_columns),
@@ -981,16 +947,6 @@ void App::render_signal_aspects_window() {
         [this](int delta) { step_signal_aspect_find(delta); },
         [this]() { return signal_aspect_find_status_text(); });
 
-    ImGui::BeginDisabled(
-        !edit_actions_available() ||
-        !has_editable_list_drafts(
-            signal_aspect_edit_));
-    if (ImGui::Button(tr("button.apply").c_str())) {
-        apply_editable_list_drafts(
-            signal_aspect_edit_, k_signal_aspect_edit_spec);
-        finish_edit_timing();
-    }
-    ImGui::EndDisabled();
     const std::pair<const char*, SignalAspectColumnAction> column_actions[] = {
         {"button.signal_aspect.align_columns", SignalAspectColumnAction::AlignAll},
         {"button.signal_aspect.append_column", SignalAspectColumnAction::Append},

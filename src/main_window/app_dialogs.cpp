@@ -482,17 +482,12 @@ void App::render_popups() {
         ImGui::PopTextWrapPos();
         ImGui::Separator();
         if (ImGui::Button(tr("button.ok").c_str())) {
-            if (resource_list_file_change_confirmation_) {
-                resource_list_file_change_confirmation_->confirmed_discard = true;
-                pending_resource_list_file_change_request_ = std::move(
-                    *resource_list_file_change_confirmation_);
-                resource_list_file_change_confirmation_.reset();
-            }
+            finish_resource_replacement(true);
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
         if (ImGui::Button(tr("button.cancel").c_str())) {
-            resource_list_file_change_confirmation_.reset();
+            finish_resource_replacement(false);
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
@@ -589,6 +584,7 @@ void App::render_popups() {
         ImGui::Separator();
         if (ImGui::Button(tr("button.ok").c_str())) {
             set_inspector_coordinate_offsets_enabled(inspector_, false);
+            stage_inspector_hot_edit();
             ImGui::CloseCurrentPopup();
             wake_main_window();
         }
@@ -617,6 +613,7 @@ void App::render_popups() {
             }
             inspector_.pending_signal_full_form_field.clear();
             inspector_.pending_signal_full_form_value.clear();
+            stage_inspector_hot_edit();
             ImGui::CloseCurrentPopup();
             wake_main_window();
         }
@@ -764,7 +761,7 @@ void App::render_popups() {
                 choice.distance_expression.begin(), choice.distance_expression.end(),
                 [](unsigned char ch) { return std::isspace(ch) != 0; });
             ImGui::BeginDisabled(empty_expression || rejected_choice);
-            if (ImGui::Button(tr("button.apply").c_str())) {
+            if (ImGui::Button(tr("button.ok").c_str())) {
                 if (apply_distance_resolution_choice(choice)) ImGui::CloseCurrentPopup();
             }
             ImGui::EndDisabled();
@@ -1138,6 +1135,7 @@ void App::render_popups() {
         popups_.control_points = false;
     }
     if (ImGui::BeginPopupModal((tr("menu.controlpoints") + "###ControlPoints").c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::BeginDisabled(map_edit_queue_busy());
         ImGui::InputDouble((tr("label.minimum") + "##ControlPointsMin").c_str(), &cp_start_);
         ImGui::InputDouble((tr("label.maximum") + "##ControlPointsMax").c_str(), &cp_end_);
         ImGui::InputDouble((tr("label.interval") + "##ControlPointsInterval").c_str(), &cp_interval_);
@@ -1145,6 +1143,7 @@ void App::render_popups() {
             regenerate_geometry();
             ImGui::CloseCurrentPopup();
         }
+        ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button(tr("button.reset").c_str())) {
             cp_start_ = std::max(0.0, round_to_100(model_.own.empty() ? 0.0 : model_.own.at(0, 0)) - 500.0);
@@ -1251,7 +1250,7 @@ void App::render_popups() {
         ImGui::TextUnformatted(tr("dialog.revert_all_edits_message").c_str());
         ImGui::PopTextWrapPos();
         ImGui::Separator();
-        if (ImGui::Button(tr("button.revert").c_str())) {
+        if (ImGui::Button(tr("button.revert_all").c_str())) {
             request_edit_ui_operation(PendingEditUiOperation::Revert);
             ImGui::CloseCurrentPopup();
         }
@@ -1285,7 +1284,7 @@ void App::render_popups() {
                 : "dialog.unsaved_close_edit_message").c_str());
             const bool list_drafts_pending = has_unapplied_editable_list_drafts();
             const bool plan_drafts_pending = plan_alignment_->dirty();
-            if (plan_drafts_pending || list_drafts_pending) {
+            if (!live_map_edits_ && (plan_drafts_pending || list_drafts_pending)) {
                 ImGui::Spacing();
                 ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f), "%s",
                                    tr(plan_drafts_pending ? "status.edit.apply_plan_before_save"
@@ -1298,7 +1297,8 @@ void App::render_popups() {
                 ImGui::CloseCurrentPopup();
             }
             ImGui::SameLine();
-            ImGui::BeginDisabled(list_drafts_pending || plan_drafts_pending);
+            ImGui::BeginDisabled(queued_document_save_.has_value() ||
+                (!live_map_edits_ && (list_drafts_pending || plan_drafts_pending)));
             if (ImGui::Button(tr(exiting
                     ? "button.save_changes_and_exit"
                     : "button.save_changes_and_close_edit").c_str())) {

@@ -25,6 +25,8 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <functional>
+#include <future>
 #include <iosfwd>
 #include <limits>
 #include <memory>
@@ -42,11 +44,13 @@
 struct ID3D11Device;
 struct ID3D11ShaderResourceView;
 class Canvas3D;
+enum class Canvas3DPlacementGizmoMode;
 enum class Canvas3DSceneMarkerListKind : std::uint8_t;
 struct Canvas3DPlacementDragUpdate;
 struct Canvas3DPlacementEditTarget;
 struct Canvas3DSceneMarkerVisibility;
 struct KvEditReportSnapshot;
+struct KvEditReplay;
 struct KvMapSnapshot;
 namespace canvas2d {
 class AlignmentEditor;
@@ -1311,6 +1315,16 @@ struct MapElementPendingChange {
     bool confirm_repeater_change_point = false;
 };
 
+using MapEditLedger = std::map<std::string, MapElementPendingChange>;
+
+struct MapEditLedgerEntry {
+    std::string id;
+    std::optional<MapElementPendingChange> before;
+    std::optional<MapElementPendingChange> after;
+};
+
+using MapEditStep = std::vector<MapEditLedgerEntry>;
+
 struct MapElementPreviewSnapshot {
     std::string row_kind;
     TableRow row;
@@ -1373,7 +1387,9 @@ struct MapElementInspectorState {
     bool signal_full_form_prompt_requested = false;
     std::string pending_signal_full_form_field;
     std::string pending_signal_full_form_value;
+    std::optional<Canvas3DPlacementGizmoMode> scene_gizmo_mode;
     std::optional<SceneRotationDraft> scene_rotation_draft;
+    std::optional<std::pair<std::string, std::string>> scene_translation_draft;
     std::vector<MapElementEditFieldState> fields;
     std::vector<std::string> owned_edit_ids;
     std::vector<std::string> repeater_chain_edit_ids;
@@ -1405,7 +1421,6 @@ struct NewElementWizardState {
     int built_template = -1;
     std::string built_target_file;
     std::optional<double> distance_prefill;
-    uint64_t insert_sequence = 0;
     bool repeater_add_begin = true;
     bool repeater_add_end = true;
     bool repeater_change_point_prompt_requested = false;
@@ -1419,6 +1434,7 @@ struct NewElementWizardState {
     std::optional<MapElementInspectorRequest> return_inspector_request;
     bool close_after_successful_apply = false;
     bool apply_then_open_created_element = false;
+    bool awaiting_validation = false;
     MapElementInspectorState form;
 };
 
@@ -1733,6 +1749,7 @@ struct EditableListEditState {
     bool rows_initialized = false;
     std::uint64_t next_local_draft_id = 1;
     std::uint64_t revision = 0;
+    std::optional<std::uint64_t> submitted_revision;
     std::vector<EditableListDraftRow> rows;
     std::vector<EditableListDisplayRow> display_rows;
     size_t structure_key_columns = 0;
@@ -1792,6 +1809,7 @@ struct DeferredEditableListAction {
 
 struct EditableListCommentDialog {
     EditableListEditState* edit;
+    const EditableListSpec* spec;
     std::string edit_id;
     size_t comment_index;
     std::string text;
@@ -1891,6 +1909,7 @@ public:
     void append_log(LogSeverity severity, std::string text);
     void refresh_diagnostics_snapshot();
     void request_exit();
+    void enable_live_map_edits() { live_map_edits_ = true; }
     bool on_frame_presented();
     std::uint32_t idle_wait_timeout_ms() const;
     void service_pending_persistence(const std::filesystem::path& layout_path);
@@ -2068,6 +2087,7 @@ private:
     TableFindState creator_message_find_;
     std::string creator_message_selected_id_;
     CreatorMessageCellEdit creator_message_cell_edit_;
+    std::uint64_t creator_message_edit_revision_ = 0;
 
     void* handle_ = nullptr;
     MapModel model_;
@@ -2096,8 +2116,6 @@ private:
     std::optional<NewFileCreateRequest> pending_new_file_create_request_;
     std::optional<ResourceListFileChangeRequest>
         pending_resource_list_file_change_request_;
-    std::optional<ResourceListFileChangeRequest>
-        resource_list_file_change_confirmation_;
     std::optional<std::string> pending_other_track_rename_request_;
     OtherTrackRenameState other_track_rename_;
     // Deferred editable-list context-menu actions: recorded while the ImGui
@@ -2133,6 +2151,8 @@ private:
         ApplyCreatorMessages,
         Save,
         SaveAndResolveClose,
+        Undo,
+        Redo,
         Revert,
         DiscardAndResolveClose,
     };
@@ -2145,6 +2165,65 @@ private:
         bool progress_presented = false;
     };
     PendingEditUiOperationState pending_edit_ui_operation_;
+
+    using EditCompletion = std::function<void(bool)>;
+    enum class MapEditAction { Apply, Undo, Redo, Revert, Save };
+    struct QueuedMapEdit {
+        MapEditAction action = MapEditAction::Apply;
+        MapEditStep step;
+        std::optional<MapElementInspectorRequest> inspector;
+        std::string origin;
+        EditCompletion completed;
+        bool deleting = false;
+        bool alignment = false;
+        bool confirm_replacement = false;
+        std::optional<MapElementInspectorState> inspector_draft;
+        std::uint64_t inspector_version = 0;
+        std::uint64_t alignment_version = 0;
+        std::chrono::steady_clock::time_point submitted = std::chrono::steady_clock::now();
+    };
+    struct MapEditRefresh {
+        std::set<std::string> kinds;
+        bool full = false;
+        bool alignment = false;
+    };
+    struct MapEditHandleDeleter { void operator()(void* handle) const; };
+    using MapEditHandle = std::unique_ptr<void, MapEditHandleDeleter>;
+    struct PreparedMapEdit {
+        MapEditHandle handle;
+        std::shared_ptr<const KvEditReportSnapshot> report;
+        std::optional<MapModel> model;
+        std::optional<std::vector<TableRow>> signal_aspects;
+        std::optional<std::vector<TableRow>> creator_messages;
+        std::vector<std::string> logs;
+        std::string error;
+    };
+    struct ActiveMapEdit {
+        QueuedMapEdit intent;
+        MapEditLedger ledger;
+        MapEditRefresh refresh;
+        std::uint64_t generation;
+        std::uint64_t revision;
+    };
+    bool live_map_edits_ = false;
+    bool map_commit_running_ = false;
+    std::uint64_t edit_document_generation_ = 0;
+    std::uint64_t edit_working_revision_ = 0;
+    std::shared_ptr<KvEditReplay> map_edit_replay_;
+    std::deque<QueuedMapEdit> map_edit_queue_;
+    std::optional<ActiveMapEdit> active_map_edit_;
+    std::optional<QueuedMapEdit> blocked_map_edit_;
+    std::optional<PreparedMapEdit> replacement_candidate_;
+    std::optional<bool> replacement_decision_;
+    std::future<PreparedMapEdit> map_edit_future_;
+    std::thread map_edit_worker_;
+    std::vector<MapEditStep> map_edit_history_;
+    size_t map_edit_history_cursor_ = 0;
+    std::uint64_t map_insert_sequence_ = 0;
+    std::optional<PendingEditUiOperation> queued_document_save_;
+    std::set<std::string> failed_map_edit_origins_;
+    std::map<std::string, MapElementInspectorState> failed_inspector_drafts_;
+    static thread_local std::vector<std::string>* map_edit_worker_logs_;
 
     struct LoadResult {
         bool ok = false;
@@ -2603,14 +2682,43 @@ private:
                                    int* delete_count = nullptr,
                                    int* changed_file_count = nullptr,
                                    std::vector<DistanceResolutionRequest>* resolution_requests = nullptr);
-    bool sync_edit_memory_with_ledger(
-        const std::map<std::string, MapElementPendingChange>& changes,
-        std::vector<DistanceResolutionRequest>* resolution_requests = nullptr);
     bool apply_edit_ledger_to_preview(const std::map<std::string, MapElementPendingChange>& changes,
                                       std::optional<MapElementInspectorRequest> reload_request,
                                       bool applying_delete,
                                       std::string resolution_origin_edit_id = {},
-                                      bool applying_plan_alignment = false);
+                                      bool applying_plan_alignment = false,
+                                      EditCompletion completed = {},
+                                      bool confirm_replacement = false);
+    static MapEditRefresh map_edit_refresh(const MapEditStep& step);
+    static PreparedMapEdit prepare_map_edit(KvEditReplay* replay, const MapEditLedger& ledger,
+                                           const MapEditRefresh& refresh, const std::string& path);
+    static PreparedMapEdit prepare_map_commit(MapEditHandle handle);
+    bool publish_map_edit(ActiveMapEdit& edit, PreparedMapEdit& result);
+    bool consume_map_edit(ActiveMapEdit edit, PreparedMapEdit result);
+    void poll_map_edit_queue();
+    void invalidate_map_edit_queue();
+    void request_map_history_action(MapEditAction action);
+    bool map_edit_queue_busy() const;
+    void finish_resource_replacement(bool confirm);
+    void reject_map_edit(const QueuedMapEdit& edit);
+    bool retry_map_edit(const MapEditLedger& ledger);
+    void start_map_commit(bool refresh_inspector);
+    void finish_map_commit(ActiveMapEdit edit, PreparedMapEdit result);
+    bool publish_map_commit(const KvEditReportSnapshot& report, bool refresh_inspector,
+                            const std::optional<MapElementInspectorRequest>& inspector);
+    void schedule_hot_edit(std::string object, std::function<void()> submit, bool immediate = false);
+    void stage_inspector_hot_edit(bool immediate = false);
+    void stage_list_hot_edit(EditableListEditState& edit, const EditableListSpec& spec,
+                             const std::string& row_id = {});
+    void flush_hot_edit(bool force);
+    bool hot_edit_input_active_ = false;
+    bool hot_edit_gesture_active_ = false;
+    std::uint64_t inspector_edit_version_ = 0;
+    std::uint64_t plan_edit_version_ = 0;
+    std::uint64_t lighting_edit_version_ = 0;
+    std::string hot_edit_object_;
+    std::function<void()> hot_edit_submit_;
+    std::chrono::steady_clock::time_point hot_edit_due_{};
     void begin_distance_resolution_workflow(
         const std::map<std::string, MapElementPendingChange>& changes,
         std::optional<MapElementInspectorRequest> reload_request,
@@ -2644,9 +2752,6 @@ private:
     void process_pending_include_file_change();
     void request_resource_list_file_change(ResourceListKind kind);
     void process_pending_resource_list_file_change();
-    bool validate_resource_list_file_change_candidate(
-        const std::map<std::string, MapElementPendingChange>& changes,
-        ResourceListKind kind);
     void request_include_file_insert(const std::string& target_file_path,
                                      bool create_new_file);
     void process_pending_include_file_insert();
@@ -2678,9 +2783,10 @@ private:
     bool resolve_pending_close_action(bool save_changes);
     void finish_pending_close_action();
     bool discard_pending_edits();
+    void discard_edit_drafts();
     bool revert_all_pending_edits();
     void apply_inspector_changes();
-    bool apply_lighting_changes();
+    bool apply_lighting_changes(const std::string& target = {});
     void sync_lighting_edit_state();
     bool has_unsaved_edit_state() const;
     bool has_unapplied_editable_list_drafts() const;
@@ -2741,7 +2847,7 @@ private:
     std::optional<std::string> validated_edit_form_value(
         MapElementEditFieldState& field, std::string_view row_kind, bool canonicalize_all);
     bool commit_pending_map_edits(bool refresh_inspector);
-    bool save_pending_document_changes(bool refresh_inspector = true);
+    bool save_pending_document_changes(bool refresh_inspector = true, bool map_saved = false);
     bool has_scenario_unsaved_changes() const;
     bool scenario_edit_actions_available() const;
     void update_scenario_route_warning();

@@ -312,7 +312,7 @@ void App::render_scene_preview_window() {
     drain_scene_preview_logs();
     finish_pending_scene_preview_load_timing();
     if (!show_scene_preview_window_) {
-        if (inspector_.scene_rotation_draft) clear_scene_placement_edit_target();
+        if (inspector_.scene_rotation_draft || inspector_.scene_translation_draft) clear_scene_placement_edit_target();
         edit_timing_wait_scene_frame_ = false;
         return;
     }
@@ -367,7 +367,8 @@ void App::render_scene_preview_window() {
             scene_preview_canvas_->set_scene_interaction_mode(scene_mode);
             wake_main_window();
         }
-        if (scene_preview_started_ && scene_preview_dirty_ && has_model_ && !load_state_.running) {
+        if (scene_preview_started_ && scene_preview_dirty_ && has_model_ && !load_state_.running &&
+            !map_commit_running_) {
             const bool preserve_loaded_models = scene_preview_preserve_models_on_rebuild_;
             const bool preserve_camera = scene_preview_preserve_camera_on_rebuild_;
             rebuild_scene_preview(preserve_loaded_models, preserve_camera);
@@ -380,6 +381,7 @@ void App::render_scene_preview_window() {
             ImGui::BeginDisabled(!gizmo_mode || selected);
             if (toolbar_icons_.button(icon, tr(label).c_str(), selected) &&
                 scene_preview_canvas_->set_scene_placement_gizmo_mode(mode)) {
+                inspector_.scene_gizmo_mode = mode;
                 wake_main_window();
             }
             ImGui::EndDisabled();
@@ -501,7 +503,7 @@ void App::render_scene_preview_window() {
         drain_scene_preview_logs();
     } else {
         // No scene frame can render while collapsed; do not time the user's wait.
-        if (inspector_.scene_rotation_draft) clear_scene_placement_edit_target();
+        if (inspector_.scene_rotation_draft || inspector_.scene_translation_draft) clear_scene_placement_edit_target();
         edit_timing_wait_scene_frame_ = false;
     }
     focus_scene_preview_next_ = false;

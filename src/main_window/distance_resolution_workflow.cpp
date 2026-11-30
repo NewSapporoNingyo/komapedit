@@ -513,6 +513,12 @@ void App::confirm_distance_resolution_boundary() {
 }
 
 void App::cancel_distance_resolution_workflow() {
+    if (blocked_map_edit_) {
+        auto edit = std::move(*blocked_map_edit_);
+        blocked_map_edit_.reset();
+        reject_map_edit(edit);
+        wake_main_window();
+    }
     const bool plan_alignment_workflow = distance_resolution_workflow_.applying_plan_alignment;
     const bool had_active_workflow =
         distance_resolution_workflow_.phase != DistanceResolutionPhase::None ||
@@ -533,6 +539,11 @@ void App::process_distance_resolution_retry() {
     if (!distance_resolution_workflow_.retry_requested) return;
     DistanceResolutionWorkflowState workflow = std::move(distance_resolution_workflow_);
     distance_resolution_workflow_ = DistanceResolutionWorkflowState{};
+    if (blocked_map_edit_ && !workflow.submitted_choice_key.empty()) {
+        distance_resolution_attempt_history_.rejected_choices[workflow.attempt_context]
+            .insert(workflow.submitted_choice_key);
+    }
+    if (retry_map_edit(workflow.candidate_changes)) return;
     const bool finish_repeater_end_wizard =
         new_element_wizard_.open &&
         new_element_wizard_.close_after_successful_apply &&

@@ -656,12 +656,18 @@ void App::commit_editable_list_active_edit(EditableListEditState& edit,
                 row->values.size()) {
             auto& value = row->values[static_cast<size_t>(edit.editing_column)];
             if (value != edit.edit_buffer) {
+                const std::string row_id = edit.editing_edit_id;
+                const std::string object = "list:" + std::string(spec.row_kind) + ":" + row_id;
+                if (live_map_edits_ && hot_edit_submit_ && hot_edit_object_ != object) {
+                    flush_hot_edit(true);
+                }
                 value = edit.edit_buffer;
                 ++edit.revision;
                 if (edit.editing_column == spec.path_field) {
                     row->resolved_path = resolve_list_asset_path(
                         row->target_source_file, edit.edit_buffer);
                 }
+                stage_list_hot_edit(edit, spec, row_id);
             }
         }
     }
@@ -670,6 +676,12 @@ void App::commit_editable_list_active_edit(EditableListEditState& edit,
     edit.editing_baseline.clear();
     edit.edit_buffer.clear();
     edit.edit_buffer_fresh = false;
+}
+
+void App::stage_list_hot_edit(EditableListEditState& edit, const EditableListSpec& spec,
+                              const std::string& row_id) {
+    schedule_hot_edit("list:" + std::string(spec.row_kind) + ":" + row_id,
+        [this, &edit, &spec] { apply_editable_list_drafts(edit, spec); });
 }
 
 void App::discard_all_editable_list_drafts() {
@@ -695,6 +707,8 @@ void App::run_pending_editable_list_actions() {
         if (!action.edit || !action.spec) continue;
         EditableListEditState& edit = *action.edit;
         const EditableListSpec& spec = *action.spec;
+        if (live_map_edits_) flush_hot_edit(true);
+        const auto revision = edit.revision;
         switch (action.kind) {
         case DeferredEditableListAction::Kind::InsertAbove:
             insert_editable_list_row(edit, spec, action.visible_row, true);
@@ -744,6 +758,7 @@ void App::run_pending_editable_list_actions() {
             start_editable_list_comment_action(action);
             break;
         }
+        if (edit.revision != revision) stage_list_hot_edit(edit, spec);
     }
 }
 
@@ -757,9 +772,10 @@ void App::start_editable_list_comment_action(const DeferredEditableListAction& a
     if (row.deleted || action.comment_index >= row.comments.size()) return;
     if (action.kind == DeferredEditableListAction::Kind::DeleteComment) {
         set_resource_list_comment(row, action.comment_index, {});
+        ++edit.revision;
     } else {
         editable_list_comment_dialog_ = EditableListCommentDialog{
-            &edit, editable_list_row_identity(row), action.comment_index, row.comments[action.comment_index]};
+            &edit, &spec, editable_list_row_identity(row), action.comment_index, row.comments[action.comment_index]};
     }
 }
 
@@ -773,6 +789,8 @@ bool App::finish_editable_list_comment_dialog(bool accept) {
     });
     if (row == rows.end() || row->deleted || dialog.comment_index >= row->comments.size()) return false;
     set_resource_list_comment(*row, dialog.comment_index, std::move(dialog.text));
+    ++dialog.edit->revision;
+    stage_list_hot_edit(*dialog.edit, *dialog.spec, dialog.edit_id);
     return true;
 }
 
@@ -900,14 +918,19 @@ bool App::request_signal_aspect_column_action(SignalAspectColumnAction action,
             std::move(targets), true, visible_row == -1, populated_cells, includes_hidden_cells};
         return true;
     }
-    return apply_signal_aspect_column_targets(targets);
+    if (!apply_signal_aspect_column_targets(targets)) return false;
+    stage_list_hot_edit(edit, k_signal_aspect_edit_spec);
+    return true;
 }
 
 bool App::resolve_signal_aspect_column_confirmation(bool confirmed) {
     if (!signal_aspect_column_confirmation_) return false;
     auto request = std::move(*signal_aspect_column_confirmation_);
     signal_aspect_column_confirmation_.reset();
-    return !confirmed || apply_signal_aspect_column_targets(request.targets);
+    if (!confirmed) return true;
+    if (!apply_signal_aspect_column_targets(request.targets)) return false;
+    stage_list_hot_edit(signal_aspect_edit_, k_signal_aspect_edit_spec);
+    return true;
 }
 
 bool App::apply_signal_aspect_column_targets(
@@ -1238,7 +1261,8 @@ void App::apply_editable_list_drafts(EditableListEditState& edit,
     EditTimingScope operation(*this, "apply");
     GuiTiming::Stage timing(kme::timing::GuiStage::ListPrepareApply);
     if (!edit_actions_available()) return;
-    commit_editable_list_active_edit(edit, spec);
+    if (!live_map_edits_) commit_editable_list_active_edit(edit, spec);
+    if (edit.submitted_revision == edit.revision) return;
     if (!has_editable_list_drafts(edit)) {
         edit_timing_outcome_ = "no_changes";
         set_program_status("status.edit.no_changes");
@@ -1255,16 +1279,17 @@ void App::apply_editable_list_drafts(EditableListEditState& edit,
         return;
     }
     timing.next(kme::timing::GuiStage::ListApply);
-    if (apply_edit_ledger_to_preview(candidate, std::nullopt, false)) {
-        timing.next(kme::timing::GuiStage::ListFinish);
-        EditableListEditState* applied = &edit;
-        edit = EditableListEditState{};
-        rebind_other_editable_list_drafts(applied);
+    const auto revision = edit.revision;
+    edit.submitted_revision = revision;
+    apply_edit_ledger_to_preview(candidate, std::nullopt, false, "list:" + std::string(spec.row_kind), false,
+        [this, &edit, &spec, revision](bool applied) {
+        if (edit.submitted_revision != revision) return;
+        edit.submitted_revision.reset();
+        if (!applied) return;
+        if (edit.revision == revision && edit.editing_edit_id.empty()) edit = EditableListEditState{};
+        rebind_other_editable_list_drafts(&edit);
         reset_editable_list_find_results(spec);
-        set_program_status("status.edit.applied_to_preview");
-    } else {
-        set_program_status("status.edit.pending");
-    }
+    });
 }
 
 std::string delete_expected_source_hash(

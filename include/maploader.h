@@ -158,6 +158,23 @@ KV_API int kv_edit_apply_typed(void* handle, const KvEditBatch* batch,
 KV_API int kv_edit_commit_typed(void* handle, KvEditReportSnapshot* out_report,
                                 uint64_t out_size);
 
+typedef struct KvEditReplay KvEditReplay;
+
+/* Captures the disk baseline, stable identities, and geometry settings of an
+   edit-enabled map. Creation reads the handle exclusively. The returned replay
+   can then be moved to a worker, independent of the source handle. */
+KV_API KvEditReplay* kv_edit_replay_create(const void* handle);
+
+/* Replays the complete baseline-relative batch in private memory. An empty
+   batch prepares the disk baseline. A validated candidate is independently
+   owned by the caller and released with kv_free(). Report views belong to the
+   replay until its next prepare or release. A processed validation failure
+   returns a report and a null candidate. The batch views are call-scoped. */
+KV_API int kv_edit_replay_prepare_typed(KvEditReplay* replay, const KvEditBatch* batch,
+                                        void** out_candidate, KvEditReportSnapshot* out_report,
+                                        uint64_t out_size);
+KV_API void kv_edit_replay_free(KvEditReplay* replay);
+
 /* Returns the complete decoded UTF-8 text for one parsed source file, including
    the active in-memory edit override when present. The source file must belong
    to the loaded map. Release the returned string with kv_free_string(). */

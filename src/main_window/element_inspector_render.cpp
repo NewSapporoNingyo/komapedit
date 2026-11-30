@@ -253,6 +253,8 @@ void App::render_map_element_field_inputs(
         ImGui::BeginDisabled(field.read_only || field.disabled);
         const std::string previous_value = edit_field_buffer_text(field);
         const bool input_changed = render_map_element_field_control(field, input_width);
+        const bool active_text = field.key_source == MapElementKeySource::None &&
+            map_element_numeric_choices(field.numeric_constraint).count == 0 && ImGui::IsItemActive();
         ImGui::EndDisabled();
         if (input_changed && field.requires_signal_full_form &&
             inspector.source_signal_short_form &&
@@ -267,8 +269,13 @@ void App::render_map_element_field_inputs(
             !validate_and_canonicalize_edit_field(field, true)) {
             set_program_status("status.edit.invalid_number");
         }
-        if ((input_changed || deactivated_after_edit) && &inspector == &inspector_) {
-            wake_main_window();
+        if (&inspector == &inspector_) {
+            if (active_text) hot_edit_input_active_ = true;
+            if (input_changed) ++inspector_edit_version_;
+            if (!inspector.signal_full_form_prompt_requested &&
+                (deactivated_after_edit || (input_changed && !active_text))) {
+                stage_inspector_hot_edit();
+            }
         }
         if (inspector.row_kind == "preTrain.pass" && field.key == "passTime" &&
             ImGui::IsItemHovered()) {
@@ -309,7 +316,7 @@ void App::render_map_element_field_inputs(
 namespace {
 
 template<class RenderField, class MakeField, class Reindex>
-void render_ordered_inspector_fields(MapElementInspectorState& inspector,
+bool render_ordered_inspector_fields(MapElementInspectorState& inspector,
                                      const std::string& id,
                                      bool (*is_field)(const MapElementEditFieldState&),
                                      RenderField&& render_field, MakeField&& make_field,
@@ -346,7 +353,8 @@ void render_ordered_inspector_fields(MapElementInspectorState& inspector,
     }
 
     ImGui::SetCursorPosX(input_x + (input_width - add_width) * 0.5f);
-    if (ImGui::Button(("+" + id).c_str(), ImVec2(add_width, 0.0f))) {
+    const bool added = ImGui::Button(("+" + id).c_str(), ImVec2(add_width, 0.0f));
+    if (added) {
         inspector.fields.push_back(make_field(inspector, indices.size(), {}));
     }
     if (remove_index) {
@@ -357,6 +365,7 @@ void render_ordered_inspector_fields(MapElementInspectorState& inspector,
         std::swap(inspector.fields[indices[from]], inspector.fields[indices[to]]);
     }
     if (remove_index || move_indices) reindex(inspector);
+    return added || remove_index || move_indices;
 }
 
 } // namespace
@@ -365,21 +374,30 @@ void App::render_repeater_structure_keys_edit_ui(MapElementInspectorState& inspe
     ImGui::Separator();
     ImGui::TextUnformatted(tr("label.repeater_structure_keys").c_str());
     ImGui::PushID(&inspector);
-    render_ordered_inspector_fields(inspector, "##RepeaterKey", is_repeater_structure_key_field,
-        [this](MapElementEditFieldState& field, float width) {
-            render_map_element_field_control(field, width);
+    const bool edited = render_ordered_inspector_fields(inspector, "##RepeaterKey", is_repeater_structure_key_field,
+        [this, &inspector](MapElementEditFieldState& field, float width) {
+            if (render_map_element_field_control(field, width) && &inspector == &inspector_) {
+                stage_inspector_hot_edit();
+            }
         }, make_repeater_structure_key_field, reindex_repeater_structure_key_fields);
+    if (edited && &inspector == &inspector_) stage_inspector_hot_edit();
     ImGui::PopID();
 }
 
 void App::render_section_values_edit_ui(MapElementInspectorState& inspector) {
     ImGui::Separator();
     ImGui::TextUnformatted(tr("label.section_parameters").c_str());
-    render_ordered_inspector_fields(inspector, "##SectionValue", is_section_values_field,
-        [](MapElementEditFieldState& field, float width) {
+    const bool edited = render_ordered_inspector_fields(inspector, "##SectionValue", is_section_values_field,
+        [this, &inspector](MapElementEditFieldState& field, float width) {
             ImGui::SetNextItemWidth(width);
-            ImGui::InputText(field.label.c_str(), &field.value);
+            const bool changed = ImGui::InputText(field.label.c_str(), &field.value);
+            if (&inspector == &inspector_) {
+                if (ImGui::IsItemActive()) hot_edit_input_active_ = true;
+                if (changed) ++inspector_edit_version_;
+                if (ImGui::IsItemDeactivatedAfterEdit()) stage_inspector_hot_edit();
+            }
         }, make_section_values_field, reindex_section_values_fields);
+    if (edited && &inspector == &inspector_) stage_inspector_hot_edit();
 }
 
 void App::render_element_inspector() {
@@ -399,7 +417,6 @@ void App::render_element_inspector() {
         const bool closed = !inspector_.open;
         ImGui::End();
         if (closed) {
-            cancel_distance_resolution_workflow();
             clear_scene_placement_edit_target();
             wake_main_window();
         }
@@ -465,8 +482,10 @@ void App::render_element_inspector() {
         if (ImGui::Button(tr(button_key).c_str())) {
             if (!inspector_.coordinate_offsets_enabled) {
                 set_inspector_coordinate_offsets_enabled(inspector_, true);
+                stage_inspector_hot_edit();
             } else if (inspector_coordinate_offsets_are_zero(inspector_)) {
                 set_inspector_coordinate_offsets_enabled(inspector_, false);
+                stage_inspector_hot_edit();
             } else {
                 inspector_.coordinate_offset_discard_prompt_requested = true;
             }
@@ -497,21 +516,12 @@ void App::render_element_inspector() {
     if (section_inspector) {
         render_section_values_edit_ui(inspector_);
     }
-    if (toolbar_icons_.button(toolbar_icons::Icon::Apply, tr("button.apply").c_str())) {
-        request_edit_ui_operation(PendingEditUiOperation::ApplyInspector);
-    }
-    ImGui::SameLine();
     if (toolbar_icons_.button(toolbar_icons::Icon::Close, tr("button.close").c_str())) {
-        cancel_distance_resolution_workflow();
+        if (hot_edit_object_ == "inspector:" + inspector_.edit_id) flush_hot_edit(true);
         inspector_.open = false;
     }
 
     ImGui::End();
-    if (!inspector_.open &&
-        (distance_resolution_workflow_.phase != DistanceResolutionPhase::None ||
-         distance_resolution_workflow_.retry_requested)) {
-        cancel_distance_resolution_workflow();
-    }
     if (!inspector_.open) {
         clear_scene_placement_edit_target();
         wake_main_window();

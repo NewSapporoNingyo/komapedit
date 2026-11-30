@@ -20,11 +20,11 @@ Read the relevant portions of:
 - GUI owners in `edit_ledger.cpp`, `editable_list_drafts.cpp`, `element_inspector_data.cpp`, `element_inspector_render.cpp`, `new_element_wizard.cpp`, `app_dialogs.cpp`, `kme.h`, relevant tables/canvases, `debug_headless.cpp`, `headless_entrypoints.cpp`, and the Debug-only edit driver in `edit_benchmark.cpp`;
 - shared edit instrumentation in `include/operation_timing.h`, keeping its GUI and maploader timing domains separate.
 
-For map/list operations, trace every request through parse → source identity → typed snapshot → GUI draft → dry run → source patch → full reparse → semantic proof → memory Apply or commit → refreshed snapshot. A change is incomplete if only one stage recognizes the row. Use the separate direct-save path below for Scenario documents.
+For map/list operations, trace parse → source identity → typed snapshot → completed GUI draft → queued typed batch → source patch → full reparse → semantic proof → working-copy publication → explicit Save. Use the separate direct-save path below for Scenario documents.
 
 ## Preserve the map/list editing contract
 
-1. Keep Apply in memory, Save as the disk-write boundary, Revert as memory reset, and Reload as a fresh disk read after unsaved-change handling.
+1. Prepare edits in the worker-owned replay session. Publish the candidate and the ledger together for the active document and revision. A successful transaction adds one undo step. Save waits for validation and starts a new history baseline after writing. Revert All clears drafts and history. Reload rereads disk after unsaved-change handling.
 2. Keep `sourceHash` as working-copy identity and `expectedSourceHash` as the disk-baseline concurrency guard across repeated Apply/Delete cycles.
 3. Preserve source file, Include stack, source span, raw argument text, evaluated values, parse order, stable edit ID, encoding, BOM, and line endings.
 4. Reject writes that cannot be represented in the original encoding. Do not silently convert files to UTF-8.

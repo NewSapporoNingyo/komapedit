@@ -67,6 +67,9 @@ public:
     ~AlignmentEditor();
 
     bool dragging() const { return drag_.has_value(); }
+    std::optional<std::pair<std::string, bool>> take_edit_completion() {
+        return std::exchange(edit_completion_, {});
+    }
     bool dragging(AlignmentDragSurface surface) const {
         return drag_ && drag_->surface == surface;
     }
@@ -156,6 +159,7 @@ private:
         std::chrono::steady_clock::time_point started;
         std::string error;
     };
+    std::optional<std::pair<std::string, bool>> edit_completion_;
     struct Drag {
         AlignmentDragSurface surface;
         std::string edit_id;

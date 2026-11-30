@@ -16,7 +16,7 @@ Use `komapedit-develop` for a feature or behavior change and `komapedit-fix` for
 1. Read `AGENTS.md`, the applicable sections of `docs/dev.md` and `TODO.md`, and the current working-tree diff.
 2. Confirm the affected official shape from the compliance skill's current cache and matrix. Preserve headers, relative paths, source order, supported encodings, unknown trailing fields, and every parser-supported optional field.
 3. Inspect the current owners before editing: `src/table/datatable.cpp`, `src/main_window/editable_list_drafts.cpp`, `src/main_window/edit_ledger.cpp`, `src/main_window/map_load_pipeline.cpp`, `src/main_window/element_inspector_data.cpp`, `src/main_window/new_element_wizard.cpp`, `src/main_window/app_dialogs.cpp`, and `src/maploader/maploader_edits.cpp` / `src/maploader/maploader_semantic.cpp`.
-4. Trace the production path from table or menu request through deferred UI processing, the typed edit ledger, maploader dry run and full reparse, memory Apply, cache hydration, and Save/Commit. A UI-only or parser-only change is incomplete.
+4. Trace the production path from completed table or menu input through deferred UI processing, the typed edit queue, candidate reparse, publication and cache refresh, and Save/Commit.
 
 ## Preserve resource-list identity and creation
 
@@ -26,7 +26,7 @@ Use `komapedit-develop` for a feature or behavior change and `komapedit-fix` for
 4. An empty list's first draft row takes its target source file and expected disk hash from `ResourceListSource`; it cannot depend on an anchor row that does not yet exist.
 5. Represent inserted rows with `EditableListDraftRow`, `insertBeforeEditId`, `expectedSourceHash`, and `resource_list_insert_order`. Preserve physical source ownership and parser order.
 6. Treat a Signal primary row and its optional adjacent glare row as one logical block. Never insert between them, add glare only through the explicit typed field, and ensure semantic validation accepts every field emitted by the workflow.
-7. Keep Apply memory-only, Save as the disk-write boundary, Revert as working-copy reset, and Reload as a fresh disk read after unsaved-change handling.
+7. Schedule completed cell and row edits through the shared queue. Keep replacement confirmation on the validated candidate. Save waits for validation and commits the working copy. Revert All restores the disk baseline, and Reload rereads disk after unsaved-change handling.
 
 ## Diagnose the complete failure stage
 

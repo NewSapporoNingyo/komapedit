@@ -169,6 +169,7 @@ This file archives completed items moved from [`TODO.md`](../TODO.md). Keep new 
 
 ### User Interface and Utilities
 
+- [x] Add [S9 map undo, redo, and background validation](devplan.md#s9). Finish fields and gestures to submit edits. The serial queue publishes validated changes together with the updated views, keeps per-transaction history, and saves on request. The active 3D gizmo mode follows the same target across publication. The real-route check covered a reversible save, reopen, rotation, Undo, Redo, and Revert All.
 - [x] Add single-click map element shortcuts to the 2D plan and 3D scene (S6). Both canvases open the new element wizard with the picked mileage. In 3D Select mode with editing enabled, clicking the highlighted editable object or marker opens its properties. Debug checks and full-screen GUI acceptance on the selected route covered mileage prefill, misses, overlapping picks, click and drag gestures, and both tooltips in all six languages.
 - [x] Extend mileage creation to the Profile and Curve Radius charts (S6 follow-up). The three 2D views share the measurement readout, the red X in the Plan, and the red vertical lines in the charts. The 3D mileage tool opens the wizard on a left click. Debug checks and full-screen GUI acceptance covered matching readouts and prefill, chart panning, out-of-range clicks, and the 3D mileage and object interactions.
 - [x] Show unsaved additions, deletions, and modifications at the right end of the status bar (S4). The counts follow the applied map ledger, including resource-list rows. Debug edit roundtrip covers mixed changes, repeated edits, reverting edits, and save conflicts. GUI acceptance on a real route verified Save, Reload, and switching maps.
@@ -383,6 +384,7 @@ This file archives completed items moved from [`TODO.md`](../TODO.md). Keep new 
 
 ### 用户界面与辅助功能
 
+- [x] 完成 [S9 多步撤销、重做与后台热应用](devplan.md#s9)。字段和拖动结束后自动入队，校验通过后发布工作副本和视图。保存等待队列，撤销与重做按事务回放。同一对象在热应用后保持 3D 操纵器模式。指定线路实机通过写盘、重开、恢复原值、旋转、撤销、重做和全部还原验收。
 - [x] 为车站、布景、信号现示、音效和 3D 音效列表添加键单元格注释（S8）。通过键单元格右键新建、编辑或删除注释，随表格应用进入工作副本，再由工具栏保存。信号主行与各物理辉光行独立存放注释。Debug 构建、七项 CTest、无界面编辑往返和信号列契约通过。指定线路的全屏验收覆盖五类列表的应用与悬停，以及信号主行和辉光行的实际保存、计数归零、重开与恢复原始文件。
 - [x] 为 2D 平面图和 3D 场景添加地图元素单击快捷操作（S6）。两处画布均可点选里程并打开预填的新建向导。开启编辑后，在 3D 选择模式单击高亮的可编辑对象或标记可打开属性。Debug 检查和指定线路的全屏 GUI 验收覆盖里程预填、无效点击、重叠目标、单击与拖动以及两处工具栏的六语提示。
 - [x] 将里程新建扩展至纵断面图和曲线半径图（S6 后续优化）。三个 2D 视图共用测量信息、平面图红叉和图表红色竖线。3D 里程新建工具通过左键单击打开向导。Debug 检查和指定线路的全屏 GUI 验收覆盖读数与预填一致性、图表平移、范围外点击及 3D 里程和对象交互。

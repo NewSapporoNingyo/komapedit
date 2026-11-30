@@ -14,12 +14,27 @@
 #include "c_api.h"
 #include "diagnostics.h"
 #include "scenario_route.h"
+#include "text_decoder.h"
 
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <new>
+
+struct KvEditReplay {
+    std::string entry_path;
+    kme::maploader::detail::MapParseOptions options;
+    double unit_distance;
+    bool has_distribution;
+    std::array<double, 3> distribution;
+    std::unordered_map<std::string, std::string> disk_hashes;
+    std::unordered_map<std::string, std::string> disk_ids;
+    std::unique_ptr<kme::maploader::detail::MapContext> baseline;
+    uint64_t content_revision;
+    uint64_t geometry_revision;
+    uint64_t scene_revision;
+};
 
 namespace {
 
@@ -34,6 +49,25 @@ using kme::maploader::detail::MapEditChange;
 using kme::maploader::detail::MapEditReport;
 using kme::maploader::detail::MapParseOptions;
 using kme::maploader::detail::SourceTextOverrides;
+
+std::unique_ptr<MapContext> load_replay_baseline(const KvEditReplay& replay) {
+    auto baseline = kme::maploader::detail::parse_map_context(
+        path_from_utf8(replay.entry_path), replay.unit_distance, SourceTextOverrides{},
+        replay.has_distribution, replay.distribution, replay.options);
+    bool same_sources = baseline->source_files.size() == replay.disk_hashes.size();
+    for (const auto& source : baseline->source_files) {
+        const auto expected = replay.disk_hashes.find(source.source_key);
+        same_sources = same_sources && expected != replay.disk_hashes.end() &&
+            expected->second == source.source_hash;
+    }
+    if (!same_sources) {
+        throw std::runtime_error("source files changed externally; full Reload is required before editing");
+    }
+    baseline->native_element_edit_id_to_stable = replay.disk_ids;
+    baseline->disk_native_element_edit_id_to_stable = replay.disk_ids;
+    baseline->disk_source_hashes_for_stable_ids = replay.disk_hashes;
+    return baseline;
+}
 
 MapParseOptions parse_options_from_load_flags(unsigned flags) {
     MapParseOptions options;
@@ -584,6 +618,86 @@ KV_API int kv_edit_commit_typed(void* handle, KvEditReportSnapshot* out_report,
         *out_report = kme::maploader::detail::build_edit_report_snapshot(*ctx, report);
         return report.ok() ? "success" : "blocked";
     });
+}
+
+KV_API KvEditReplay* kv_edit_replay_create(const void* handle) {
+    KvEditReplay* result = nullptr;
+    run_timed_edit("dll.replay.create", [&] {
+        if (!handle) throw std::runtime_error("map handle is null");
+        const auto& map = *static_cast<const MapContext*>(handle);
+        if (!map.parse_options.collect_edit_metadata) {
+            throw std::runtime_error("edit replay requires an edit-enabled map");
+        }
+        auto replay = std::make_unique<KvEditReplay>();
+        replay->entry_path = map.entry_file_path;
+        replay->options = map.parse_options;
+        replay->unit_distance = map.unit_distance;
+        replay->has_distribution = map.cp_arbdistribution_explicit;
+        replay->distribution = map.cp_arbdistribution;
+        replay->disk_ids = map.disk_native_element_edit_id_to_stable;
+        replay->disk_hashes = map.disk_source_hashes_for_stable_ids;
+        if (replay->disk_hashes.empty()) {
+            for (const auto& source : map.source_files) {
+                replay->disk_hashes.emplace(source.source_key, source.source_hash);
+            }
+        }
+        replay->content_revision = map.content_revision;
+        replay->geometry_revision = map.geometry_revision;
+        replay->scene_revision = map.scene_revision;
+        result = replay.release();
+        return "success";
+    });
+    return result;
+}
+
+KV_API int kv_edit_replay_prepare_typed(KvEditReplay* replay, const KvEditBatch* batch,
+                                       void** out_candidate, KvEditReportSnapshot* out_report,
+                                       uint64_t out_size) {
+    return run_timed_edit("dll.replay.prepare", [&] {
+        using namespace kme::maploader::detail;
+        if (!out_candidate || !out_report || out_size < sizeof(KvEditReportSnapshot)) {
+            throw std::runtime_error("edit replay output is missing or too small");
+        }
+        *out_candidate = nullptr;
+        *out_report = {};
+        if (!replay || !batch) throw std::runtime_error("edit replay or batch is null");
+        if (replay->baseline) replay->baseline->edit_report_snapshot.reset();
+        const std::vector<MapEditChange> changes = copy_edit_batch(*batch);
+        MapEditReport report;
+        std::unique_ptr<MapContext> candidate;
+        if (changes.empty()) {
+            candidate = load_replay_baseline(*replay);
+            report.full_reparse_ok = true;
+        } else {
+            if (!replay->baseline) {
+                replay->baseline = load_replay_baseline(*replay);
+            } else {
+                for (const auto& source : replay->baseline->source_files) {
+                    const auto bytes = kme::maploader::read_binary_file(path_from_utf8(source.file_path));
+                    if (hex64(stable_hash64(bytes)) != source.source_hash) {
+                        throw std::runtime_error("source file changed externally: " + source.file_path);
+                    }
+                }
+            }
+            report = plan_staged_edit_batch(*replay->baseline, changes);
+            if (report.ok()) {
+                candidate = std::make_unique<MapContext>(std::move(*report.validated_context));
+            }
+        }
+        // Keep report lifetime tied to the replay, including empty and blocked batches.
+        if (!replay->baseline) replay->baseline = load_replay_baseline(*replay);
+        *out_report = build_edit_report_snapshot(*replay->baseline, report);
+        if (!candidate) return "blocked";
+        candidate->content_revision = ++replay->content_revision;
+        candidate->geometry_revision = ++replay->geometry_revision;
+        candidate->scene_revision = ++replay->scene_revision;
+        *out_candidate = candidate.release();
+        return "success";
+    });
+}
+
+KV_API void kv_edit_replay_free(KvEditReplay* replay) {
+    delete replay;
 }
 
 KV_API const char* kv_get_last_error(void) {

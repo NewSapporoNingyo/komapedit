@@ -458,7 +458,7 @@ int scenario_route_contract();
 void light_contract();
 
 int snapshot_contract() {
-    static_assert(KV_MAPLOADER_API_VERSION == 14u, "maploader API contract version");
+    static_assert(KV_MAPLOADER_API_VERSION == 15u, "maploader API contract version");
     static_assert(KV_MAP_SNAPSHOT_VERSION == 10u, "map snapshot contract version");
     static_assert(KV_SCENARIO_EDIT_DOCUMENT_VERSION == 2u,
                   "Scenario edit document contract version");
@@ -4794,6 +4794,43 @@ void curve_interpolate_edit_contract() {
     check(map_string(baseline, include_source.encoding) == "cp932" &&
               map_string(baseline, include_source.newline) == "crlf",
           "Curve.Interpolate fixture detects Shift-JIS and CRLF source fidelity");
+
+    {
+        const std::unique_ptr<KvEditReplay, decltype(&kv_edit_replay_free)> replay(
+            kv_edit_replay_create(handle.value), kv_edit_replay_free);
+        check(replay != nullptr, "v15 edit replay captures a loaded disk baseline");
+        UpdateBatch update(edit_ids[2], source_hash, "0.125", "cant");
+        KvEditReportSnapshot report{};
+        MapHandle candidate(nullptr);
+        check(kv_edit_replay_prepare_typed(replay.get(), &update.batch,
+                  &candidate.value, &report, sizeof(report)) != 0 &&
+                  candidate.value && report.ok && report.full_reparse_ok,
+              "v15 replay prepares and validates an independent candidate");
+        KvMapSnapshot changed{};
+        if (candidate.value && kv_get_map_snapshot(candidate.value, KV_MAP_SNAPSHOT_VERSION,
+                                                   &changed, sizeof(changed))) {
+            check(changed.curve_count == 3 && map_string(changed, changed.curves[2].metadata.edit_id) ==
+                      edit_ids[2] && nearly_equal(changed.curves[2].cant.number_value, 0.125) &&
+                      changed.other_train_definition_count == 1 &&
+                      map_string(changed, changed.other_train_definitions[0].load_file_path.string_value) ==
+                      map_string(baseline, baseline.other_train_definitions[0].load_file_path.string_value),
+                  "replay keeps stable edit IDs and the loaded random evaluation seed");
+        } else {
+            check(false, "replay candidate exposes a typed map snapshot");
+        }
+        UpdateBatch invalid(edit_ids[2], source_hash, "invalid", "cant");
+        MapHandle blocked(nullptr);
+        check(kv_edit_replay_prepare_typed(replay.get(), &invalid.batch, &blocked.value,
+                  &report, sizeof(report)) != 0 && !report.ok && !blocked.value,
+              "blocked replay keeps the published map and existing candidate independent");
+        const KvEditBatch empty{};
+        MapHandle reset(nullptr);
+        check(kv_edit_replay_prepare_typed(replay.get(), &empty, &reset.value,
+                  &report, sizeof(report)) != 0 && reset.value && report.ok &&
+                  nearly_equal(baseline.curves[2].cant.number_value, 0.08) &&
+                  read_source(include_path) == include_before,
+              "empty replay restores the same baseline and leaves source bytes unchanged");
+    }
 
     {
         MapHandle fresh(kv_load_map_ex(

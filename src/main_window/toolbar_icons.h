@@ -24,6 +24,8 @@ enum class Icon {
     ReloadGeometry,
     AddMapElement,
     Save,
+    Undo,
+    Redo,
     Revert,
     GridFixed,
     GridMovable,

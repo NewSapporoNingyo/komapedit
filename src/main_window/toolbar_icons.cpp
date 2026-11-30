@@ -44,6 +44,8 @@ constexpr std::array<IconResource, static_cast<std::size_t>(Icon::Count)> resour
     {IDR_TOOLBAR_RELOAD_GEOMETRY, "reload-geometry"},
     {IDR_TOOLBAR_ADD_MAP_ELEMENT, "add-map-element"},
     {IDR_TOOLBAR_SAVE, "save"},
+    {IDR_TOOLBAR_UNDO, "undo"},
+    {IDR_TOOLBAR_REDO, "redo"},
     {IDR_TOOLBAR_REVERT, "revert"},
     {IDR_TOOLBAR_GRID_FIXED, "grid-fixed"},
     {IDR_TOOLBAR_GRID_MOVABLE, "grid-movable"},

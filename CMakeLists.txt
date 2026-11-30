@@ -289,6 +289,7 @@ add_executable(komapedit
     src/main_window/map_snapshot_hydration.cpp
     src/main_window/map_load_pipeline.cpp
     src/main_window/edit_ledger.cpp
+    src/main_window/map_edit_queue.cpp
     src/main_window/distance_resolution_workflow.cpp
     src/main_window/element_inspector_data.cpp
     src/main_window/element_inspector_render.cpp
@@ -364,7 +365,7 @@ set_target_properties(komapedit PROPERTIES
 set(komapedit_toolbar_pngs)
 foreach(icon IN ITEMS
         move measure select mileage-select translate rotate edit apply
-        open reload reload-geometry add-map-element save revert
+        open reload reload-geometry add-map-element save undo redo revert
         grid-fixed grid-movable grid-none clear copy find find-unused
         model-list background-color reload-scene-models close)
     foreach(size IN ITEMS 16 20 24 28 32 40 48 64 80)

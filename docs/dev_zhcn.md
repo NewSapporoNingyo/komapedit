@@ -120,7 +120,7 @@ foreach ($size in 16, 20, 24, 28, 32, 40, 48, 64, 80) {
 
 | 区域 | 主要文件与职责 |
 | --- | --- |
-| 地图公共 ABI | `include/maploader.h`、`include/maploader_snapshot.h`：API v14 / 地图快照 v10 函数、定宽 POD 快照、Scenario v2 快照与 v2 直写草稿、编辑批次、报告、跨度、所有权、版本与结构尺寸 |
+| 地图公共 ABI | `include/maploader.h`、`include/maploader_snapshot.h`：API v15 / 地图快照 v10 函数、定宽 POD 快照、Scenario v2 快照与 v2 直写草稿、编辑批次、报告、跨度、所有权、版本与结构尺寸 |
 | 地图生命周期 | `src/maploader/maploader.cpp`：C ABI 入口、句柄、重建、分发、源码读取与边界错误处理 |
 | 地图状态 | `maploader_internal.h`：`MapContext`、解析行、源码跨度、Include 栈、编辑引用、报告与计时 |
 | 解析 | `maploader_core.cpp`、`maploader_parser.cpp`、`text_decoder.cpp/.h`：语句、值、Include、变量、编码、源码锚点、唯一性检查 |
@@ -385,7 +385,7 @@ foreach ($size in 16, 20, 24, 28, 32, 40, 48, 64, 80) {
 - `gui_common_utils.cpp` 集中字体、主题/日志颜色、编码转换、数值格式、路径及里程跳转控件帮助函数；`background_image.cpp` 拥有 WIC 解码、背景纹理重建与 history 背景持久化。
 - `toolbar_icons.cpp` 负责共享的 DPI 自适应图标按钮尺寸、绘制和嵌入纹理的 WIC/D3D11 缓存。
 - `map_snapshot_hydration.cpp` 从 typed snapshot 构建 `MapModel`、行元数据、Station edit id、限速缓存与过渡关联，并为加载和保存共用 Scenario 快照复制；`map_load_pipeline.cpp` 处理 Map/Scenario 探测、Scenario 草稿基线与 Route 候选、异步地图加载、入口历史、结果应用、元数据合并、加载计时和几何再生成。
-- `edit_ledger.cpp` 处理 typed 批次/报告、账本同步、本地预览、删除、保存/撤销/关闭；`distance_resolution_workflow.cpp` 处理距离消歧请求与继续应用。
+- `map_edit_queue.cpp` 排定类型化编辑、撤销、重做、全部还原和保存的顺序。`edit_ledger.cpp` 准备候选结果并发布工作副本与视图。`distance_resolution_workflow.cpp` 处理队列事务的源码边界选择。
 - `edit_benchmark.cpp` 承载独立的 Debug 编辑性能入口：真实输入只做内存 Apply/Delete/Revert 与字节保护，Save 仅在保持相对依赖布局的排他临时普通文件副本中运行，同时检查刷新合并、回滚和阶段计时契约。
 - `element_inspector_data.cpp` 管理 Inspector 打开、定位、字段/场景编辑数据与 Apply；`element_inspector_render.cpp` 只渲染 Inspector 字段、可选插入参数和可变 Repeater/Section UI。
 - `editable_list_drafts.cpp` 管理资源列表草稿；`new_element_wizard.cpp` 拥有新元素模板/向导、结构化插入以及新建文件向导的状态与渲染；`headless_entrypoints.cpp` 承载复用正式 App 工作流的新元素、资源列表替换/插入、新建文件向导和 Scenario 创建契约。
@@ -611,7 +611,7 @@ App / MapModel
 - 使用 C++17，优先采用 RAII、标准容器、`std::filesystem` 和职责单一的帮助函数。
 - 保持 `UNICODE`、`_UNICODE`、`NOMINMAX` 和 `WIN32_LEAN_AND_MEAN` 定义。
 - 公共 C ABI 使用定宽 POD 和明确的内存所有权；异常在边界捕获，DLL 分配的内存由配对函数释放。
-- EXE 要求 maploader API v14、地图快照 v10 和 model-loader API v2 精确匹配。`kv_load_map_ex()` 是唯一地图加载入口；`KvScenarioSnapshot` 和 `KvScenarioEditDocument` 使用 v2。地图、场景几何、编辑目标和报告分别管理版本与结构尺寸。
+- EXE 要求 maploader API v15、地图快照 v10 和 model-loader API v2 精确匹配。`kv_load_map_ex()` 是唯一地图加载入口；`KvScenarioSnapshot` 和 `KvScenarioEditDocument` 使用 v2。地图、场景几何、编辑目标和报告分别管理版本与结构尺寸。
 - ABI 输入是调用期视图；嵌套快照由句柄持有，按公共头文件规定在几何重建、编辑、重置、重解析或释放时失效。Scenario 快照独立分配，由 `kv_free_scenario_snapshot()` 释放。
 - 公共 ABI 变更须明确版本/结构尺寸策略，同步 EXE、DLL 和调用方，并记录所有权与有效期。
 
@@ -644,15 +644,18 @@ AI 编程工具修改 BVE 地图、列表或 Scenario 的读取、校验、类�
 
 ### 编辑模型
 
-maploader 持有源码及编辑身份，GUI 通过类型化请求操作工作副本。Preview/Edit 按 capability bit 水合数据；列表中的未应用草稿须先在表格中 Apply，再执行 Save。
+maploader 持有源码和编辑身份。GUI 将已完成的草稿转为类型化账本变更。API v15 增加 `kv_edit_replay_create()`、`kv_edit_replay_prepare_typed()` 和 `kv_edit_replay_free()`。重放会话记录磁盘哈希、稳定身份、几何设置和随机种子。后台独占会话并准备独立候选句柄。用 `kv_free()` 释放候选句柄，并在下一次准备候选前复制借用的报告。
+
+主线程按当前文档代次和工作副本修订发布结果。历史记录账本中变更条目的前后值。撤销和重做将对应账本交给同一队列。保存等待校验结束，独占已发布句柄直到磁盘事务完成。Scenario 使用独立的直接保存草稿。
 
 | 操作 | 职责 |
 | --- | --- |
 | `kv_edit_dry_run_typed()` | 生成补丁报告并验证 |
-| `kv_edit_apply_to_memory_typed()` / GUI“应用” | 更新内存工作副本和预览 |
+| `kv_edit_apply_to_memory_typed()` | 更新调用方持有的内存工作副本 |
+| `kv_edit_replay_prepare_typed()` / GUI 热应用 | 准备经过校验的候选版本 |
 | `kv_edit_apply_typed()` | 直接事务写盘 |
 | `kv_edit_commit_typed()` / GUI“保存” | 提交已验证工作副本 |
-| `kv_edit_reset_memory()` / GUI“撤销” | 丢弃内存覆盖，恢复磁盘基线 |
+| `kv_edit_reset_memory()` / GUI“全部还原” | 恢复磁盘基线，清除 GUI 编辑历史 |
 | GUI“重新加载” | 确认未保存更改后重新读取磁盘 |
 
 `sourceHash` 标识工作副本。`expectedSourceHash` 在多次 Apply 和 Delete 期间始终标识磁盘基线。规划时对每个涉及的物理文件核验一次磁盘字节，涵盖已有内存修改的文件。预览和编辑元数据的物理源集合及字节哈希一致后，编辑器才合并两者。Apply 和 Save 完整重解析候选源码，校验目标值、其他元素及最终变量绑定。合法编辑可改变最终 `distance`。
@@ -760,6 +763,10 @@ plan、scene 和 own-track-edit 共用临时 Map/Include 契约，覆盖 Interpo
 `--debug-headless-edit-bench` 调用正式 Apply、延迟 Delete、Save、Revert 和刷新路径。输入地图须包含可编辑的 `Structure.Put`、`Repeater.Begin`、`Curve.SetGauge`；按源码顺序选择首个有效目标，以固定坐标/轨距增量编辑。输入线路用于内存操作和字节/哈希核对；Save 使用保留相对依赖布局的独占临时普通文件副本，并检查路径边界与重解析点，结束后清理。
 
 默认 `--scene off`、`--repeat 5`（1–100）、`--unit-distance 25`。启用场景时使用 1260×680 画布、后方/前方 100 m/1200 m 窗口，相机置于线路最小里程 + 500 m 并按正常 API 钳制。每轮恢复副本并新建 App，待模型初始加载完成后计时，计入必要的首个场景帧。报告目标身份、嵌套阶段、总体 median/p95/最大值、源码检查和刷新/回滚契约；每种 3D 状态各运行三个进程、每进程五轮。
+
+加上 `--ui-frames` 后，每轮提交同一个布景属性编辑，以 16.67 ms 为目标间隔测量 240 个 GUI 帧。`ui_frame_cpu` 统计到 ImGui 完成渲染准备为止的 GUI CPU 耗时。`submit_to_publication` 统计从提交草稿到发布该编辑的帧结束的时间。比较版本时使用相同的地图、场景开关、采样间距和轮数。`--scene on` 同时验证后台发布后保留操纵器旋转模式，以及切换对象后的默认模式。
+
+默认编辑负载还报告 `hot_edit_queue_contract`，验证串行队列、连续编辑合并、历史、校验失败、里程选择与取消、保存等待与磁盘冲突、文档切换。该契约写入临时测试文件。
 
 ### 命令入口
 

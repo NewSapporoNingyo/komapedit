@@ -968,13 +968,6 @@ void App::render_mode_grid_controls() {
         grid_mode_ = GridMode::None;
     }
     if (grid_mode_ != previous_grid_mode) wake_main_window();
-    ImGui::SameLine(0.0f, ImGui::GetStyle().ItemSpacing.x * 2.0f);
-    ImGui::BeginDisabled(!plan_alignment_actions_available() || !plan_alignment_->dirty() ||
-                         plan_alignment_->dragging());
-    if (toolbar_icons_.button(toolbar_icons::Icon::Apply, tr("button.apply").c_str())) {
-        request_edit_ui_operation(PendingEditUiOperation::ApplyPlanAlignment);
-    }
-    ImGui::EndDisabled();
     ImGui::PopID();
 }
 

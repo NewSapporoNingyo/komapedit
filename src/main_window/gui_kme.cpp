@@ -132,6 +132,7 @@ App::App(ID3D11Device* device, UserSettings settings, float dpi_scale, bool view
 }
 
 App::~App() {
+    if (map_edit_worker_.joinable()) map_edit_worker_.join();
     plan_alignment_.reset();
     stop_loader();
     discard_pending_load_result();
@@ -141,5 +142,9 @@ App::~App() {
 }
 
 void App::log_callback(const char* message) {
+    if (map_edit_worker_logs_) {
+        map_edit_worker_logs_->emplace_back(message);
+        return;
+    }
     if (g_app && message) g_app->add_forwarded_log(message);
 }

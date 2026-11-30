@@ -108,7 +108,7 @@ ctest --test-dir build --output-on-failure
 
 | 區域 | 主要檔案與職責 |
 | --- | --- |
-| 地圖公開 ABI | `include/maploader.h`、`include/maploader_snapshot.h`：API v14 / 地圖快照 v10 函式、定寬 POD 快照、Scenario v2 快照與 v2 直寫草稿、編輯批次、報告、跨度、所有權、版本與結構尺寸 |
+| 地圖公開 ABI | `include/maploader.h`、`include/maploader_snapshot.h`：API v15 / 地圖快照 v10 函式、定寬 POD 快照、Scenario v2 快照與 v2 直寫草稿、編輯批次、報告、跨度、所有權、版本與結構尺寸 |
 | 地圖生命週期 | `src/maploader/maploader.cpp`：C ABI 入口、控制代碼、重建、分派、原始碼讀取與邊界錯誤處理 |
 | 地圖狀態 | `maploader_internal.h`：`MapContext`、剖析列、原始碼範圍、Include 堆疊、編輯引用、報告與計時 |
 | 剖析 | `maploader_core.cpp`、`maploader_parser.cpp`、`text_decoder.cpp/.h`：陳述式、值、Include、變數、編碼、原始碼錨點、唯一性檢查 |
@@ -372,7 +372,7 @@ ctest --test-dir build --output-on-failure
 - `win32_dx11_bootstrap.cpp` 擁有 D3D11 裝置/算繪目標、`WndProc()`、視窗訊息迴圈和 `main()`。
 - `gui_common_utils.cpp` 集中字型、主題/記錄顏色、編碼轉換、數值格式、路徑及里程跳轉控制項輔助函式；`background_image.cpp` 擁有 WIC 解碼、背景貼圖重建與 history 背景持久化。
 - `map_snapshot_hydration.cpp` 從 typed snapshot 建置 `MapModel`、列後設資料、Station edit id、限速快取與過渡關聯，並為載入與儲存提供共用的 Scenario 快照複製處理；`map_load_pipeline.cpp` 處理 Map/Scenario 探測、Scenario 草稿基線與 Route 候選、非同步地圖載入、入口歷史、結果套用、後設資料合併、載入計時和幾何重新產生。
-- `edit_ledger.cpp` 處理 typed 批次/報告、帳本同步、本機預覽、刪除、儲存/撤銷/關閉；`distance_resolution_workflow.cpp` 處理距離消歧請求與繼續套用。
+- `map_edit_queue.cpp` 排定型別化編輯、復原、重做、全部還原和儲存的順序。`edit_ledger.cpp` 準備候選結果並更新工作副本與檢視。`distance_resolution_workflow.cpp` 處理編輯的里程位置選擇。
 - `edit_benchmark.cpp` 承載獨立的 Debug 編輯效能入口：真實輸入只做記憶體 Apply/Delete/Revert 與位元組保護，Save 僅在保持相對相依項配置的排他臨時普通檔案副本中執行，同時檢查重新整理合併、還原和階段計時契約。
 - `element_inspector_data.cpp` 管理 Inspector 開啟、定位、欄位/場景編輯資料與 Apply；`element_inspector_render.cpp` 只算繪 Inspector 欄位、可選插入參數和可變 Repeater/Section UI。
 - `editable_list_drafts.cpp` 管理資源清單草稿；`new_element_wizard.cpp` 擁有新元素範本/精靈、結構化插入以及新增檔案精靈的狀態與算繪；`headless_entrypoints.cpp` 承載重用正式 App 工作流程的新元素、資源清單替換/插入、新增檔案精靈和 Scenario 建立契約。
@@ -588,7 +588,8 @@ App / MapModel
 - 使用 C++17，優先採用 RAII、標準容器、`std::filesystem` 和職責單一的輔助函式。
 - 保持 `UNICODE`、`_UNICODE`、`NOMINMAX` 和 `WIN32_LEAN_AND_MEAN` 定義。
 - 公開 C ABI 使用定寬 POD 和明確的記憶體所有權；在邊界捕捉例外，DLL 配置的記憶體由配對函式釋放。
-- EXE 要求 maploader API v14、地圖快照 v10 和 model-loader API v2 精確符合。`kv_load_map_ex()` 是唯一地圖載入入口；`KvScenarioSnapshot` 和 `KvScenarioEditDocument` 使用 v2。地圖、場景幾何、編輯目標和報告分別管理版本與結構尺寸。
+- EXE 要求 maploader API v15、地圖快照 v10 和 model-loader API v2 精確符合。`kv_load_map_ex()` 是唯一地圖載入入口；`KvScenarioSnapshot` 和 `KvScenarioEditDocument` 使用 v2。地圖、場景幾何、編輯目標和報告分別管理版本與結構尺寸。
+- `kv_edit_replay_create` 記錄磁碟基準。工作執行緒使用 `kv_edit_replay_prepare_typed` 驗證候選，並在下次呼叫前複製報告。候選以 `kv_free` 釋放，重播物件以 `kv_edit_replay_free` 釋放。
 - ABI 輸入是呼叫期間檢視；巢狀快照由控制代碼持有，按公開標頭檔規定在幾何重建、編輯、重設、重剖析或釋放時失效。Scenario 快照獨立配置，由 `kv_free_scenario_snapshot()` 釋放。
 - 公開 ABI 變更須明確版本/結構尺寸策略，同步 EXE、DLL 和呼叫端，並記錄所有權與有效期。
 

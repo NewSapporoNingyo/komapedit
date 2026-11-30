@@ -32,6 +32,9 @@ namespace {
     X(edit_reset_memory, kv_edit_reset_memory) \
     X(edit_apply_typed, kv_edit_apply_typed) \
     X(edit_commit_typed, kv_edit_commit_typed) \
+    X(edit_replay_create, kv_edit_replay_create) \
+    X(edit_replay_prepare_typed, kv_edit_replay_prepare_typed) \
+    X(edit_replay_free, kv_edit_replay_free) \
     X(get_last_error, kv_get_last_error) \
     X(free_handle, kv_free) \
     X(free_string, kv_free_string)
@@ -279,6 +282,24 @@ int kv_edit_commit_typed(void* handle, KvEditReportSnapshot* out_report,
     return runtime.available()
         ? runtime.edit_commit_typed(handle, out_report, out_size)
         : 0;
+}
+
+KvEditReplay* kv_edit_replay_create(const void* handle) {
+    MaploaderRuntime& runtime = maploader_runtime();
+    return runtime.available() ? runtime.edit_replay_create(handle) : nullptr;
+}
+
+int kv_edit_replay_prepare_typed(KvEditReplay* replay, const KvEditBatch* batch,
+                                 void** out_candidate, KvEditReportSnapshot* out_report,
+                                 uint64_t out_size) {
+    MaploaderRuntime& runtime = maploader_runtime();
+    return runtime.available()
+        ? runtime.edit_replay_prepare_typed(replay, batch, out_candidate, out_report, out_size)
+        : 0;
+}
+
+void kv_edit_replay_free(KvEditReplay* replay) {
+    if (replay) maploader_runtime().edit_replay_free(replay);
 }
 
 const char* kv_get_last_error(void) {

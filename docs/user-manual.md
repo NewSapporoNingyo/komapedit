@@ -126,8 +126,9 @@ Hover over an icon to see its action name. The circular arrows with a wave mark 
 - **Reload Track Geometry**: Reads the map again and updates geometry and placements, reusing loaded 3D scene models and preserving the camera position where possible. Use it to refresh the preview after editing route code externally.
 - **Enable Edit**: Turns editing on or off. A risk warning appears the first time you enable it.
 - **Add Map Element**: Opens the New Map Element Wizard once editing is enabled and edit data has loaded.
-- **Save**: Writes applied map changes and Scenario changes to their source files. The shortcut is `Ctrl+Shift+S`. Apply resource-list and Custom Messages drafts in their respective tables first.
-- **Revert**: After confirmation, discards all pending changes, resource-list and Custom Messages drafts, and Scenario changes, restoring the in-memory working copy to its state at the last save.
+- **Save** waits for queued map edits, then writes the validated map changes and any Scenario changes to their source files. The shortcut is `Ctrl+Shift+S`.
+- **Undo** and **Redo** move one step through the current map's edit history. A successful new edit after Undo starts a new branch.
+- **Revert All** asks for confirmation, then restores the last saved state and clears the edit history and drafts.
 - **Station Jump**: Selects a station and moves the 2D View to it. If the 3D scene is running, its camera also moves.
 - **Jump to distance(m)**: Enter a number and click `→`, or press `Enter` in the input box. If the 3D scene is running, its camera also moves.
 
@@ -193,7 +194,7 @@ Scroll over a `Gradient.Begin` marker to adjust the gradient by 0.1‰ per step.
 
 Scroll up or down over a shaded curve, including `Legacy.Curve`, to change its signed radius in 5 m steps. Circular sections use the start statement's radius. Transition and interpolation sections use the end statement's explicit radius. Sections that use the same statement's radius share one label, with the visible circular section taking priority. A step that crosses zero stops at zero first. Scroll again to continue to the opposite side. Shift + wheel rotates the view.
 
-The plan alignment and Profile follow the draft as you edit. The other plan markers follow the new alignment after you release the drag or finish scrolling. Use the checkmark next to the grid buttons to apply the draft to the working copy and update the Curve Radius chart, tables, and 3D scene. Use **Save** to write the working copy to its source files. Changing 2D modes keeps the draft. **Revert** discards it.
+The Plan and Profile follow the draft as you edit. Release the drag or finish scrolling to submit an edit. After validation, the working copy, Curve Radius chart, tables, and 3D scene update. Use **Save** to write the working copy.
 
 #### Markers, Navigation, and Editing
 
@@ -253,7 +254,7 @@ The current map or Scenario history stores the image path and alignment settings
 - **Sound File List and 3D Sound File List**: Show sound keys, file paths, and buffer counts. You can open a file's directory or fill its key into a matching New Map Element Wizard.
 - **Sound Playback Point List, Fixed Sound Source List, Rolling Noise Change Point List, Flange Noise Change Point List, and Joint Noise Play Point List**: Show and locate playback or change positions.
 - **Background Change Point List, Cab Illuminance Change Point List, Fog Change Point List, Legacy Fog Change Point List, and Scenery Draw Distance Change Point List**: Show and locate the corresponding effects.
-- **Light Sources**: Shows RGB values for `Light.Ambient` and `Light.Diffuse`, and pitch/yaw for `Light.Direction`. With editing enabled, change parameters directly and click this window's `Apply`, then toolbar `Save`. Use `New` to add a missing item or `Delete` to remove an existing one.
+- **Light Sources** shows RGB values for `Light.Ambient` and `Light.Diffuse` and pitch/yaw for `Light.Direction`. Finish editing a field to submit it. Use `New` to add a missing item or `Delete` to remove an existing one.
 - **Scenario File**: Shows the open Scenario's fields and candidates. See section 2 for editing and saving.
 
 #### Inline Editing in Resource Lists
@@ -264,22 +265,22 @@ With editing enabled, station definitions, Structure List, Signal Aspects List, 
 - Use `Add Row` to add the first entry to an empty list.
 - `Select File` stores a relative path where possible and an absolute path otherwise.
 - A signal aspect's primary and glare rows move or are deleted as a block. A new primary row starts with six fields; use `Add Glare` to add a glare row.
-- Click the table's `Apply` to update the in-memory preview. After applying all table drafts, click toolbar `Save` to write the files.
+- Completed cell and row edits are validated in the background. Use toolbar `Save` to write the validated changes.
 
-The Signal Aspects List uses each CSV row's actual field count, including trailing empty fields. A diagonal line marks a field absent from that row. Existing empty fields are editable. The table displays up to 509 structure-key columns. Open the list in Text Preview from the File Structure Diagram to see all columns. Apply updates Text Preview with the working copy.
+The Signal Aspects List uses each CSV row's actual field count, including trailing empty fields. A diagonal line marks a field absent from that row. Existing empty fields are editable. The table displays up to 509 structure-key columns. Open the list in Text Preview from the File Structure Diagram to see all columns of the working copy.
 
 - Right-click a CSV cell to append a cell at the right, trim trailing empty cells, or remove the last cell in that row. Primary and glare rows can have different field counts.
 - `Align All Columns` pads each row to the maximum field count. `Add Column on Right` and `Delete Rightmost Column` add or remove one cell per row. `Delete All Trailing Empty Cells` trims each row's trailing empty fields.
 - Each row retains its first CSV field and at least one structure-key field, which may be empty. A glare row's first field is fixed as empty; use `Delete Glare` to remove the row.
 - Deleting a nonempty last cell requires confirmation. Batch column operations also include fields beyond the display limit.
 
-Existing consecutive glare rows appear as a combined row; keep their combined field count unchanged when editing. Moving or using `Delete Glare` affects the entire glare group. After cell or column operations, click `Apply`, then `Save`.
+Existing consecutive glare rows appear as a combined row. Keep their combined field count when editing cells. Moving or using `Delete Glare` affects the entire glare group. Save writes the validated cell and column edits.
 
 A map can load one resource list of each type. To add a missing list, click `New or Import File` in the table. To replace it, right-click `Source path` at the top and choose `Change File...`. If that list has unapplied or unsaved changes, the program asks for confirmation before discarding that list's changes.
 
 komapedit supports Station List 0.04+, Structure List 1.00+, and Signal Aspects List and Sound List 2.00+. Ordinary and 3D sounds use the same Sound List format. The standard resource-list comment marker is `#`; komapedit also accepts `//` comments outside CSV double quotes.
 
-Hover over a resource key cell to read its comment. In Edit Mode, right-click the key and choose **Add or Edit Comment** or **Delete Comment**, then use the table's **Apply** and the toolbar's **Save**. Confirming an empty comment clears it. For a grouped glare row, the tooltip and menu number the physical rows in source order.
+Hover over a resource key cell to read its comment. In Edit Mode, right-click the key and choose **Add or Edit Comment** or **Delete Comment**. Confirming an empty comment clears it. For a grouped glare row, the tooltip and menu number the physical rows in source order.
 
 Store comments at the end of a resource definition as `#--kme--comment:"content"`. The marker follows any ordinary inline comment. Use `\"` for a double quote and `\\` for a backslash. In a sequence of valid trailing markers, the last marker supplies the comment.
 
@@ -290,7 +291,7 @@ Open this window from `Auxiliary Info -> Other -> File Structure Diagram`. The e
 #### Viewing Files
 
 - Right-click a valid node and choose `Preview Text` to view its source and line numbers in the read-only Text Preview.
-- The source filename in `Properties/Edit` also offers `Preview Text`. Text previews of maps and resource lists refresh on `Apply`, so you can inspect the resulting source before saving.
+- The source filename in `Properties/Edit` also offers `Preview Text`. It refreshes after validation so you can inspect the working copy before saving.
 - `Open in File Explorer` opens the target directory; a missing directory is reported in the Console.
 - Missing or invalid Include targets are red. Text preview, submap import, and new-submap actions are disabled for them.
 
@@ -395,17 +396,13 @@ Use `Auxiliary Info` to control board visibility. With `Curve Radius` enabled, `
 
 The first time you turn on `Enable Edit` on the toolbar, a prompt appears. You can select `Don't show again` and confirm.
 
-After enabling editing, wait for edit data to finish loading before making changes. After entering values in `Properties/Edit`, Light Sources, or a wizard, click `Apply` before leaving the window. When you disable editing, open another document, reload, or exit, the program prompts you to handle pending changes.
+After enabling editing, wait for edit data to finish loading before making changes. When you disable editing, open another document, reload, or exit, the program prompts you to handle pending changes.
 
-#### Drafts, Apply, Save, and Revert
+#### Drafts, History, and Save
 
-Map and resource-list editing follows these steps:
+Press Enter or leave a field to finish an edit. Successive changes to the same object within 300 ms form one edit. Releasing a drag submits one edit. The editor validates each edit in the background and updates the views when it succeeds. A failed edit leaves the last valid preview and keeps the draft for correction.
 
-1. **Edit the draft**: Enter values in `Properties/Edit`, a resource-list table, or a wizard. Some objects provide a live preview.
-2. **Apply to preview**: Click `Apply` in the window to validate and reparse the in-memory working copy, then refresh the 2D View, tables, and 3D preview.
-3. **Save to disk**: Click toolbar `Save` or press `Ctrl+Shift+S` to write all applied changes to the corresponding map, Include, or resource-list files.
-
-Apply all resource-list and Custom Messages drafts before saving. Changes in Scenario input boxes are saved directly by toolbar `Save`. Toolbar `Revert` restores the in-memory state from the last save; use `Reload` to read changes written by an external editor.
+Use toolbar **Save** or `Ctrl+Shift+S` to wait for queued validation and write the working copy. A successful Save starts a new map history baseline. Scenario fields use their own direct Save. Reload rereads sources written by an external editor.
 
 Before saving, the program reparses and verifies the edited result, preserving the original encoding, BOM, and line endings. If the new text cannot be represented in the original encoding, or another program has changed a file, saving is blocked with an explanation.
 
@@ -413,7 +410,7 @@ Before saving, the program reparses and verifies the edited result, preserving t
 
 1. Right-click an item in a table or a 2D/3D marker and choose `Properties/Edit`.
 2. Check the source file, source position, and raw statement in the window, then change the fields.
-3. Click `Apply` to refresh the in-memory preview.
+3. Finish the field edit and wait for validation to refresh the preview.
 4. Check the 2D View, tables, and 3D result. If they are correct, use toolbar `Save`.
 
 Editable items include stations, structures, signals, beacons, Repeaters, Sections, speed limits, curves and gradients, other tracks, track irregularity, sounds, backgrounds, adhesion, cab illuminance, fog, lighting parameters, draw distance, and PreTrain pass points. Choose `Delete` from the context menu to apply a deletion to the preview, then save it to the source file.
@@ -424,12 +421,12 @@ Use `Add Coordinate Offsets` or `Remove Coordinate Offsets` to switch between `S
 
 - Open a Repeater's `Properties/Edit` and use `Previous` and `Next` to move between segments with the same key.
 - Use `+`, `-`, and the up/down arrows beside the structure-key list to add, remove, and reorder the models placed in a cycle.
-- `Insert Change Point` opens a wizard prefilled with the current parameters. Enter the new mileage and parameters, then apply. If the last segment has no End, use `Add End Position` to add one.
+- `Insert Change Point` opens a wizard prefilled with the current parameters. Enter the new mileage and parameters, then choose `OK`. If the last segment has no End, use `Add End Position` to add one.
 - For multi-segment intervals, the delete menu offers `Delete All`, `Delete Change Point`, `Trim to Change Point`, and `Start from Change Point` to remove the whole chain, a single change point, the following segments, or the preceding segments respectively. These actions update the preview; save afterward.
 
 #### Live Adjustment in the 3D Scene
 
-Open `Properties/Edit` and drag a supported object's gizmo to adjust its draft, then apply and save as described above.
+Open `Properties/Edit` and drag a supported object's gizmo. Release it to submit the edit, or press Esc during the gesture to restore its starting values. The selected gizmo mode stays active when the same object refreshes after validation.
 
 - For `Structure.Put`, full-form `Signal.Put`, and `Repeater.Begin`, the gizmo starts in **Translate** mode. Use **Rotate** in the scene toolbar to show the X, Y, and Z rings, or **Translate** to return to the arrows. An outline marks the active mode, and only the other button is available. Both buttons are disabled when Properties/Edit is closed, the scene cannot use the current draft, or the target supports position editing only.
 - Drag the X, Y, or Z ring to adjust `rx`, `ry`, or `rz`. Hold **Shift** to snap in 15° steps from the starting angle. Press **Esc** during a drag to restore the previous draft.
@@ -443,7 +440,7 @@ Open `Properties/Edit` and drag a supported object's gizmo to adjust its draft, 
 
 Open the wizard from toolbar `Add Map Element` or by picking a mileage in the 2D view or 3D scene. Choose a target source file and template, then enter the parameters. Any loaded map source file, including a blank or distance-free file, can be a target.
 
-When creating or moving an element, the program arranges distance statements automatically while preserving other statements and comments. If manual placement is needed, select a highlighted statement boundary in Text Preview and click `OK` to continue. If a distance expression is required, enter its source text in the prompt and click `Apply`.
+When creating or moving an element, the program arranges distance statements automatically while preserving other statements and comments. If manual placement is needed, select a highlighted statement boundary in Text Preview and click `OK` to continue. Enter any required distance expression in the prompt and click `OK`.
 
 The wizard provides the currently supported elements in these categories:
 
@@ -456,7 +453,7 @@ The wizard provides the currently supported elements in these categories:
 - **Effects**: Background, cab illuminance, fog, lighting parameters, and draw distance.
 - **Other**: Custom Messages, stored as comments below the map file header.
 
-`Apply` creates the element and refreshes the preview. `Apply and Edit` also closes the wizard and opens `Properties/Edit` for the new element, or the Custom Messages tab. Use `Apply` in the Repeater change-point wizard.
+`OK` creates the element after validation and keeps the wizard open. `OK and Edit` closes the wizard after validation and opens `Properties/Edit` for the new element or the Custom Messages tab.
 
 Template tips:
 
@@ -483,7 +480,7 @@ Opening a map or Scenario displays messages from the root map and its loaded Inc
 
 Open `Auxiliary Info -> Other -> Custom Messages` at any time to view the source file, line number, and content. Enter a keyword and press `Enter` or click the magnifying glass to search source filenames or message contents. Use the up and down arrows to move between results.
 
-With editing enabled, double-click a content cell to edit it; `Enter` or leaving the cell stages the draft, while `Esc` cancels the current input. Choose `Delete Entire Row` from the cell's context menu to stage deletion. Click the tab's `Apply`, then toolbar `Save`.
+With editing enabled, double-click a content cell to edit it. Press Enter or leave the cell to submit the change. Press Esc to cancel the current input. Choose `Delete Entire Row` from the cell's context menu to submit a deletion.
 
 #### New File Wizard
 

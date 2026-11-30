@@ -994,7 +994,9 @@ HeadlessEditBenchmarkOptions parse_headless_edit_benchmark_options(const std::ve
     if (!options.requested) return options;
     for (size_t i = 1; i < args.size(); ++i) {
         const std::string& arg = args[i];
-        if (arg == "--debug-headless-edit-bench" || arg == "--headless-output" || arg == "--scene") {
+        if (arg == "--ui-frames") {
+            options.ui_frames = true;
+        } else if (arg == "--debug-headless-edit-bench" || arg == "--headless-output" || arg == "--scene") {
             const std::string* value = take_option_value(args, i, arg, "a value", options.error);
             if (!value) return options;
             if (arg == "--debug-headless-edit-bench") options.path = *value;

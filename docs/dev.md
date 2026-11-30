@@ -120,7 +120,7 @@ Commit the SVG and its PNGs together. CMake makes the PNGs inputs of the resourc
 
 | Area | Main files and responsibilities |
 | --- | --- |
-| Public map ABI | `include/maploader.h`, `include/maploader_snapshot.h`: API v14 / map snapshot v10 functions, fixed-width POD snapshots, Scenario v2 snapshots and v2 direct-save drafts, edit batches, reports, spans, ownership, versions, and structure sizes |
+| Public map ABI | `include/maploader.h`, `include/maploader_snapshot.h`: API v15 / map snapshot v10 functions, fixed-width POD snapshots, Scenario v2 snapshots and v2 direct-save drafts, edit batches, reports, spans, ownership, versions, and structure sizes |
 | Map lifecycle | `src/maploader/maploader.cpp`: C ABI entry points, handles, rebuilds, dispatch, source access, and boundary error handling |
 | Map state | `maploader_internal.h`: `MapContext`, parsed rows, source spans, Include stacks, edit references, reports, and timing |
 | Parsing | `maploader_core.cpp`, `maploader_parser.cpp`, `text_decoder.cpp/.h`: statements, values, Include, variables, encodings, source anchors, and uniqueness checks |
@@ -385,7 +385,7 @@ This section describes the main responsibilities of files in `include/` and `src
 - `gui_common_utils.cpp` centralizes fonts, theme/log colors, encoding conversion, numeric formatting, paths, and distance-jump controls; `background_image.cpp` owns WIC decoding, background texture rebuilding, and background persistence in history.
 - `toolbar_icons.cpp` owns shared DPI-aware icon button sizing, rendering, and the WIC/D3D11 cache for embedded textures.
 - `map_snapshot_hydration.cpp` builds `MapModel`, row metadata, Station edit IDs, speed-limit caches, and transition links from typed snapshots, and copies Scenario snapshots for both loading and saving; `map_load_pipeline.cpp` handles Map/Scenario detection, Scenario draft baselines, Route candidates, asynchronous map loading, entry history, result application, metadata merging, load timing, and geometry regeneration.
-- `edit_ledger.cpp` handles typed batches and reports, ledger synchronization, local previews, deletion, Save, Revert, and closing; `distance_resolution_workflow.cpp` handles distance-resolution requests and resuming Apply.
+- `map_edit_queue.cpp` orders typed edits, Undo, Redo, Revert All, and Save. `edit_ledger.cpp` prepares worker results and publishes the working copy and views. `distance_resolution_workflow.cpp` handles source-boundary choices for a queued transaction.
 - `edit_benchmark.cpp` provides the separate Debug edit benchmark: real inputs are used for in-memory Apply/Delete/Revert with byte protection; Save runs on regular-file copies in an exclusive temporary directory that preserves relative dependencies. It also checks refresh coalescing, rollback, and stage-timing contracts.
 - `element_inspector_data.cpp` manages opening and locating the Inspector, field and scene edit data, and Apply; `element_inspector_render.cpp` renders Inspector fields, optional insertion parameters, and variable-length Repeater/Section controls.
 - `editable_list_drafts.cpp` manages resource-list drafts; `new_element_wizard.cpp` owns new-element templates, the wizard, structured insertion, and the state and rendering of the New File wizard; `headless_entrypoints.cpp` reuses production App workflows for new-element, resource-list replacement/insertion, New File wizard, and Scenario creation contracts.
@@ -611,7 +611,7 @@ App / MapModel
 - Use C++17, favoring RAII, standard containers, `std::filesystem`, and helpers with one clear responsibility.
 - Keep `UNICODE`, `_UNICODE`, `NOMINMAX`, and `WIN32_LEAN_AND_MEAN` defined.
 - Public C ABIs use fixed-width POD types and explicit memory ownership. Catch exceptions at the boundary and free DLL-allocated memory with the matching function.
-- The EXE requires exact matches for maploader API v14, map snapshot v10, and model-loader API v2. `kv_load_map_ex()` is the sole map-loading entry point; `KvScenarioSnapshot` and `KvScenarioEditDocument` use v2. Map, scene-geometry, edit-target, and report contracts manage their versions and structure sizes separately.
+- The EXE requires exact matches for maploader API v15, map snapshot v10, and model-loader API v2. `kv_load_map_ex()` is the sole map-loading entry point; `KvScenarioSnapshot` and `KvScenarioEditDocument` use v2. Map, scene-geometry, edit-target, and report contracts manage their versions and structure sizes separately.
 - ABI inputs are call-scoped views. Nested snapshots are handle-owned and become invalid on geometry rebuild, edit, reset, reparse, or free as specified in the public headers. Scenario snapshots are allocated separately and freed with `kv_free_scenario_snapshot()`.
 - Public ABI changes require an explicit version/structure-size policy, synchronized EXE/DLL/caller updates, and documented ownership and lifetimes.
 
@@ -644,15 +644,18 @@ After merging the root map and Includes, each lighting type can retain at most o
 
 ### Editing model
 
-maploader owns sources and edit identity; the GUI operates on working copies through typed requests. Preview/Edit hydrate data according to capability bits. Pending inline-list drafts must be applied in their table before Save.
+maploader owns sources and edit identity. The GUI submits completed drafts as typed ledger changes. API v15 adds `kv_edit_replay_create()`, `kv_edit_replay_prepare_typed()`, and `kv_edit_replay_free()`. A replay captures the disk hashes, stable identities, geometry settings, and random seed. The worker owns the replay while preparing an independent candidate. Free each candidate with `kv_free()` and copy the borrowed report before preparing another candidate.
+
+The main thread publishes results for the current document generation and working-copy revision. History records the before and after values of changed ledger entries. Undo and Redo submit the corresponding ledger through the same queue. Save waits for validation and takes exclusive ownership of the published handle until the disk transaction finishes. Scenario retains its independent direct-save draft.
 
 | Operation | Responsibility |
 | --- | --- |
 | `kv_edit_dry_run_typed()` | Build and validate a patch report |
-| `kv_edit_apply_to_memory_typed()` / GUI Apply | Update the in-memory working copy and preview |
+| `kv_edit_apply_to_memory_typed()` | Update a caller-owned in-memory working copy |
+| `kv_edit_replay_prepare_typed()` / GUI hot apply | Prepare a validated candidate for publication |
 | `kv_edit_apply_typed()` | Write directly through a transaction |
 | `kv_edit_commit_typed()` / GUI Save | Commit the validated working copy |
-| `kv_edit_reset_memory()` / GUI Revert | Discard memory overrides and restore the disk baseline |
+| `kv_edit_reset_memory()` / GUI Revert All | Restore the disk baseline and clear GUI edit history |
 | GUI Reload | Reread disk after confirming unsaved changes |
 
 `sourceHash` identifies the working copy. `expectedSourceHash` identifies the disk baseline across repeated Apply and Delete operations. Planning verifies the disk bytes once per edited physical file, including files with in-memory changes. Preview and edit metadata must have the same physical source set and byte hashes before the editor merges them. Apply and Save fully reparse the candidate sources to check target values, other elements, and final variable bindings. A valid edit may change the final `distance`.
@@ -760,6 +763,10 @@ Plan, scene, and own-track-edit share temporary Map/Include contracts for Interp
 `--debug-headless-edit-bench` calls production Apply, deferred Delete, Save, Revert, and refresh paths. The input map must contain editable `Structure.Put`, `Repeater.Begin`, and `Curve.SetGauge`; it selects the first valid targets in source order and applies fixed coordinate/gauge increments. The input route is used for in-memory operations and byte/hash checks; Save uses regular-file copies in an exclusive temporary directory with relative dependencies preserved, path boundaries and reparse points checked, and cleanup afterward.
 
 Defaults are `--scene off`, `--repeat 5` (1–100), and `--unit-distance 25`. With scenes enabled, the benchmark uses a 1260×680 canvas, a 100 m rear/1200 m forward window, and a camera at the route's minimum distance + 500 m, clamped through the normal API. Each repeat restores the copies and creates a new App; timing starts after initial model loading and includes the required first scene frame. Reports cover target identity, nested stages, overall median/p95/maximum, source checks, and refresh/rollback contracts. Run three processes with five repeats each for each 3D state.
+
+With `--ui-frames`, each repeat submits the same Structure Inspector edit and times 240 GUI frames at a target interval of 16.67 ms. `ui_frame_cpu` measures GUI CPU work through ImGui render preparation. `submit_to_publication` measures elapsed time from submitting the draft until the frame that publishes it returns. Compare builds with the same map, scene setting, sample spacing, and repeat count. `--scene on` also checks the rotation mode across publication and the default mode for a different target.
+
+The default workload reports `hot_edit_queue_contract` for the serial queue, debounce, history, validation failure, mileage selection and cancellation, Save waiting and disk conflicts, and document invalidation. Disk writes in this contract use its fixture.
 
 ### Command entry points
 

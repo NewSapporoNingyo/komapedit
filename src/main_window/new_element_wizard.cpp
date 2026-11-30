@@ -1044,6 +1044,7 @@ bool App::use_resource_key_in_new_element_wizard(
 }
 
 void App::open_new_element_wizard(std::optional<double> distance_prefill) {
+    if (new_element_wizard_.awaiting_validation) return;
     if (distance_prefill && !std::isfinite(*distance_prefill)) {
         distance_prefill.reset();
     }
@@ -1576,7 +1577,7 @@ bool App::apply_new_element_insert() {
         });
     };
     do {
-        insert_base = "insert-" + std::to_string(++wizard.insert_sequence);
+        insert_base = "insert-" + std::to_string(++map_insert_sequence_);
     } while (insert_id_exists(insert_base));
     auto make_insert_change = [&](const std::string& edit_id) {
         MapElementPendingChange change;
@@ -1596,7 +1597,7 @@ bool App::apply_new_element_insert() {
     // otherwise become stale across an Apply -> Save -> Apply cycle.
     if (tpl.row_kind == "repeater") {
         const std::string pair_id = wizard.repeater_add_begin && wizard.repeater_add_end
-            ? "repeater-pair-" + std::to_string(wizard.insert_sequence)
+            ? "repeater-pair-" + std::to_string(map_insert_sequence_)
             : std::string{};
         if (wizard.repeater_add_begin) {
             MapElementPendingChange begin = make_insert_change(insert_base + "-begin");
@@ -1718,26 +1719,24 @@ bool App::apply_new_element_insert() {
         ? created_element_request
         : wizard.return_inspector_request;
     timing.next(kme::timing::GuiStage::InsertApply);
-    if (!apply_edit_ledger_to_preview(candidate, reload_request, false)) {
-        if (distance_resolution_workflow_.phase == DistanceResolutionPhase::None &&
-            !distance_resolution_workflow_.retry_requested &&
-            std::string_view(program_status_key_) !=
-                "status.edit.distance_resolution_blocked") {
-            set_program_status("status.edit.pending");
+    wizard.awaiting_validation = live_map_edits_;
+    return apply_edit_ledger_to_preview(candidate, reload_request, false, {}, false,
+        [this, open_messages = wizard.apply_then_open_created_element &&
+                               tpl.row_kind == "creator.message"](bool applied) {
+        new_element_wizard_.awaiting_validation = false;
+        if (!applied) return;
+        if (open_messages) {
+            show_creator_messages_window_ = true;
+            new_element_wizard_.close_after_successful_apply = true;
         }
-        return false;
-    }
-    if (wizard.apply_then_open_created_element && tpl.row_kind == "creator.message") {
-        show_creator_messages_window_ = true;
-        wizard.close_after_successful_apply = true;
-    }
-    finish_new_element_wizard_after_successful_apply();
-    set_program_status("status.edit.applied_to_preview");
-    return true;
+        finish_new_element_wizard_after_successful_apply();
+        set_program_status("status.edit.applied_to_preview");
+    });
 }
 
 void App::render_new_element_wizard() {
     if (!new_element_wizard_.open) return;
+    if (map_commit_running_) return;
     if (!edit_actions_available()) {
         new_element_wizard_.open = false;
         return;
@@ -2033,7 +2032,8 @@ void App::render_new_element_wizard() {
             render_map_element_field_inputs(wizard.form, true);
         }
         ImGui::Separator();
-        if (ImGui::Button(tr("button.apply").c_str())) {
+        ImGui::BeginDisabled(wizard.awaiting_validation);
+        if (ImGui::Button(tr("button.ok").c_str())) {
             if (wizard.apply_then_open_created_element) {
                 wizard.apply_then_open_created_element = false;
                 wizard.close_after_successful_apply = false;
@@ -2046,10 +2046,11 @@ void App::render_new_element_wizard() {
             !wizard.return_inspector_request.has_value() ||
             wizard.apply_then_open_created_element;
         ImGui::BeginDisabled(!jump_to_created_element_available);
-        if (ImGui::Button(tr("button.apply_jump_to_edit").c_str())) {
+        if (ImGui::Button(tr("button.ok_and_edit").c_str())) {
             wizard.apply_then_open_created_element = true;
             request_edit_ui_operation(PendingEditUiOperation::ApplyNewElement);
         }
+        ImGui::EndDisabled();
         ImGui::EndDisabled();
     }
     ImGui::SameLine();

@@ -414,6 +414,7 @@ bool AlignmentEditor::current_preview_ready() const {
 }
 
 void AlignmentEditor::clear_drafts() {
+    edit_completion_.reset();
     drag_.reset();
     wheel_target_.clear();
     wheel_remainder_ = 0.0f;
@@ -698,6 +699,7 @@ void AlignmentEditor::update_drag(double mileage_delta) {
 }
 
 void AlignmentEditor::finish_drag() {
+    if (drag_->candidate != drag_->start_distance) edit_completion_ = std::make_pair(drag_->edit_id, true);
     drag_.reset();
     if (dirty() && marker_revision_ != draft_revision_) queue_preview();
 }
@@ -795,8 +797,10 @@ bool AlignmentEditor::process_mouse(
             const int ticks = static_cast<int>(wheel_remainder_);
             wheel_remainder_ -= static_cast<float>(ticks);
             if (ticks != 0) {
+                const auto before = draft_revision_.load(std::memory_order_relaxed);
                 if (edit_gradient) step_gradient(wheel_target_, ticks);
                 else step_radius(wheel_target_, ticks);
+                if (draft_revision_ != before) edit_completion_ = std::make_pair(wheel_target_, false);
             }
             return true;
         }
