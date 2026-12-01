@@ -100,7 +100,7 @@ bool App::debug_plan_alignment_contract(double unit_distance, std::ostream& out)
         if (!load.ok) throw std::runtime_error(load.error);
 
         App app(nullptr, UserSettings{}, 1.0f, false, false);
-        app.handle_ = load.handle;
+        app.handle_ = load.handle.release();
         app.model_ = std::move(load.model);
         app.file_path_ = path;
         app.has_model_ = true;
@@ -109,7 +109,7 @@ bool App::debug_plan_alignment_contract(double unit_distance, std::ostream& out)
         app.dmin_ = app.model_.default_min;
         app.dmax_ = app.model_.default_max;
         app.unit_distance_ = unit_distance;
-        app.show_section_markers_ = true;
+        app.view_2d_.show_section_markers = true;
         app.rebuild_marker_overlay_cache();
         auto& editor = *app.plan_alignment_;
         app.set_2d_mode(Mode::Edit);
@@ -458,7 +458,6 @@ bool App::debug_plan_alignment_contract(double unit_distance, std::ostream& out)
               saved_bytes.find("Gradient.Interpolate();\r\n") != std::string::npos);
         auto reopen = load_map_worker(path, unit_distance, false, 0.0, 0.0, unit_distance, options);
         check("reopen_matches", reopen.ok && matching_geometry(reopen.model.own, app.model_.own));
-        if (reopen.handle) kv_free(reopen.handle);
 
         editor.set_source(app.model_, app.plan_data_source_revision_, app.repeater_marker_cache_);
         const Matrix saved_geometry = app.model_.own;

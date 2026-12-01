@@ -21,6 +21,17 @@ using canvas2d::make_plan_transform;
 using canvas2d::PlanScreenTransform;
 
 namespace canvas2d {
+
+std::optional<double> marker_screen_distance_squared(
+    const PlanScreenTransform& transform, double x, double y, ImVec2 mouse,
+    ImVec2 origin, ImVec2 size, float margin) {
+    const auto point = transform.plan_to_screen(x, y);
+    if (!point_near_canvas(point, origin, size, margin)) return std::nullopt;
+    const double dx = static_cast<double>(point.x - mouse.x);
+    const double dy = static_cast<double>(point.y - mouse.y);
+    return dx * dx + dy * dy;
+}
+
 namespace {
 
 template <typename Marker>
@@ -34,14 +45,11 @@ std::optional<PlanMarkerHit> nearest_marker_hit_impl(
     std::optional<PlanMarkerHit> best_hit;
     for (size_t marker_index = 0; marker_index < markers.size(); ++marker_index) {
         const Marker& marker = markers[marker_index];
-        const ImVec2 point = transform.plan_to_screen(marker.x, marker.y);
-        if (!point_near_canvas(point, origin, size, canvas_margin)) continue;
-        const double dx = static_cast<double>(point.x - mouse.x);
-        const double dy = static_cast<double>(point.y - mouse.y);
-        const double dist_sq = dx * dx + dy * dy;
-        if (dist_sq <= best) {
-            best = dist_sq;
-            best_hit = PlanMarkerHit{marker.row_index, dist_sq, marker_index};
+        const auto distance = marker_screen_distance_squared(
+            transform, marker.x, marker.y, mouse, origin, size, canvas_margin);
+        if (distance && *distance <= best) {
+            best = *distance;
+            best_hit = PlanMarkerHit{marker.row_index, *distance, marker_index};
         }
     }
     return best_hit;
@@ -349,16 +357,10 @@ std::vector<PlanContextMenuEntry> App::collect_plan_context_entries(
                              std::string edit_id, std::string row_kind,
                              std::optional<OwnTrackEditMarker> own_track_marker = std::nullopt) {
         if (candidates.size() >= k_plan_context_max_entries) return;
-        const ImVec2 point = hit_transform.plan_to_screen(x, y);
-        if (!canvas2d::point_near_canvas(
-                point, origin, size, marker_canvas_margin)) {
-            return;
-        }
-        const double dx = static_cast<double>(point.x - mouse.x);
-        const double dy = static_cast<double>(point.y - mouse.y);
-        const double dist_sq = dx * dx + dy * dy;
-        if (dist_sq > marker_hover_radius_sq) return;
-        candidates.push_back(ContextCandidate{kind, row_index, x, y, dist_sq,
+        const auto distance = canvas2d::marker_screen_distance_squared(
+            hit_transform, x, y, mouse, origin, size, marker_canvas_margin);
+        if (!distance || *distance > marker_hover_radius_sq) return;
+        candidates.push_back(ContextCandidate{kind, row_index, x, y, *distance,
                                               std::move(edit_id), std::move(row_kind),
                                               std::move(own_track_marker)});
     };
@@ -399,13 +401,13 @@ std::vector<PlanContextMenuEntry> App::collect_plan_context_entries(
     add_plan_markers(data.curve_gauge_markers, PlanMarkerKind::CurveGauge);
     add_plan_markers(data.curve_center_markers, PlanMarkerKind::CurveCenter);
     add_plan_markers(data.curve_function_markers, PlanMarkerKind::CurveFunction);
-    if (show_stations_) {
+    if (view_2d_.show_stations) {
         for (const PlanStation& station : data.stations) {
             add_candidate(PlanMarkerKind::Station, station.row_index, station.x, station.y,
                           station.station.edit_id, "station.put");
         }
     }
-    if (show_speedlimits_) {
+    if (view_2d_.show_speedlimits) {
         for (const PlanSpeed& marker : data.speedlimits) {
             add_candidate(PlanMarkerKind::SpeedLimit, marker.row_index, marker.x, marker.y,
                           marker.edit_id, "speedlimit");

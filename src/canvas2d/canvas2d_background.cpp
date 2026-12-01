@@ -296,7 +296,7 @@ std::optional<ImVec2> App::background_uv_from_world(ImVec2 world) const {
 
 std::optional<canvas2d::BackgroundQuad> App::draw_background(ImDrawList* draw, ImVec2 origin,
                                                             ImVec2 size) const {
-    if (!bg_show_ || !bg_image_.srv) return std::nullopt;
+    if (!view_2d_.show_background_image || !bg_image_.srv) return std::nullopt;
     const auto quad = canvas2d::project_background(
         displayed_background_transform(), plan_view_, origin, size);
     if (quad) {
@@ -307,7 +307,7 @@ std::optional<canvas2d::BackgroundQuad> App::draw_background(ImDrawList* draw, I
 }
 
 bool App::background_handles_available() const {
-    return show_background_adjust_ && bg_show_ && bg_image_.srv && pick_slot_ == 0 &&
+    return show_background_adjust_ && view_2d_.show_background_image && bg_image_.srv && pick_slot_ == 0 &&
         !popups_.background_align && pending_bg_transform_.valid();
 }
 

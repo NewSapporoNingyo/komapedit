@@ -1070,30 +1070,30 @@ void App::render_popups() {
             apply_scene_instance_warning_preview();
         }
         if (ImGui::Button(tr("button.ok").c_str())) {
-            scene_draw_distance_m_ = clamp_scene_draw_distance(pending_scene_draw_distance_m_);
-            scene_edit_component_size_percent_ = clamp_scene_edit_component_size_percent(
+            view_3d_.scene_draw_distance_m = clamp_scene_draw_distance(pending_scene_draw_distance_m_);
+            view_3d_.scene_edit_component_size_percent = clamp_scene_edit_component_size_percent(
                 pending_scene_edit_component_size_percent_);
-            scene_camera_speed_percent_ = pending_scene_camera_speed_percent_;
-            scene_performance_warning_enabled_ = pending_scene_performance_warning_enabled_;
-            scene_instance_warning_threshold_ = pending_scene_instance_warning_threshold_;
-            scene_instance_critical_warning_threshold_ =
+            view_3d_.scene_camera_speed_percent = pending_scene_camera_speed_percent_;
+            view_3d_.scene_performance_warning_enabled = pending_scene_performance_warning_enabled_;
+            view_3d_.scene_instance_warning_threshold = pending_scene_instance_warning_threshold_;
+            view_3d_.scene_instance_critical_warning_threshold =
                 pending_scene_instance_critical_warning_threshold_;
             normalize_scene_instance_warning_thresholds(
-                scene_instance_warning_threshold_,
-                scene_instance_critical_warning_threshold_);
-            scene_fog_enabled_ = pending_scene_fog_enabled_;
-            scene_map_draw_distance_enabled_ = pending_scene_map_draw_distance_enabled_;
-            scene_auto_load_on_map_open_ = pending_scene_auto_load_on_map_open_;
+                view_3d_.scene_instance_warning_threshold,
+                view_3d_.scene_instance_critical_warning_threshold);
+            view_3d_.scene_fog_enabled = pending_scene_fog_enabled_;
+            view_3d_.scene_map_draw_distance_enabled = pending_scene_map_draw_distance_enabled_;
+            view_3d_.scene_auto_load_on_map_open = pending_scene_auto_load_on_map_open_;
             sync_scene_settings_dialog_state_from_current();
-            apply_scene_draw_distance_to_canvas(scene_draw_distance_m_);
-            apply_scene_edit_component_size_to_canvas(scene_edit_component_size_percent_);
-            apply_scene_camera_speed_to_canvas(scene_camera_speed_percent_);
-            apply_scene_fog_effect_to_canvas(scene_fog_enabled_);
-            apply_scene_map_draw_distance_to_canvas(scene_map_draw_distance_enabled_);
+            apply_scene_draw_distance_to_canvas(view_3d_.scene_draw_distance_m);
+            apply_scene_edit_component_size_to_canvas(view_3d_.scene_edit_component_size_percent);
+            apply_scene_camera_speed_to_canvas(view_3d_.scene_camera_speed_percent);
+            apply_scene_fog_effect_to_canvas(view_3d_.scene_fog_enabled);
+            apply_scene_map_draw_distance_to_canvas(view_3d_.scene_map_draw_distance_enabled);
             apply_scene_performance_warning_to_canvas(
-                scene_performance_warning_enabled_,
-                scene_instance_warning_threshold_,
-                scene_instance_critical_warning_threshold_);
+                view_3d_.scene_performance_warning_enabled,
+                view_3d_.scene_instance_warning_threshold,
+                view_3d_.scene_instance_critical_warning_threshold);
             persist_user_settings();
             ImGui::CloseCurrentPopup();
         }
@@ -1405,5 +1405,5 @@ void App::confirm_scenario_route_selection() {
     scenario_route_pick_ = ScenarioRoutePickState{};
     begin_map_load(chosen.resolved_path, preserve_settings, record_history,
                    std::move(background), preserve_models, preserve_camera, std::move(view_to_restore),
-                   notify_creator_messages);
+                   notify_creator_messages, false);
 }

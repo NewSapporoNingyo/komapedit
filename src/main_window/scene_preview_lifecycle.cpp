@@ -75,7 +75,7 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg
 
 void App::start_scene_preview() {
     scene_preview_started_ = true;
-    show_scene_preview_window_ = true;
+    window_visibility_.show_scene_preview_window = true;
     focus_scene_preview_next_ = true;
     scene_preview_preserve_models_on_rebuild_ = false;
     scene_preview_preserve_camera_on_rebuild_ = false;
@@ -92,7 +92,7 @@ void App::stop_scene_preview() {
     scene_preview_preserve_models_on_rebuild_ = false;
     scene_preview_preserve_camera_on_rebuild_ = false;
     pending_scene_preview_started_at_.reset();
-    if (scene_preview_canvas_) scene_preview_canvas_->clear_scene();
+    scene_preview_canvas_->clear_scene();
     set_program_status("status.scene_preview_stopped");
     KME_ADD_LOG("[INFO]3D scene preview stopped");
 }
@@ -100,7 +100,7 @@ void App::stop_scene_preview() {
 double App::rebuild_scene_preview(bool preserve_loaded_models, bool preserve_camera) {
     GuiTiming::Activation timing_activation(active_edit_timing());
     GuiTiming::Stage timing(kme::timing::GuiStage::SceneRebuild);
-    if (!scene_preview_canvas_ || !scene_preview_started_) {
+    if (!scene_preview_started_) {
         pending_scene_preview_started_at_.reset();
         return 0.0;
     }
@@ -123,7 +123,7 @@ double App::rebuild_scene_preview(bool preserve_loaded_models, bool preserve_cam
     options.unit_distance = unit_distance_;
     options.control_point_interval = cp_interval_;
     options.station_index = station_jump_index_;
-    options.show_own_track_markers = show_scene_owntrack_markers_;
+    options.show_own_track_markers = view_3d_.show_scene_owntrack_markers;
     const auto scene_build_started_at = std::chrono::steady_clock::now();
     Canvas3DSceneBuildResult build_result = build_canvas3d_scene_preview(options);
     timing.next(kme::timing::GuiStage::SceneGpuModels);
@@ -180,7 +180,7 @@ double App::rebuild_scene_preview(bool preserve_loaded_models, bool preserve_cam
 }
 
 void App::finish_pending_scene_preview_load_timing() {
-    if (!pending_scene_preview_started_at_ || !scene_preview_canvas_) return;
+    if (!pending_scene_preview_started_at_) return;
     const Canvas3DSceneStats stats = scene_preview_canvas_->scene_stats();
     if (!stats.active || stats.loading) return;
 
@@ -194,7 +194,7 @@ void App::finish_pending_scene_preview_load_timing() {
 }
 
 void App::reload_scene_preview_models() {
-    if (!scene_preview_canvas_ || !scene_preview_started_) return;
+    if (!scene_preview_started_) return;
     std::string error;
     if (!scene_preview_canvas_->reload_scene_models(error)) {
         KME_ADD_LOG("[error]3D scene preview model reload failed: " + error);
@@ -206,10 +206,10 @@ void App::reload_scene_preview_models() {
 }
 
 void App::sync_scene_preview_track_visibility() {
-    if (!scene_preview_canvas_ || !scene_preview_started_) return;
+    if (!scene_preview_started_) return;
 
     std::vector<Canvas3DTrackVisibility> visibility =
-        build_canvas3d_scene_track_visibility(model_, show_scene_owntrack_markers_);
+        build_canvas3d_scene_track_visibility(model_, view_3d_.show_scene_owntrack_markers);
 
     std::string error;
     if (!scene_preview_canvas_->set_scene_track_visibility(visibility, error)) {
@@ -230,57 +230,57 @@ Canvas3DSceneMarkerVisibility App::current_scene_marker_visibility() const {
         set_label(kind, visible);
     };
 
-    set_marker(MapMarkerVisualKind::Station, show_stations_);
+    set_marker(MapMarkerVisualKind::Station, view_2d_.show_stations);
     set_label(MapMarkerVisualKind::Station,
-              show_stations_ && show_station_names_);
+              view_2d_.show_stations && view_2d_.show_station_names);
 
     for (MapMarkerVisualKind kind : {
              MapMarkerVisualKind::CurveTransitionStart,
              MapMarkerVisualKind::CurveCircularStart,
              MapMarkerVisualKind::CurveEnd}) {
-        set_marker(kind, show_curve_values_);
+        set_marker(kind, view_2d_.show_curve_values);
     }
     for (MapMarkerVisualKind kind : {
              MapMarkerVisualKind::CurveTransitionStart,
              MapMarkerVisualKind::CurveCircularStart,
              MapMarkerVisualKind::CurveEnd}) {
-        set_label(kind, show_curve_values_);
+        set_label(kind, view_2d_.show_curve_values);
     }
     set_marker_and_label(MapMarkerVisualKind::CurveGauge,
-                         show_curve_gauge_markers_);
+                         view_2d_.show_curve_gauge_markers);
     set_marker_and_label(MapMarkerVisualKind::CurveCenter,
-                         show_curve_center_markers_);
+                         view_2d_.show_curve_center_markers);
     set_marker_and_label(MapMarkerVisualKind::CurveFunction,
-                         show_curve_function_markers_);
+                         view_2d_.show_curve_function_markers);
 
     for (MapMarkerVisualKind kind : {
              MapMarkerVisualKind::GradientTransitionStart,
              MapMarkerVisualKind::GradientStart,
              MapMarkerVisualKind::GradientEnd}) {
-        set_marker(kind, show_gradient_pos_);
+        set_marker(kind, view_2d_.show_gradient_pos);
     }
     for (MapMarkerVisualKind kind : {
              MapMarkerVisualKind::GradientTransitionStart,
              MapMarkerVisualKind::GradientStart,
              MapMarkerVisualKind::GradientEnd}) {
-        set_label(kind, show_gradient_pos_ && show_gradient_values_);
+        set_label(kind, view_2d_.show_gradient_pos && view_2d_.show_gradient_values);
     }
 
-    set_marker_and_label(MapMarkerVisualKind::SpeedLimit, show_speedlimits_);
-    set_marker_and_label(MapMarkerVisualKind::Section, show_section_markers_);
-    set_marker_and_label(MapMarkerVisualKind::Beacon, show_beacon_markers_);
-    set_marker_and_label(MapMarkerVisualKind::PreTrain, show_pretrain_markers_);
-    set_marker_and_label(MapMarkerVisualKind::Irregularity, show_irregularity_markers_);
-    set_marker_and_label(MapMarkerVisualKind::MapSound, show_map_sound_markers_);
-    set_marker_and_label(MapMarkerVisualKind::MapSound3D, show_map_sound_3d_markers_);
-    set_marker_and_label(MapMarkerVisualKind::RollingNoise, show_rolling_noise_markers_);
-    set_marker_and_label(MapMarkerVisualKind::FlangeNoise, show_flange_noise_markers_);
-    set_marker_and_label(MapMarkerVisualKind::JointNoise, show_joint_noise_markers_);
-    set_marker_and_label(MapMarkerVisualKind::Background, show_background_markers_);
-    set_marker_and_label(MapMarkerVisualKind::Adhesion, show_adhesion_markers_);
-    set_marker_and_label(MapMarkerVisualKind::CabIlluminance, show_cab_illuminance_markers_);
-    set_marker_and_label(MapMarkerVisualKind::Fog, show_fog_markers_);
-    set_marker_and_label(MapMarkerVisualKind::DrawDistance, show_draw_distance_markers_);
+    set_marker_and_label(MapMarkerVisualKind::SpeedLimit, view_2d_.show_speedlimits);
+    set_marker_and_label(MapMarkerVisualKind::Section, view_2d_.show_section_markers);
+    set_marker_and_label(MapMarkerVisualKind::Beacon, view_2d_.show_beacon_markers);
+    set_marker_and_label(MapMarkerVisualKind::PreTrain, view_2d_.show_pretrain_markers);
+    set_marker_and_label(MapMarkerVisualKind::Irregularity, view_2d_.show_irregularity_markers);
+    set_marker_and_label(MapMarkerVisualKind::MapSound, view_2d_.show_map_sound_markers);
+    set_marker_and_label(MapMarkerVisualKind::MapSound3D, view_2d_.show_map_sound_3d_markers);
+    set_marker_and_label(MapMarkerVisualKind::RollingNoise, view_2d_.show_rolling_noise_markers);
+    set_marker_and_label(MapMarkerVisualKind::FlangeNoise, view_2d_.show_flange_noise_markers);
+    set_marker_and_label(MapMarkerVisualKind::JointNoise, view_2d_.show_joint_noise_markers);
+    set_marker_and_label(MapMarkerVisualKind::Background, view_2d_.show_background_markers);
+    set_marker_and_label(MapMarkerVisualKind::Adhesion, view_2d_.show_adhesion_markers);
+    set_marker_and_label(MapMarkerVisualKind::CabIlluminance, view_2d_.show_cab_illuminance_markers);
+    set_marker_and_label(MapMarkerVisualKind::Fog, view_2d_.show_fog_markers);
+    set_marker_and_label(MapMarkerVisualKind::DrawDistance, view_2d_.show_draw_distance_markers);
     set_marker_and_label(MapMarkerVisualKind::OtherTrackChange,
                          edit_actions_available());
 
@@ -288,7 +288,7 @@ Canvas3DSceneMarkerVisibility App::current_scene_marker_visibility() const {
 }
 
 void App::sync_scene_preview_marker_visibility() {
-    if (!scene_preview_canvas_ || !scene_preview_started_) return;
+    if (!scene_preview_started_) return;
 
     const Canvas3DSceneMarkerVisibility visibility =
         current_scene_marker_visibility();
@@ -302,16 +302,15 @@ void App::sync_scene_preview_marker_visibility() {
 }
 
 void App::render_scene_preview_window() {
-    if (scene_preview_canvas_) scene_preview_canvas_->process_scene_loading();
+    scene_preview_canvas_->process_scene_loading();
     auto drain_scene_preview_logs = [this]() {
-        if (!scene_preview_canvas_) return;
         for (std::string& message : scene_preview_canvas_->drain_scene_load_messages()) {
             add_forwarded_log(std::move(message));
         }
     };
     drain_scene_preview_logs();
     finish_pending_scene_preview_load_timing();
-    if (!show_scene_preview_window_) {
+    if (!window_visibility_.show_scene_preview_window) {
         if (inspector_.scene_rotation_draft || inspector_.scene_translation_draft) clear_scene_placement_edit_target();
         edit_timing_wait_scene_frame_ = false;
         return;
@@ -325,7 +324,7 @@ void App::render_scene_preview_window() {
     const float window_padding_x = style.WindowPadding.x;
     const float item_spacing_x = style.ItemSpacing.x;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(window_padding_x, toolbar_padding_y));
-    if (ImGui::Begin(title.c_str(), &show_scene_preview_window_)) {
+    if (ImGui::Begin(title.c_str(), &window_visibility_.show_scene_preview_window)) {
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(item_spacing_x * 1.35f, 0.0f));
         ImGui::BeginDisabled(scene_preview_started_ || load_state_.running || !has_model_);
         if (ImGui::Button(tr("button.start_scene_preview").c_str())) start_scene_preview();
@@ -516,7 +515,7 @@ void App::preview_structure_model(const std::string& path) {
         KME_ADD_LOG("[WARN]model preview: empty model path");
         return;
     }
-    show_model_preview_window_ = true;
+    window_visibility_.show_model_preview_window = true;
     focus_model_preview_next_ = true;
     std::string error;
     if (!model_preview_canvas_->load_model(path, error)) {
@@ -619,7 +618,7 @@ void App::reload_current_map_geometry() {
 }
 
 void App::render_model_preview_window() {
-    if (!show_model_preview_window_) return;
+    if (!window_visibility_.show_model_preview_window) return;
     if (dock_main_id_) ImGui::SetNextWindowDockID(dock_main_id_, ImGuiCond_FirstUseEver);
     if (focus_model_preview_next_) ImGui::SetNextWindowFocus();
     std::string title = tr("frame.model_preview") + "###ModelPreview3D";
@@ -629,13 +628,13 @@ void App::render_model_preview_window() {
     const float window_padding_x = style.WindowPadding.x;
     const float item_spacing_x = style.ItemSpacing.x;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(window_padding_x, toolbar_padding_y));
-    if (ImGui::Begin(title.c_str(), &show_model_preview_window_)) {
+    if (ImGui::Begin(title.c_str(), &window_visibility_.show_model_preview_window)) {
         const bool has_preview_model = model_preview_canvas_ && model_preview_canvas_->has_model();
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(item_spacing_x * 1.35f, 0.0f));
 
-        ImGui::BeginDisabled(show_structure_models_window_);
+        ImGui::BeginDisabled(window_visibility_.show_structure_models_window);
         if (toolbar_icons_.button(toolbar_icons::Icon::ModelList, tr("button.model_list").c_str())) {
-            show_structure_models_window_ = true;
+            window_visibility_.show_structure_models_window = true;
         }
         ImGui::EndDisabled();
         ImGui::SameLine();

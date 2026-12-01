@@ -76,7 +76,7 @@ std::string decode_preview_bytes(const std::string& bytes, std::string& encoding
     try {
         encoding = "utf-8";
         return decode_text_bytes(bytes, encoding);
-    } catch (...) {
+    } catch (const InvalidUtf8&) {
         encoding = "cp932";
         return decode_text_bytes(bytes, encoding);
     }

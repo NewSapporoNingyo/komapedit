@@ -45,6 +45,16 @@ constexpr size_t k_scene_model_max_workers = 8;
 
 namespace canvas3d_detail {
 
+std::vector<MeshPart> copy_model_parts(const MlMeshData& data) {
+    std::vector<MeshPart> parts;
+    parts.reserve(data.part_count);
+    for (size_t i = 0; i < data.part_count; ++i) {
+        const auto& part = data.parts[i];
+        parts.push_back({part.start_index, part.index_count, part.material_index});
+    }
+    return parts;
+}
+
 std::vector<GpuVertex> copy_model_vertices(const MlMeshData& data) {
     std::vector<GpuVertex> vertices;
     vertices.reserve(data.vertex_count);
@@ -363,11 +373,7 @@ CpuModelData Canvas3D::Impl::copy_cpu_model(const std::string& path, const MlMes
     out.radius = data.radius;
     out.vertices = copy_model_vertices(data);
     out.indices.assign(data.indices, data.indices + data.index_count);
-    out.parts.reserve(data.part_count);
-    for (size_t i = 0; i < data.part_count; ++i) {
-        const MlMeshPart& part = data.parts[i];
-        out.parts.push_back({part.start_index, part.index_count, part.material_index});
-    }
+    out.parts = copy_model_parts(data);
     out.materials.resize(data.material_count);
     for (size_t i = 0; i < data.material_count; ++i) {
         const MlMaterial& src = data.materials[i];

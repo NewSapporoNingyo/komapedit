@@ -441,7 +441,7 @@ void populate_canvas3d_scene_markers(
         const double radius = table_cell_number(row, "radius");
         const bool end = method == "curve.end" ||
             (!transition && std::isfinite(radius) &&
-             std::abs(radius) <= k_scene_route_display_zero_epsilon);
+             std::abs(radius) <= scene_route_overlay::k_display_zero_epsilon);
         const std::string edit_id = transition
             ? table_cell(row, "_primaryEditId") : row.edit_id;
         const bool unpaired_transition = transition &&
@@ -482,7 +482,7 @@ void populate_canvas3d_scene_markers(
             }
         }
         std::string label;
-        if (std::abs(event.value) <= k_scene_route_display_zero_epsilon) {
+        if (std::abs(event.value) <= scene_route_overlay::k_display_zero_epsilon) {
             label = "Intpl. 0";
         } else {
             TrackEvent display;
@@ -503,7 +503,7 @@ void populate_canvas3d_scene_markers(
         const double gradient = table_cell_number(row, "gradient");
         const bool end = method == "gradient.end" ||
             (!transition && std::isfinite(gradient) &&
-             std::abs(gradient) <= k_scene_route_display_zero_epsilon);
+             std::abs(gradient) <= scene_route_overlay::k_display_zero_epsilon);
         const double distance = table_cell_number(row, "distance");
         const std::string edit_id = transition
             ? table_cell(row, "_primaryEditId") : row.edit_id;

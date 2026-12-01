@@ -29,7 +29,6 @@ inline constexpr float k_scene_camera_fov_y = 0.6108652382f;
 inline constexpr float k_scene_near_z = 0.2f;
 inline constexpr float k_material_opaque_alpha_threshold = 0.98f;
 inline constexpr double k_scene_mileage_pick_half_width = 100.0;
-inline constexpr double k_scene_route_display_zero_epsilon = 0.0000005;
 // Optional CPU reuse only. Exceeding this budget keeps the exact uncached
 // placement path, without changing the draw window or instance limits.
 inline constexpr size_t k_scene_repeater_cache_instance_limit = 65536;
@@ -431,6 +430,8 @@ struct SceneStructureEditState {
     DVec3 drag_axis_direction;
     ImVec2 drag_start_mouse;
     ImVec2 drag_screen_direction;
+    double Canvas3DPlacementEditTarget::*drag_value_field = nullptr;
+    Canvas3DSceneDragTarget drag_result_target = Canvas3DSceneDragTarget::Placement;
     double drag_start_value = 0.0;
     double drag_start_axis_parameter = 0.0;
     double drag_parameter_units_per_pixel = 0.0;

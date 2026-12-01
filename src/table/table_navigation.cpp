@@ -13,6 +13,16 @@
 #include <algorithm>
 #include <cstddef>
 #include <iterator>
+
+void App::reset_speed_limit_navigation() {
+    speed_limit_list_scroll_row_ = -1;
+    speed_limit_list_highlight_row_ = -1;
+    plan_context_menu_entries_.clear();
+    if (plan_marker_selection_.kind == PlanMarkerKind::SpeedLimit) {
+        plan_marker_selection_.clear();
+    }
+}
+
 void App::invalidate_table_cache() {
     GuiTiming::Stage edit_timing(kme::timing::GuiStage::TableInvalidate);
     table_cache_ = TableUiCache{};
@@ -57,9 +67,7 @@ void App::invalidate_table_cache() {
     legacy_fog_list_highlight_row_ = -1;
     draw_distance_list_scroll_row_ = -1;
     draw_distance_list_highlight_row_ = -1;
-    speed_limit_list_scroll_row_ = -1;
-    speed_limit_list_highlight_row_ = -1;
-    plan_context_menu_entries_.clear();
+    reset_speed_limit_navigation();
     profile_context_menu_entries_.clear();
     plan_marker_selection_.clear();
 }
@@ -91,10 +99,10 @@ void App::locate_structure_row_in_list(size_t row_index) {
     if (row_index >= structure_marker_cache_.size() || !structure_marker_cache_[row_index]) return;
     const bool put_between = row_index >= model_.structures.size();
     if (put_between) {
-        show_structures_between_window_ = true;
+        window_visibility_.show_structures_between_window = true;
         focus_structures_between_next_ = true;
     } else {
-        show_structures_window_ = true;
+        window_visibility_.show_structures_window = true;
         focus_structures_next_ = true;
     }
     structure_list_scroll_row_ = static_cast<int>(row_index);
@@ -104,7 +112,7 @@ void App::locate_structure_row_in_list(size_t row_index) {
 void App::locate_structure_row_in_scene_preview(size_t row_index) {
     if (!can_locate_scene_preview_row()) return;
     if (!scene_preview_canvas_->jump_scene_camera_to_object(Canvas3DSceneObjectKind::Structure, row_index)) return;
-    show_scene_preview_window_ = true;
+    window_visibility_.show_scene_preview_window = true;
     focus_scene_preview_next_ = true;
 }
 
@@ -120,7 +128,7 @@ void App::locate_repeater_row_on_plan(size_t row_index) {
 void App::locate_repeater_row_in_list(size_t row_index) {
     sync_marker_visibility_sizes();
     if (row_index >= repeater_marker_cache_->size()) return;
-    show_repeaters_window_ = true;
+    window_visibility_.show_repeaters_window = true;
     focus_repeaters_next_ = true;
     repeater_list_scroll_row_ = static_cast<int>(row_index);
     repeater_list_highlight_row_ = static_cast<int>(row_index);
@@ -129,7 +137,7 @@ void App::locate_repeater_row_in_list(size_t row_index) {
 void App::locate_repeater_row_in_scene_preview(size_t row_index) {
     if (!can_locate_scene_preview_row()) return;
     if (!scene_preview_canvas_->jump_scene_camera_to_object(Canvas3DSceneObjectKind::Repeater, row_index)) return;
-    show_scene_preview_window_ = true;
+    window_visibility_.show_scene_preview_window = true;
     focus_scene_preview_next_ = true;
 }
 
@@ -144,7 +152,7 @@ void App::locate_signal_row_on_plan(size_t row_index) {
 void App::locate_signal_row_in_list(size_t row_index) {
     sync_marker_visibility_sizes();
     if (row_index >= signal_marker_cache_.size() || !signal_marker_cache_[row_index]) return;
-    show_signals_window_ = true;
+    window_visibility_.show_signals_window = true;
     focus_signals_next_ = true;
     signal_list_scroll_row_ = static_cast<int>(row_index);
     signal_list_highlight_row_ = static_cast<int>(row_index);
@@ -156,14 +164,14 @@ void App::locate_signal_row_in_scene_preview(size_t row_index) {
             Canvas3DSceneObjectKind::Signal, row_index)) {
         return;
     }
-    show_scene_preview_window_ = true;
+    window_visibility_.show_scene_preview_window = true;
     focus_scene_preview_next_ = true;
 }
 
 struct App::StandardMarkerNavigation {
     std::vector<std::optional<PlanMarker>> App::*cache;
-    bool App::*markers_visible;
-    bool App::*window_visible;
+    bool View2DSettings::*markers_visible;
+    bool WindowVisibilitySettings::*window_visible;
     bool App::*focus;
     int App::*scroll;
     int App::*highlight;
@@ -177,36 +185,36 @@ struct App::StandardMarkerNavigation {
 const App::StandardMarkerNavigation* App::standard_marker_navigation(Canvas3DSceneMarkerListKind kind) {
     using Kind = Canvas3DSceneMarkerListKind;
     static constexpr std::pair<Kind, StandardMarkerNavigation> markers[] = {
-        {Kind::Section, {&App::section_marker_cache_, &App::show_section_markers_,
-            &App::show_sections_window_, &App::focus_sections_next_, &App::section_list_scroll_row_, &App::section_list_highlight_row_}},
-        {Kind::Beacon, {&App::beacon_marker_cache_, &App::show_beacon_markers_,
-            &App::show_beacons_window_, &App::focus_beacons_next_, &App::beacon_list_scroll_row_, &App::beacon_list_highlight_row_}},
-        {Kind::Irregularity, {&App::irregularity_marker_cache_, &App::show_irregularity_markers_,
-            &App::show_irregularities_window_, &App::focus_irregularities_next_, &App::irregularity_list_scroll_row_, &App::irregularity_list_highlight_row_}},
-        {Kind::MapSound, {&App::map_sound_marker_cache_, &App::show_map_sound_markers_,
-            &App::show_map_sounds_window_, &App::focus_map_sounds_next_, &App::map_sound_list_scroll_row_, &App::map_sound_list_highlight_row_}},
-        {Kind::MapSound3D, {&App::map_sound_3d_marker_cache_, &App::show_map_sound_3d_markers_,
-            &App::show_map_sound_3d_window_, &App::focus_map_sound_3d_next_, &App::map_sound_3d_list_scroll_row_, &App::map_sound_3d_list_highlight_row_}},
-        {Kind::RollingNoise, {&App::rolling_noise_marker_cache_, &App::show_rolling_noise_markers_,
-            &App::show_rolling_noises_window_, &App::focus_rolling_noises_next_, &App::rolling_noise_list_scroll_row_, &App::rolling_noise_list_highlight_row_}},
-        {Kind::FlangeNoise, {&App::flange_noise_marker_cache_, &App::show_flange_noise_markers_,
-            &App::show_flange_noises_window_, &App::focus_flange_noises_next_, &App::flange_noise_list_scroll_row_, &App::flange_noise_list_highlight_row_}},
-        {Kind::JointNoise, {&App::joint_noise_marker_cache_, &App::show_joint_noise_markers_,
-            &App::show_joint_noises_window_, &App::focus_joint_noises_next_, &App::joint_noise_list_scroll_row_, &App::joint_noise_list_highlight_row_}},
-        {Kind::Background, {&App::background_marker_cache_, &App::show_background_markers_,
-            &App::show_backgrounds_window_, &App::focus_backgrounds_next_, &App::background_list_scroll_row_, &App::background_list_highlight_row_}},
-        {Kind::Adhesion, {&App::adhesion_marker_cache_, &App::show_adhesion_markers_,
-            &App::show_adhesions_window_, &App::focus_adhesions_next_, &App::adhesion_list_scroll_row_, &App::adhesion_list_highlight_row_}},
-        {Kind::CabIlluminance, {&App::cab_illuminance_marker_cache_, &App::show_cab_illuminance_markers_,
-            &App::show_cab_illuminance_window_, &App::focus_cab_illuminance_next_, &App::cab_illuminance_list_scroll_row_, &App::cab_illuminance_list_highlight_row_}},
-        {Kind::Fog, {&App::fog_marker_cache_, &App::show_fog_markers_,
-            &App::show_fogs_window_, &App::focus_fogs_next_, &App::fog_list_scroll_row_, &App::fog_list_highlight_row_}},
-        {Kind::LegacyFog, {&App::legacy_fog_marker_cache_, &App::show_fog_markers_,
-            &App::show_legacy_fogs_window_, &App::focus_legacy_fogs_next_, &App::legacy_fog_list_scroll_row_, &App::legacy_fog_list_highlight_row_}},
-        {Kind::DrawDistance, {&App::draw_distance_marker_cache_, &App::show_draw_distance_markers_,
-            &App::show_draw_distances_window_, &App::focus_draw_distances_next_, &App::draw_distance_list_scroll_row_, &App::draw_distance_list_highlight_row_}},
-        {Kind::SpeedLimit, {&App::speed_limit_marker_cache_, &App::show_speedlimits_,
-            &App::show_speed_limits_window_, &App::focus_speed_limits_next_, &App::speed_limit_list_scroll_row_, &App::speed_limit_list_highlight_row_}},
+        {Kind::Section, {&App::section_marker_cache_, &View2DSettings::show_section_markers,
+            &WindowVisibilitySettings::show_sections_window, &App::focus_sections_next_, &App::section_list_scroll_row_, &App::section_list_highlight_row_}},
+        {Kind::Beacon, {&App::beacon_marker_cache_, &View2DSettings::show_beacon_markers,
+            &WindowVisibilitySettings::show_beacons_window, &App::focus_beacons_next_, &App::beacon_list_scroll_row_, &App::beacon_list_highlight_row_}},
+        {Kind::Irregularity, {&App::irregularity_marker_cache_, &View2DSettings::show_irregularity_markers,
+            &WindowVisibilitySettings::show_irregularities_window, &App::focus_irregularities_next_, &App::irregularity_list_scroll_row_, &App::irregularity_list_highlight_row_}},
+        {Kind::MapSound, {&App::map_sound_marker_cache_, &View2DSettings::show_map_sound_markers,
+            &WindowVisibilitySettings::show_map_sounds_window, &App::focus_map_sounds_next_, &App::map_sound_list_scroll_row_, &App::map_sound_list_highlight_row_}},
+        {Kind::MapSound3D, {&App::map_sound_3d_marker_cache_, &View2DSettings::show_map_sound_3d_markers,
+            &WindowVisibilitySettings::show_map_sound_3d_window, &App::focus_map_sound_3d_next_, &App::map_sound_3d_list_scroll_row_, &App::map_sound_3d_list_highlight_row_}},
+        {Kind::RollingNoise, {&App::rolling_noise_marker_cache_, &View2DSettings::show_rolling_noise_markers,
+            &WindowVisibilitySettings::show_rolling_noises_window, &App::focus_rolling_noises_next_, &App::rolling_noise_list_scroll_row_, &App::rolling_noise_list_highlight_row_}},
+        {Kind::FlangeNoise, {&App::flange_noise_marker_cache_, &View2DSettings::show_flange_noise_markers,
+            &WindowVisibilitySettings::show_flange_noises_window, &App::focus_flange_noises_next_, &App::flange_noise_list_scroll_row_, &App::flange_noise_list_highlight_row_}},
+        {Kind::JointNoise, {&App::joint_noise_marker_cache_, &View2DSettings::show_joint_noise_markers,
+            &WindowVisibilitySettings::show_joint_noises_window, &App::focus_joint_noises_next_, &App::joint_noise_list_scroll_row_, &App::joint_noise_list_highlight_row_}},
+        {Kind::Background, {&App::background_marker_cache_, &View2DSettings::show_background_markers,
+            &WindowVisibilitySettings::show_backgrounds_window, &App::focus_backgrounds_next_, &App::background_list_scroll_row_, &App::background_list_highlight_row_}},
+        {Kind::Adhesion, {&App::adhesion_marker_cache_, &View2DSettings::show_adhesion_markers,
+            &WindowVisibilitySettings::show_adhesions_window, &App::focus_adhesions_next_, &App::adhesion_list_scroll_row_, &App::adhesion_list_highlight_row_}},
+        {Kind::CabIlluminance, {&App::cab_illuminance_marker_cache_, &View2DSettings::show_cab_illuminance_markers,
+            &WindowVisibilitySettings::show_cab_illuminance_window, &App::focus_cab_illuminance_next_, &App::cab_illuminance_list_scroll_row_, &App::cab_illuminance_list_highlight_row_}},
+        {Kind::Fog, {&App::fog_marker_cache_, &View2DSettings::show_fog_markers,
+            &WindowVisibilitySettings::show_fogs_window, &App::focus_fogs_next_, &App::fog_list_scroll_row_, &App::fog_list_highlight_row_}},
+        {Kind::LegacyFog, {&App::legacy_fog_marker_cache_, &View2DSettings::show_fog_markers,
+            &WindowVisibilitySettings::show_legacy_fogs_window, &App::focus_legacy_fogs_next_, &App::legacy_fog_list_scroll_row_, &App::legacy_fog_list_highlight_row_}},
+        {Kind::DrawDistance, {&App::draw_distance_marker_cache_, &View2DSettings::show_draw_distance_markers,
+            &WindowVisibilitySettings::show_draw_distances_window, &App::focus_draw_distances_next_, &App::draw_distance_list_scroll_row_, &App::draw_distance_list_highlight_row_}},
+        {Kind::SpeedLimit, {&App::speed_limit_marker_cache_, &View2DSettings::show_speedlimits,
+            &WindowVisibilitySettings::show_speed_limits_window, &App::focus_speed_limits_next_, &App::speed_limit_list_scroll_row_, &App::speed_limit_list_highlight_row_}},
     };
     constexpr auto limit = static_cast<size_t>(Kind::Count);
     static_assert(static_cast<size_t>(Kind::None) == 0 && std::size(markers) == limit - 1);
@@ -225,14 +233,14 @@ void App::locate_marker_row_on_plan(Canvas3DSceneMarkerListKind kind, size_t row
     if (!navigation) return;
     const auto* marker = navigation->marker_at(*this, row_index);
     if (!marker) return;
-    this->*navigation->markers_visible = true;
+    view_2d_.*navigation->markers_visible = true;
     focus_plan_at_model_point(marker->x, marker->y, marker->d);
 }
 
 void App::locate_marker_row_in_list(Canvas3DSceneMarkerListKind kind, size_t row_index) {
     const auto* navigation = standard_marker_navigation(kind);
     if (!navigation || !navigation->marker_at(*this, row_index)) return;
-    this->*navigation->window_visible = true;
+    window_visibility_.*navigation->window_visible = true;
     this->*navigation->focus = true;
     this->*navigation->scroll = static_cast<int>(row_index);
     this->*navigation->highlight = static_cast<int>(row_index);
@@ -241,10 +249,10 @@ void App::locate_marker_row_in_list(Canvas3DSceneMarkerListKind kind, size_t row
 void App::locate_scene_marker_row_in_scene_preview(Canvas3DSceneMarkerListKind kind, size_t row_index) {
     const auto* navigation = standard_marker_navigation(kind);
     if (!navigation || !can_locate_scene_preview_row()) return;
-    this->*navigation->markers_visible = true;
+    view_2d_.*navigation->markers_visible = true;
     sync_scene_preview_marker_visibility();
     if (!scene_preview_canvas_->jump_scene_camera_to_marker(kind, row_index)) return;
-    show_scene_preview_window_ = true;
+    window_visibility_.show_scene_preview_window = true;
     focus_scene_preview_next_ = true;
 }
 
@@ -261,7 +269,7 @@ void App::locate_other_train_stop_row_on_plan(size_t row_index) {
 
 void App::locate_other_train_stop_row_in_list(size_t row_index) {
     if (row_index >= other_train_stop_marker_cache_.size() || !other_train_stop_marker_cache_[row_index]) return;
-    show_other_trains_window_ = true;
+    window_visibility_.show_other_trains_window = true;
     focus_other_trains_next_ = true;
     other_train_stop_list_scroll_row_ = static_cast<int>(row_index);
     other_train_stop_list_highlight_row_ = static_cast<int>(row_index);

@@ -113,7 +113,7 @@ ctest --test-dir build --output-on-failure
 | 맵 상태 | `maploader_internal.h`. `MapContext`, 파싱한 행, 원본 범위, Include 스택, 편집 참조, 보고서, 시간 측정 |
 | 파싱 | `maploader_core.cpp`, `maploader_parser.cpp`, `text_decoder.cpp/.h`. 구문, 값, Include, 변수, 인코딩, 원본 기준점, 중복 확인 |
 | 시나리오 파싱과 직접 저장 | `scenario_route.cpp/.h`. BVE 파일 종류 판별, 공식 시나리오 전체 스냅샷 스키마, 원본을 보존하는 직접 저장, 시나리오에서 맵을 열기 위한 `Route` 후보 해석 |
-| 선형 | `maploader_geometry.cpp`. 기준 궤도와 다른 궤도의 선형, 위치 변환, 곡선, 구배, 배치 버퍼와 장면 제어점 |
+| 선형 | `maploader_geometry.cpp`, `src/shared/own_track_geometry.cpp/.h`, `src/shared/track_event_cursor.h` |
 | 식별과 스냅샷 | `maploader_identity.cpp`, `maploader_snapshot.cpp`, `maploader_semantic.cpp`. 안정적 ID, 타입 스냅샷, 리비전, 비교와 지문 |
 | 편집 | `maploader_edits.cpp`. 모의 실행, 메모리 적용, 직접 적용, 커밋, 초기화, 원본 패치, 인코딩을 보존하는 쓰기, 거리 변경. 제한된 Include 경로 수정은 기존·새 하위 트리를 마스킹한 전체 재파싱으로 검증 |
 | 공통 연결 | `include/repeater_linkage.h`, `include/own_track_transition_linkage.h`. 반복 구조물 연결과 곡선·구배 완화 구간의 짝짓기 |
@@ -123,7 +123,8 @@ ctest --test-dir build --output-on-failure
 | 기본 창 | `gui_kme.cpp`, `kme.h`와 `src/main_window/`의 담당 모듈. App 상태 조정, Win32/D3D11 시작, 공통 도구·배경 이미지, 스냅샷 반영·불러오기, 편집·거리·속성 창·목록 초안·새 파일·맵 요소 작업, 대화 상자·UI, 장면 미리 보기, headless 진입점. 새 파일 UI는 `new_element_wizard.cpp`, 내용·대화 상자 도우미는 `app_dialogs.cpp`, 지연 생성은 `element_inspector_data.cpp`, 작업 계약은 `headless_entrypoints.cpp` |
 | 런타임과 설정 | `app_settings.cpp/.h`, `runtime_paths.cpp/.h`, `maploader_runtime.cpp`. INI 파일, 실행 파일 기준 경로, DLL 불러오기, API 버전 일치 검사 |
 | 원본 도구 | `file_structure_diagram.cpp`, `text_preview.cpp`. Include 그래프, 작업 사본 미리 보기, Include 파일 교체 또는 참조 제거, 거리 구문 경계 선택 |
-| Debug 검증 | `debug_headless.cpp/.h`, `headless_entrypoints.cpp`, `edit_benchmark.cpp`, `src/table/datatable_benchmark.cpp`, `touch_input.cpp/.h`. 인수 파싱, headless 계약, 실제 작업 절차, 편집·표 캐시 벤치마크, 카메라 전환, 찾기, 터치, 편집, 파일 생성 검사 |
+| 터치 입력 | `touch_input.cpp/.h` · Win32 터치 메시지와 ImGui 제스처 |
+| Debug 검증 | `debug_headless.cpp/.h`, `headless_entrypoints.cpp`, `edit_benchmark.cpp`, `src/table/datatable_benchmark.cpp`. 인수 파싱, headless 계약, 실제 작업 절차, 편집·표 캐시 벤치마크, 카메라 전환, 찾기, 터치, 편집, 파일 생성 검사 |
 | 2D 보기 | `src/canvas2d/canvas2D.cpp`의 평면도·종단면도 데이터, `Curve.Interpolate` 끝점 마커 캐시 반영, 평면도 렌더링. `canvas2d_view_state.cpp/.h`의 이동·확대·회전·좌표 변환. `canvas2d_marker_cache.cpp/.h`의 궤도 샘플링과 마커·Repeater 오버레이 캐시. `canvas2d_interaction.cpp/.h`의 측정·마커 히트, 상황에 맞는 작업과 원본 매핑. `canvas2d_background.cpp/.h`의 이미지 좌표, 그리기와 두 점 정렬. `canvas2d_primitives.cpp/.h`의 화면 변환, 폴리라인 클리핑, 격자, 축척, 마커. `profile_plots.cpp`의 표고·반경 차트 |
 | 3D 보기 | `include/canvas3D.h`와 `src/canvas3d/canvas3D.cpp`의 공개 미리 보기 인터페이스와 위임. 내부 상태는 `canvas3d_impl.h`, 구현은 아래 `canvas3d_*.cpp` 모듈. `scene_track_sampling.cpp/.h`와 `scene_route_overlay.cpp/.h`는 CPU 샘플링과 노선 정보 서식 |
 | 표와 탐색 | `src/table/datatable*.cpp` 모듈, `datatable_internal.h`, `table_navigation.cpp`. 공통 셀·열, 단일 캐시 반영 경로, 찾기, 목록 인라인 편집, 노선·효과·시나리오 창, Debug 벤치마크, 행·평면도·장면 사이 이동 |
@@ -224,18 +225,22 @@ ctest --test-dir build --output-on-failure
 #### `src/maploader/text_decoder.h`
 
 - UTF-8과 `std::filesystem::path` 사이의 변환, 바이너리 읽기, UTF-16과 코드 페이지 디코딩, BOM·첫 줄 탐지, 인코딩을 보존하는 쓰기를 선언합니다.
-- `FileOpenFailureKind`는 파일 없음, 권한 실패, 디렉터리, 일반 열기 실패를 구분해 파서와 모델 로더가 일관되게 진단하도록 합니다. 쓰기는 대상 인코딩과 BOM을 받아 표현할 수 없는 문자를 만나면 실패합니다.
+- `FileOpenFailureKind`는 파일 없음, 존재하는 파일의 열기 실패, 상태 미확인을 구분합니다. 쓰기는 지정한 인코딩과 BOM을 사용하고 표현할 수 없는 문자를 오류로 보고합니다.
 
 #### `src/maploader/text_decoder.cpp`
 
-- `classify_file_open_failure()`, `file_open_failure_message()`, `read_binary_file()`은 읽기와 Windows 오류 분류를 처리합니다. `path_to_utf8()`, `utf8_to_wide()`, `wide_to_utf8()`, `path_from_utf8()`, `join_utf8_path()`는 Win32 와이드 경로 처리를 모읍니다.
-- `decode_codepage()`는 Windows 코드 페이지를 엄격 또는 관대한 모드로 변환하고, 다른 플랫폼에는 제한적인 대체 경로를 제공합니다. `append_utf8_codepoint()`와 `decode_utf16()`은 바이트 순서, 서로게이트 쌍, 유효하지 않은 시퀀스를 처리합니다.
+- `classify_file_open_failure()`, `file_open_failure_message()`, `read_binary_file()`은 읽기와 Windows 오류 분류를 처리합니다. `path_to_utf8()`, `utf8_path_to_wide()`, `wide_to_utf8()`, `path_from_utf8()`, `join_utf8_path()`는 Win32 와이드 경로 처리를 모읍니다.
+- `decode_codepage()`는 Windows 코드 페이지 변환을 사용합니다. UTF-8을 엄격히 확인하며 노선 로드는 CP932 호환 재시도와 경고를 유지합니다. `utf8_path_to_wide()`는 잘못된 UTF-8 경로를 거부하고 `decode_utf16()`은 바이트 순서와 서로게이트 쌍을 처리합니다.
 - `decode_text_bytes()`는 선언된 인코딩과 BOM으로 UTF-8, UTF-16, CP932 중 하나를 고릅니다. `first_line_ascii()`와 `has_utf8_bom()`은 전체 디코딩 전에 맵 헤더를 식별합니다.
 - `append_utf16_bytes()`와 `encode_text_for_writeback()`은 UTF-8 작업 사본을 원래 인코딩으로 변환하고 BOM을 보존합니다. 표현할 수 없는 문자는 예외를 발생시킵니다.
 
+#### `src/maploader/maploader_tasks.h`
+
+`maploader_tasks.h`는 파싱과 선형 계산의 동시 작업 수를 제한합니다. 슬롯이 가득 차면 실행을 미루고 시작에 실패하면 슬롯을 반환한 뒤 오류를 전달합니다.
+
 #### `src/maploader/maploader_core.cpp`
 
-- **작업, 시간 측정, 스칼라**에서 `try_acquire_maploader_task_slot()`/`release_maploader_task_slot()`은 동시 불러오기를 제어합니다. `ActiveTimingScope`는 활성 시간 합계를 기록합니다. `ascii_lower()`, 공백 제거, `parse_finite_number()`, `canonical_number()`, 버전·인코딩 헤더 파싱은 공통 스칼라 규칙을 제공합니다.
+- **시간 측정과 스칼라**의 `ActiveTimingScope`는 활성 시간 합계를 기록합니다. `ascii_lower()`, 공백 제거, `parse_finite_number()`, `canonical_number()`, 버전·인코딩 헤더 파싱은 공통 스칼라 규칙을 제공합니다.
 - **텍스트 불러오기**의 `build_line_starts()`, `detect_newline()`, `make_loaded_header_text()`와 두 `load_header_text()` 오버로드는 원래 바이트를 인코딩, 줄바꿈, 본문 위치가 있는 `LoadedText`로 바꿉니다. 메모리 오버라이드가 우선합니다.
 - **값과 키 변환**의 `as_number()`, `as_text()`, `key_text()`, `track_key_display_text()`, `track_key_from_display_text()` 및 CSV/INI 도우미는 파서 값, 표 의미와 편집 텍스트 표현을 통일합니다.
 - **원본 등록과 위치**에서 `normalized_source_path/key()`, `current_source_text()`, `register_source_file_index()`와 Include 스택·호출 키의 재사용은 원본 식별 정보의 중복을 제거합니다. `line_column_for_body_pos()`와 `make_source_span()`은 본문 오프셋을 안정적인 물리 기준점으로 바꿉니다.
@@ -243,29 +248,34 @@ ctest --test-dir build --output-on-failure
 - **목록 행 원본 레코드**의 `add_loaded_line_statement()`와 `extend_loaded_line_statement()`는 물리 CSV·목록 행의 편집 가능한 구문을 등록합니다. `parse_signal_aspect_source_values()`와 필드 이름 도우미는 가변 구조물 키 열과 눈부심 행 형태를 보존합니다.
 - **의존성과 상태 갱신**에서 `value_equal()`, 변수 읽기·쓰기 레코드와 `log_load_timing()`은 의미 검증과 성능 로그에 사용합니다. `add_controlpoint()`, `set_distance()`, `put_own()`, `ensure_othertrack()`, `put_other()`는 파서 디스패치에서 궤도 이벤트 상태를 갱신하는 공통 진입점입니다.
 
+Map 식은 `as_number()`로 피연산자를 변환합니다. 숫자 편집 필드는 `parse_finite_number()`로 필드 전체가 유한한 값인지 검사합니다.
+
 #### `src/maploader/maploader_parser.cpp`
 
 - **렉서와 구문 루프**에서 `Parser::parse()`가 파일을 처리하고 `eof()`, `peek()`, `skip()`, `accept()`, `expect()`가 공백, 주석, 구두점을 처리합니다. 진단에 위치를 남기고 `finish_statement()`/`synchronize_statement()`로 다음 구문에서 복구합니다.
 - **객체, 함수, 식**의 `parse_label()`, `parse_variable_name()`, `parse_map_object()`, `parse_map_function()`, `parse_map_args()`는 `MapObject`와 `MapFunction`을 만듭니다. `parse_expression()`, `parse_prefix()`, `parse_primary()`, `apply_binary()`, `call_function()`은 우선순위, 변수, 문자열, 숫자, 지원되는 수학 함수를 구현합니다.
 - **Include 절차**의 `include_path_is_simple_string()`은 미리 보기 경로를 검사합니다. `make_child_seed()`는 일반 변수와 Include 식별 정보를 상속하고 자식의 거리를 0, 거리 식을 빈 값으로 시작합니다. `parse_include_context()`는 병렬 파싱을 지원합니다. `queue_include()`와 `flush_pending_includes()`는 원래 순서로 원본, 진단, 이벤트와 변수 쓰기를 병합합니다. 상위 파일의 거리를 보존하고 오래된 변수 의존성은 다시 파싱합니다. 난수 엔진은 프로세스 세션 시드, 원본 경로, Include의 소스 순서에서 파생됩니다. 재파싱은 큐의 시드를 유지하므로 Preview/Edit 불러오기와 작업 사본 재파싱에서 바뀌지 않은 `rand()` 호출을 재현할 수 있습니다.
 - **구문 검증과 디스패치**의 `method_rules()`는 인수 개수와 null 규칙을 정의합니다. `object_path()` 및 `validate_statement()`는 일반 구문을 검증하고 `dispatch()`는 최상위 객체를 전용 처리기로 보냅니다. `record_deferred_semantics()`는 리소스 목록을 불러온 뒤 확인할 키를 기록합니다.
-- **기준 궤도와 다른 궤도**에서 `dispatch_curve()`, `dispatch_gradient()`, `dispatch_legacy()`는 곡선, 구배, 구형 이벤트를 기록합니다. `dispatch_track()`, `setposition_interpolate()`, `track_position()`은 다른 궤도의 위치, 보간, 궤간, 중심, 캔트 이벤트를 기록합니다.
+- **기준 궤도와 다른 궤도**에서 `dispatch_curve()`, `dispatch_gradient()`, `dispatch_legacy()`는 곡선, 구배, 구형 이벤트를 기록합니다. `dispatch_track()`, `put_track_position()`, `track_position()`은 다른 궤도의 위치, 보간, 궤간, 중심, 캔트 이벤트를 기록합니다.
 - **리소스 목록**의 `load_resource_list()`와 `record_resource_list_load()`는 Load 식, 계산한 경로, 원본 식별 정보를 보존합니다. `parse_station_list()`, `parse_structure_list()`, `parse_signal_aspect_list()`, `parse_sound_list()`는 물리 행을 편집 가능한 타입 레코드로 바꿉니다. `parse_other_train_file()`은 타 열차 파일을 읽습니다.
 - **맵 요소 디스패치**의 `dispatch_station/speedlimit/section/signal/beacon/pretrain/structure/sound/train/repeater/irregularity/background/adhesion/cab_illuminance/fog/draw_distance()`와 소음 처리기 세 개는 메서드 형식을 검사하고 인수를 읽어 행을 추가합니다. `add_other_train_definition()`은 Train 정의를 등록합니다.
 - **파싱 후 진단**에서 `validate_unique_preview_statements()`는 중복 Load/Enable을, `append_transition_diagnostics()`는 짝을, `append_deferred_key_diagnostics()`는 리소스 키를 확인합니다. 역에 도착음이나 출발음이 있으면 `append_station_sound_load_order_diagnostic()`은 `Sound.Load`가 `Station.Load`보다 앞서는지 검사합니다. 파일 안에서는 줄·열, 파일 사이에서는 Include 깊이, 같은 깊이에서는 전체 파싱 순서로 비교하며 순서가 어긋나면 영어 `[WARN]`을 남깁니다. `emit_diagnostics()`는 진단을 내보내고 오류를 불러오기 실패로 처리합니다.
 - **모듈 진입점** `parse_map_context()`는 `MapContext`를 만들고 시작 파일을 불러온 뒤 Parser를 실행하고 환경과 진단을 갱신하여 문맥 전체를 반환합니다. 모든 불러오기와 편집 후 재파싱에 사용합니다.
 
-#### `src/maploader/maploader_geometry.cpp`
+#### `src/shared/own_track_geometry.cpp`, `src/shared/track_event_cursor.h`
 
-- **궤도 상태 머신**의 `LastPos`는 이전 표본을 담습니다. `TrackPointer`는 기준 궤도 이벤트를 거리순으로 진행하며 일정 간격과 이벤트 경계에서 반경, 구배, 캔트, 방향, 좌표를 제공합니다.
+- **궤도 상태 머신**의 `Checkpoint`는 이전 표본을 담습니다. `TrackPointer`는 기준 궤도 이벤트를 거리순으로 진행하며 일정 간격과 이벤트 경계에서 반경, 구배, 캔트, 방향, 좌표를 제공합니다.
 - **곡선 계산**의 `rotate_xy()`, 가우스 적분, 프레넬 급수·점근식은 로컬 좌표를 적분합니다. `circular_curve*()`는 원곡선을, `halfsin_intermediate()`, `linear_transition_curve_local()`, `transition_curve*()`는 사인 반파장·선형 완화곡선을 계산합니다. 키와 해시 구조체는 반복되는 매개변수를 캐시합니다.
 - **구배 투영**의 `constant_gradient_projection()`, `sinc()`, `gradient_transition()`은 노선 길이로 수평 투영과 표고를 계산합니다. `build_gradient_projection_samples()`와 `build_event_projected_distances()`는 이벤트 거리를 평면 위치에 대응시킵니다.
+
+#### `src/maploader/maploader_geometry.cpp`
+
+`generate_geometry()`는 일반 궤도 및 배치 버퍼를 만들고 장면 캐시를 무효화합니다. `generate_scene_geometry()`는 장면 제어점을 만듭니다.
+
 - **기준 궤도 생성**에서 `sort_unique()`와 `append_arange()`는 이벤트 표본과 정규 표본을 합칩니다. `generate_owntrack()`은 거리, XYZ, 방향, 반경, 구배, 캔트 및 관련 열을 쓰며 `generate_curveradius()`는 곡선 반경도 데이터를 만듭니다.
 - **다른 궤도 생성**의 `relative_position()`은 곡선 기준 오프셋을 계산합니다. `CantProcessor`는 캔트 Begin/End/Interpolate를 처리합니다. `build_othertrack_buffer()`는 위치, X/Y 보간, 궤간, 중심, 캔트를 합쳐 기준 궤도에 맞춘 행렬과 유효성 데이터를 만듭니다.
 - **좌표 이동과 배치**의 `relocate()`는 선형을 안정적인 로컬 좌표로 옮깁니다. `build_structure_put_buffer()`는 구조물 배치에 거리별 변환을 제공합니다.
 - **적응형 장면 제어점**의 각도·행렬 도우미와 `build_scene_adaptive_controlpoints()`는 이벤트, 모델 span, 곡률, 구배와 요청 범위에 맞추어 밀도가 달라지는 제어점을 만듭니다.
-- **진입점** `generate_geometry()`는 기준 궤도, 곡선 반경 데이터, 다른 궤도, 배치 버퍼, 장면 제어점을 생성하고 시간, 기능, 스냅샷 리비전을 갱신합니다.
-
 #### `src/maploader/maploader_identity.cpp`
 
 - `stable_hash64()`는 결정적 64비트 해시, `hex64()`는 고정 형식의 16진 문자열을 제공합니다. `edit_kind_token()`은 행 종류를 정규화합니다.
@@ -289,7 +299,7 @@ ctest --test-dir build --output-on-failure
 
 #### `src/maploader/maploader_edits.cpp`
 
-- **ABI 입력 복사**의 `copy_utf8_view()`와 `copy_edit_batch()`는 구조체 크기, 포인터와 길이, 작업, 플래그, 중복 필드, UTF-8 뷰 수명을 검증한 뒤 호출 범위의 POD를 내부 `MapEditChange`에 복사합니다.
+- `copy_utf8_view()`와 `copy_edit_batch()`는 포인터와 길이, 작업, 중복 필드를 검사하고 인식하는 옵션 비트를 읽어 호출 범위 데이터를 `MapEditChange`에 복사합니다.
 - **패치 위치**의 `load_source_patch()`는 작업 사본을 읽습니다. `source_range_in_text()`, `safe_statement_removal_range()`와 미리 보기 도우미는 이웃 주석과 구문을 보존하며 `SourceSpan`을 UTF-8 텍스트 범위로 바꿉니다.
 - **거리 식**의 스캐너는 미리 정의된 `distance`, 최상위 덧셈·뺄셈, 안전하게 바꿀 수 있는 수치 항을 찾습니다. `find_safe_numeric_distance_addend()`, `apply_delta_to_distance_addend()`, `adjust_distance_expression_by_delta()`는 변수 식을 보존하고 가능한 경우 상수를 수정합니다. 그 외에는 거리 배치를 제안합니다.
 - **인수와 CSV**에서 BVE 인수 분할·인용과 수치·선택 값·키 도우미는 바뀌지 않은 원본 인수를 보존합니다. CSV 파싱, 동등성 검사 및 `build_editable_csv_list_statement()`는 구분자, 끝 필드, 인코딩 표현 가능성을 유지합니다.
@@ -304,7 +314,9 @@ ctest --test-dir build --output-on-failure
 
 #### `src/maploader/maploader.cpp`
 
-- `parse_options_from_load_flags()`는 공개 플래그를 내부 프로필로 변환하고 알 수 없는 조합은 거부합니다.
+일반 GUI는 `App` 생성 후 백그라운드 편집 대기열을 활성화합니다. Replay가 독립적인 후보와 보고서를 준비하면 App이 문서 및 작업 복사본의 리비전을 확인하고 후보를 게시합니다.
+
+- `parse_options_from_load_flags()`는 `KV_LOAD_PREVIEW`와 `KV_LOAD_EDIT_METADATA`를 읽습니다. 미리 보기 비트만 있으면 편집 메타데이터를 생략합니다. 편집 비트가 있거나 미리 보기 비트가 없으면 flags가 0인 경우를 포함해 수집합니다.
 - `kv_*` 내보내기 함수는 구현 호출 전에 핸들, 버전, 구조체 크기, 인수를 검사합니다. C ABI 경계에서 예외를 잡아 마지막 오류를 설정하고 실패 값을 반환합니다.
 - `kv_load_map_ex()`는 `MapContext`를 만듭니다. 선형 진입점 두 개는 행렬과 리비전을 갱신하고, 스냅샷 진입점 두 개는 캐시된 뷰를 반환합니다. 편집 대상과 원본 텍스트 진입점은 작업 사본의 정보를 반환합니다.
 - 시나리오 내보내기 함수는 `probe_bve_file_kind()`, `load_scenario_document()` 또는 `resolve_scenario_route_candidates()`를 호출합니다. 독립 할당한 스냅샷과 후보 블록은 DLL에서 소유하며 짝이 되는 해제 함수로 해제합니다.
@@ -350,19 +362,19 @@ ctest --test-dir build --output-on-failure
 #### `src/main_window/maploader_runtime.cpp`
 
 - `KME_MAPLOADER_FUNCTIONS`는 심볼 목록입니다. `MaploaderRuntime`은 `runtime_paths::dll_path()`에서 `maploader.dll`을 불러옵니다. 유일한 불러오기 진입점 `kv_load_map_ex()`을 포함한 모든 함수를 찾고 `kv_api_version()==KV_MAPLOADER_API_VERSION`을 검사합니다. 실패에 Win32 오류 텍스트를 포함합니다.
-- 전역 `kv_*` 함수는 `ensure_loaded()`로 캐시된 DLL 포인터를 호출합니다. 오류 시 실패 값과 GUI에서 조회할 수 있는 진단을 제공합니다. GUI는 런타임에 DLL을 불러오고 공개 헤더의 함수 이름을 사용합니다.
+- 전역 `kv_*` 함수는 `MaploaderRuntime::available()`로 DLL을 확인하고 바인딩된 함수를 호출합니다. 실패는 기존 last-error API에서 조회합니다.
 
 #### `src/main_window/runtime_paths.h`와 `src/main_window/runtime_paths.cpp`
 
 - `executable_directory()`는 `GetModuleFileNameW()`를 한 번 호출하고 EXE 폴더를 캐시합니다. `dll_directory()`는 그 아래의 `bin`을 선택하고 `settings_directory()`는 `settings`를 만들고 반환합니다.
-- `dll_path()`는 DLL 경로를 구성합니다. `load_dll()`은 제한된 검색 플래그로 `bin`의 종속성을 불러오며 Win32 오류 코드를 반환할 수 있습니다.
+- `dll_path()`는 DLL 경로를 구성합니다. `load_dll()`은 `LOAD_WITH_ALTERED_SEARCH_PATH`로 `bin`의 종속성을 불러오며 Win32 오류 코드를 반환할 수 있습니다.
 
 #### `src/main_window/app_settings.h`와 `src/main_window/app_settings.cpp`
 
 - 헤더는 기본 INI 경로, 명시 경로로 설정을 읽는 내부 함수, 설정·기록 I/O, 지연 ImGui 레이아웃 저장, 런타임 스타일 적용을 제공합니다.
 - 앞부분의 도우미는 저장 경로, 최근 맵 키와 표시 이름을 정규화하고 글자, 조작 요소, 마커, 선 너비, 장면 거리, 기즈모, 인스턴스 경고 기준의 범위를 제한합니다. 색 도우미는 16진 직렬화, 팔레트, 알파, 혼합을 처리합니다.
 - 언어, bool, 2D 모드, 격자 모드의 변환 함수가 INI 값 문법을 정의합니다. `save_user_settings()`는 `General`, `WindowVisibility`, `View2D`, `View3D`에 표준 키를 씁니다. `load_user_settings()`는 정확한 섹션, 키와 값 문법을 받으며 알 수 없거나 잘못된 항목에는 기본값을 사용합니다. 저장 작업은 기존 파일을 다시 씁니다.
-- `load_imgui_layout()`, `save_imgui_layout()`, `save_imgui_layout_if_requested()`와 대기 플래그가 `imgui.ini`의 명시적·지연 저장을 관리합니다.
+- `load_imgui_layout()`과 `save_imgui_layout()`은 레이아웃을 직접 읽고 씁니다. `imgui_layout_save_pending()`과 `App::service_pending_persistence()`가 지연 저장과 재시도를 관리합니다.
 - `load_history_state()`는 `[Recent]`/`[MapN]`의 최근 맵과 경로·배경 필드 8개, `[CreatorMessages]`/`[CreatorMessageN]`의 제작자 메시지 설정을 읽습니다. 최근 경로를 정규화하고 중복을 제거하여 10개까지 유지합니다. `save_history_entries()`와 `save_history_state()`는 로캘에 독립적인 숫자로 표준 형식을 씁니다.
 - `apply_ui_font_size()`, `apply_ui_theme_color()`, `apply_ui_component_size()`, `apply_ui_settings()`는 저장된 설정을 ImGui 스타일에 반영합니다. DPI와 뷰포트에 맞춰 모서리와 크기를 조정합니다.
 
@@ -374,7 +386,7 @@ ctest --test-dir build --output-on-failure
 - `map_snapshot_hydration.cpp`는 타입 스냅샷으로 `MapModel`, 행 메타데이터, 역 편집 ID, 제한 속도 캐시와 완화 구간 연결을 만들고, 불러오기와 저장에 필요한 시나리오 스냅샷을 복사합니다. `map_load_pipeline.cpp`는 맵·시나리오 판별, 시나리오 초안 기준, Route 후보, 비동기 맵 불러오기, 시작 문서 기록, 결과 적용, 메타데이터 병합, 불러오기 시간, 선형 재생성을 처리합니다.
 - `map_edit_queue.cpp`는 타입 편집, 실행 취소, 다시 실행, 모두 되돌리기, 저장을 순서대로 처리합니다. `edit_ledger.cpp`는 후보를 준비하고 작업 사본과 보기를 갱신합니다. `distance_resolution_workflow.cpp`는 거리 배치 선택을 처리합니다.
 - `edit_benchmark.cpp`는 별도 Debug 편집 벤치마크를 제공합니다. 실제 입력 파일의 바이트를 보호하면서 메모리 적용·삭제·되돌리기를 수행합니다. 저장은 상대 경로 의존성을 유지한 전용 임시 폴더의 일반 파일 사본에서 실행합니다. 갱신 병합, 롤백, 단계 시간 계약도 검사합니다.
-- `element_inspector_data.cpp`는 속성 창 열기와 위치 찾기, 필드와 장면 편집 데이터, 적용을 처리합니다. `element_inspector_render.cpp`는 속성 필드, 삽입의 선택 인수, 가변 길이 Repeater/Section 조작을 그립니다.
+- `element_inspector_data.cpp`는 속성 창 열기와 위치 찾기, 필드와 장면 편집 데이터, 적용을 처리합니다. `element_inspector_render.cpp`는 속성 필드와 가변 길이 Repeater/Section 입력을 그리며 선택 삽입 인수의 활성 상태를 정규화합니다.
 - `editable_list_drafts.cpp`는 리소스 목록 초안을 관리합니다. `new_element_wizard.cpp`는 새 요소 템플릿, 마법사, 구조화된 삽입, 새 파일 마법사 상태와 렌더링을 담당합니다. `headless_entrypoints.cpp`는 실제 App 절차를 재사용해 새 요소, 리소스 목록 교체·삽입, 새 파일 마법사, 시나리오 생성 계약을 검증합니다.
 - `app_dialogs.cpp`는 파일 대화 상자, 시나리오 Route 후보 선택, 새 시나리오 파일 내용, 기타 모달을 담당합니다. 구조물 목록의 모델 파일 선택기는 3D 모델 미리 보기에서 임의의 모델을 여는 데도 사용합니다. `element_inspector_data.cpp`는 지연된 새 파일 요청, 배타적 생성, 결과 열기를 처리합니다. `ui_elements.cpp`는 도킹 공간, 메뉴, 도구 모음, 상태 표시줄, 콘솔, 단축키와 설정 반영을 담당합니다. `scene_preview_lifecycle.cpp`는 장면·모델 미리 보기의 시작, 종료, 재구축, 표시 여부와 창 렌더링을 관리합니다.
 
@@ -382,7 +394,7 @@ ctest --test-dir build --output-on-failure
 
 - 레이아웃은 Include 깊이에 따라 노드를 묶고 크기, 연결, 경계, 리비전을 캐시합니다. `file_structure_layout_is_current()`가 캐시를 확인합니다. 원본 구조, 글꼴 또는 크기가 바뀌면 `rebuild_file_structure_layout()`이 재구축합니다.
 - `open_parent_directory_in_explorer()`는 ShellExecute로 물리 폴더를 엽니다. `render_source_file_context_menu()`는 구조도와 속성 창에 공통 폴더 열기와 원본 미리 보기 작업을 제공합니다. 편집 모드의 Include 노드는 지연 파일 교체와 참조 해제도 요청할 수 있습니다.
-- `App::render_file_structure_window()`는 이동 가능한 캔버스, 계층 연결선, 시작 파일과 Include 노드, 툴팁과 상황에 맞는 메뉴를 그립니다. 선택한 노드는 작업 사본의 텍스트 미리 보기로 넘깁니다.
+- `App::render_file_structure_window()`는 이동 가능한 캔버스, 계층 연결선, 시작 파일과 Include 노드, 툴팁과 상황에 맞는 메뉴를 그립니다. 상황에 맞는 메뉴의 원본 미리 보기로 해당 파일의 작업 사본을 엽니다.
 
 #### `src/main_window/text_preview.cpp`
 
@@ -394,7 +406,7 @@ ctest --test-dir build --output-on-failure
 #### `src/main_window/touch_input.h`와 `src/main_window/touch_input.cpp`
 
 - 헤더의 `TouchFrame`은 프레임마다 탭, 길게 누르기, 스크롤, 핀치 이벤트와 `PinchAxis`를 모읍니다. 공개 함수는 Win32 메시지, 프레임 상태, 영역별 이벤트 소비, 팝업 제스처와 테스트 주입을 처리합니다.
-- `ActiveTouch`, `PairState`, `TouchManager`는 포인터 ID, 누른 위치와 시간, 이동 기준, 두 손가락 중심과 축척을 추적합니다. 메시지 처리는 누름, 갱신, 해제, 캡처 상실을 구분합니다. 길게 누르기와 스크롤은 동시에 발생하지 않으며, 핀치는 거리 변화를 축 배율로 바꿉니다.
+- `ActiveTouch`, `PairState`, `TouchManager`는 포인터 ID, 누른 위치와 시간, 이동 기준, 두 손가락 중심과 축척을 추적합니다. 메시지 처리는 누름, 갱신, 해제, 캡처 상실을 구분합니다. 8 px를 넘게 이동하면 스크롤을 시작하고 12 px를 넘으면 길게 누르기 판정을 해제합니다. 핀치는 거리 변화를 축 배율로 바꿉니다.
 - `new_frame()`은 일시 이벤트를 게시한 뒤 비웁니다. `consume_*`는 제스처를 사용했다고 표시하며 `apply_touch_scroll_to_hovered_window()`는 이를 ImGui 스크롤로 바꿉니다. `debug_*`는 제어하는 시계와 합성 터치 지점으로 상태 머신을 검증합니다.
 
 #### `src/main_window/map_marker_visuals.cpp`
@@ -417,7 +429,7 @@ ctest --test-dir build --output-on-failure
 #### `src/canvas2d/canvas2d_marker_cache.h`와 `src/canvas2d/canvas2d_marker_cache.cpp`
 
 - 행렬 행·표본·하한·상한 함수는 거리에 따라 기준 및 다른 궤도의 행렬을 샘플링합니다. 로컬 오프셋 함수는 마커를 배치합니다. 반복 구조물의 LOD, 경계와 청크 구성이 연속 배경의 범위를 정의합니다.
-- `rebuild_speed_limit_marker_overlay_cache()`와 `rebuild_marker_overlay_cache()`는 편집 ID, 원본 행, 궤도 위치에서 평면도 마커, 반복 구조물 구간, 타 열차 경로, 표시 인덱스를 생성합니다. 캐시와 무효화는 `App`이 소유합니다.
+- `rebuild_speed_limit_marker_overlay_cache()`와 `rebuild_marker_overlay_cache()`는 편집 ID, 원본 행, 궤도 위치에서 평면도 마커, 반복 구조물 구간, 타 열차 경로를 생성합니다. 캐시와 무효화는 `App`이 소유합니다. 표시 배열의 크기는 `table_navigation.cpp`가 관리합니다.
 
 #### `src/canvas2d/canvas2d_interaction.h`와 `src/canvas2d/canvas2d_interaction.cpp`
 
@@ -472,7 +484,7 @@ ctest --test-dir build --output-on-failure
 - **리소스와 장면 수명**에서 `load_model()`, `upload_model()`, `reload_model()`은 단일 모델 미리 보기를 관리합니다. `load_scene()`, 동적·맵·역 데이터 갱신과 `clear_scene()`은 장면 교체와 갱신을 관리합니다. 파이프라인은 필요할 때 만들고 텍스처 캐시를 재사용하며 인스턴스 버퍼는 필요에 따라 확장합니다. 리소스마다 대응하는 해제 함수를 사용합니다.
 - **청크와 배치**의 `build_scene_chunks()`는 Structure, Signal, Repeater, 궤도 선형을 거리별로 구성합니다. 궤도 샘플링, 캔트 프레임, `make_track_placement_frame()`과 `make_track_world()`는 BVE 배치 매개변수를 월드 행렬로 바꿉니다. 장면은 카메라 상대 좌표와 역방향 Z 깊이를 사용합니다.
 - **마커와 선택**은 공통 2D 아이콘 정의에서 3D 빌보드를 만듭니다. 표시가 바뀌면 마커 인덱스를 재구축합니다. 선택 패스는 객체·마커 ID를 쓰고 한 픽셀을 읽습니다. 강조 마스크와 외곽선 합성은 마우스를 올리거나 선택한 대상의 윤곽선을 그립니다.
-- **노선 정보**의 `scene_route_overlay.cpp/.h`는 공통 노선 값 샘플링을 재사용해 반경, 캔트, 구배, 제한 속도, 폐색 구간 신호 속도와 다음 역을 표시합니다. `Curve.Interpolate` 구간은 양 끝의 계산한 반경·캔트, 방향 화살표, 삼각형 구분자를 표시합니다. 두 반경이 모두 0이면 현지화된 `직선` 레이블을 사용합니다.
+- **노선 정보** `scene_route_overlay.cpp/.h`는 표본의 반경과 캔트를 서식화합니다. `canvas3d_scene_ui.cpp`는 구배, 제한 속도, 폐색 신호 속도, 다음 역 네 줄을 구성합니다. `Curve.Interpolate` 구간은 양 끝의 계산한 반경·캔트, 방향 화살표, 삼각형 구분자를 표시합니다. 두 반경이 모두 0이면 현지화된 `직선` 레이블을 사용합니다.
 - **프레임 조정**의 `canvas3d_scene_ui.cpp`에 있는 `render_scene_preview()`는 비동기 업로드, 카메라, 기즈모, 표시 인스턴스, 그리기, 선택, 강조, 상황별 메뉴를 처리합니다. 이후 탐색·편집·삭제 작업을 지연 요청으로 반환합니다. `canvas3d_scene_render.cpp` 등의 모듈이 렌더 패스를 수행합니다.
 
 기즈모는 편집 대상별로 `Canvas3DPlacementDragUpdate`를 생성합니다. 일반 배치 좌표는 밀리미터 단위로 절삭합니다. Sound3D의 X/Y는 원본 오프셋, Z는 1 m 단위 거리를 바꿉니다. 명시적 Repeater End의 Z는 구간 끝을 바꿉니다. `Structure.PutBetween`의 Z축은 기준 궤도의 전방을 따르며 거리를 1 m 단위로 맞춥니다. 작업 스레드는 최신 대상만 처리하고 모델의 길이 방향 단면별 궤도 표본을 재사용해 결과를 재사용 가능한 동적 정점 버퍼에 반영합니다.
@@ -506,11 +518,11 @@ ctest --test-dir build --output-on-failure
 | `datatable_internal.h` | 내부 인라인 열 정의와 작업·뷰·도우미 선언. 창, 캐시 구성, 전용 템플릿은 각각의 `.cpp`에 위치 |
 | `datatable_cache.cpp` | 전체 `TableUiCache` 반영, 동적 Section/Signal 열, 병합한 Repeater 표시 행, 열 너비 측정, 제한 속도 런타임 캐시 갱신 |
 | `datatable_find.cpp` | 대소문자를 구분하지 않는 찾기·초기화·이동, 미사용 키 검색, Structure/Signal/Sound 전용 App 검색 API |
-| `datatable_resource_lists.cpp` | 편집 목록 공통 렌더링, 역·구조물 모델·신호 현시·Sound·Sound3D 리소스 목록 창 |
-| `datatable_route_tables.cpp` | 다른 궤도, Station.Put, Structure, 타 열차, Repeater, Signal.Put, Section, 변수 창 |
+| `datatable_resource_lists.cpp` | Station.Put 창, 편집 목록 공통 렌더링, 역·구조물 모델·신호 현시·Sound·Sound3D 리소스 목록 창 |
+| `datatable_route_tables.cpp` | 다른 궤도, Structure, 타 열차, Repeater, Signal.Put, Section, 변수 창 |
 | `datatable_effect_tables.cpp` | Beacon, Irregularity, 소리·소음, Background, Adhesion, CabIlluminance, Fog, Lighting, DrawDistance, SpeedLimit 창 |
 | `datatable_scenario.cpp` | 시나리오 파일 표 및 경로·후보 편집 UI |
-| `datatable_benchmark.cpp` | 실제 맵의 캐시 재구축·예열 후 적중·입력 없는 표 프레임을 측정하는 Debug 벤치마크, 캐시 요약 및 원본 무결성 검사 |
+| `datatable_benchmark.cpp` | 지정한 맵으로 캐시 재구축, 예열 후 적중, 표 그리기를 측정하고 원본 무결성을 검사하는 Debug 벤치마크 |
 | `table_navigation.cpp` | 캐시 무효화 후 상태 초기화, 표·평면도·장면 탐색 |
 
 맵 표는 `TableUiCache`와 표시 상태를 읽고 초안 변경, 선택, 탐색에 공통 `App` 메서드를 호출합니다. 시나리오 표는 별도의 시나리오 초안을 사용합니다.
@@ -531,12 +543,15 @@ ctest --test-dir build --output-on-failure
 
 #### `src/main_window/debug_headless.cpp`
 
-- **공통 유틸리티와 옵션**은 COM RAII, UTF 경로, 출력 파일, 시간 통계, 해시, 스냅샷 행렬 요약, 로그 캡처, 픽스처 찾기로 결정적 headless 출력을 제공합니다. 이 파일에서 모드별 옵션도 파싱합니다. 편집 벤치마크는 별도의 `edit_benchmark.cpp`에, 표 캐시와 그리기 벤치마크는 `src/table/datatable_benchmark.cpp`에 구현합니다.
+Headless 공통 도구는 COM, 그래픽 컨텍스트, 출력, 계측, 타입이 지정된 스냅샷을 관리합니다. 표 벤치마크에는 Map 경로가 필요합니다. Map과 Scenario 쓰기 검증은 임시 복사본을 사용하고 각 테스트에서 픽스처를 만듭니다.
+
+- **공통 유틸리티와 옵션**은 COM RAII, UTF 경로, 출력 파일, 시간 통계, 해시, 스냅샷 행렬 요약, 로그 캡처로 결정적 headless 출력을 제공합니다. 이 파일에서 모드별 옵션도 파싱합니다. 편집 벤치마크는 별도의 `edit_benchmark.cpp`에, 표 캐시와 그리기 벤치마크는 `src/table/datatable_benchmark.cpp`에 구현합니다.
 - **불러오기, 선형, 장면 검사**에서 기본 맵 불러오기는 스냅샷 구조와 행렬을 검증합니다. 시나리오 불러오기는 v2 스냅샷, 편집 왕복, 후보 선택, 해석한 맵을 검증합니다. 평면도·장면 벤치마크는 캐시를 반복 구축하고 단계 시간, 개수, 해시를 보고합니다. 카메라 전환은 재구축 전후 자세를 검사합니다. 장면 디버깅은 픽셀과 안개 상태를 읽어 렌더링을 검증합니다.
 - **`typed_edit_headless`**의 `Field/Change/Batch/Report`는 공개 편집 ABI의 RAII 래퍼입니다. 문자열 뷰의 수명, 모의 실행·적용·커밋 보고서 복사와 실패 정보를 관리합니다.
 - **거리·기준 궤도·다른 궤도 배치**의 `distance_batch_headless`는 핸들, 편집 대상, 경계 선택, 보고서로 여러 파일·Include·변수 사례를 실행합니다. 기준·다른 궤도 모드는 메서드와 인수 형식 보존, 적용·초기화·커밋, 선형 변경을 검사합니다.
-- **목록과 연동 편집**의 `station_list_edit_headless`는 임시 CSV를 만들어 편집, 비우기, 재정렬, 삭제와 원래 인코딩을 검사합니다. `repeater_batch_headless`는 연결 구문 갱신, 잘라내기 변환, 원자적 삭제를 검사합니다. `section_edit_batch_headless`는 동적 인수 추가·삭제, null·식 보존과 커밋을 검사합니다.
-- **삽입과 원본 기준점** 모드는 허용 템플릿, 거리 블록 선택, 알 수 없는 필드의 거부를 검사합니다. 원본 기준점·왕복 모드는 물리 파일, Include 스택, 줄·열·범위, 안정적 ID와 저장 후 다시 읽은 결과의 일치를 검사합니다.
+- **목록과 연동 편집**의 `station_list_edit_headless`는 입력 맵으로 비우기, 재정렬, 삭제와 인코딩을 검사합니다. `repeater_batch_headless`는 연동 거리 편집 열 건을 검사합니다. `section_edit_batch_headless`는 가변 인수, null, 원본 식을 확인합니다.
+- `repeater_key_edit_headless`와 `other_track_key_edit_headless`는 그룹 키 변경, 누락된 행, 충돌, Apply, Reset을 검사합니다.
+- **삽입과 원본 기준점** 모드는 허용 템플릿과 거리 블록 선택을 검사합니다. typed edit 계약은 알 수 없는 필드가 거부되는지 확인합니다. 원본 기준점·왕복 모드는 물리 파일, Include 스택, 줄·열·범위, 안정적 ID와 저장 후 다시 읽은 결과의 일치를 검사합니다.
 - **UI와 영속성 검사** 중 표 찾기는 대소문자, 완전 일치, 결과 이동과 미사용 상태를 확인합니다. 터치는 합성 입력으로 탭, 길게 누르기, 스크롤, 핀치, 이벤트 소비를 검사합니다. 설정 저장은 임시 디렉터리에서 표준 형식, 잘못된 항목의 기본값, 읽은 뒤의 파일 바이트, 기록 경계를 검사합니다. 각 진입점은 PASS/FAIL을 보고합니다.
 
 #### `src/main_window/edit_benchmark.cpp`
@@ -569,7 +584,7 @@ main / App
      -> maploader.cpp의 C ABI 예외 경계
         -> scenario_route -> KvScenarioSnapshot / Route 후보
         -> parse_map_context -> Parser -> MapContext
-        -> generate_geometry -> Matrix / 장면 제어점
+        -> generate_geometry / generate_scene_geometry -> Matrix
         -> MapSnapshotBuilder -> KvMapSnapshot
         -> build_edit_report -> 패치 적용 원본 재파싱과 의미 검증 -> 메모리 오버라이드 또는 트랜잭션 쓰기
 
@@ -699,7 +714,11 @@ Canvas3D는 장면을 교체할 때 배치용 궤도 인덱스를 만듭니다. 
 
 변경한 구성 요소에 맞는 검사를 고르고 빌드, 계약 테스트, headless, 수동 UI 결과를 구분해 기록합니다. 디스크 쓰기는 저장 및 다시 불러오기 후 내용을 비교합니다. 렌더링, 메뉴, 대화 상자, 끌기 등 화면 조작은 수동으로 확인합니다.
 
-`komapedit.exe`는 GUI 하위 시스템을 사용합니다. PowerShell에서 출력을 수집할 때는 `Start-Process -Wait -WindowStyle Hidden -PassThru`와 `--headless-output`을 사용합니다. 입력 경로를 명시합니다. 일부 기준·다른 궤도, 거리, 반복 구조물, 폐색 구간 모드에서 경로를 생략하면 개발자의 로컬 노선을 사용합니다.
+`komapedit.exe`는 GUI 하위 시스템을 사용합니다. PowerShell에서 출력을 수집할 때는 `Start-Process -Wait -WindowStyle Hidden -PassThru`와 `--headless-output`
+
+`--headless-load`는 `--headless-load-map`의 별칭입니다. Map이나 Scenario를 읽는 모드에는 경로를 지정합니다.
+
+Win32는 하드웨어 장치를 우선하며 장치 생성에서 `DXGI_ERROR_UNSUPPORTED`를 반환하면 WARP를 사용합니다. Debug headless는 프로세스에 `SetErrorMode`를 적용해 시스템 오류 대화 상자를 억제합니다. 영속성 계약은 격리된 INI 디렉터리를 사용합니다.
 
 ### 성능 벤치마크
 

@@ -233,8 +233,8 @@ void render_map_sound_event_table(const PendingTableEdits& pending_edits,
 } // namespace
 
 void App::render_beacons_window() {
-    if (!show_beacons_window_) return;
-    const ScopedTableWindow window(tr("frame.beacons") + "###Beacons", show_beacons_window_, dock_right_id_, &focus_beacons_next_);
+    if (!window_visibility_.show_beacons_window) return;
+    const ScopedTableWindow window(tr("frame.beacons") + "###Beacons", window_visibility_.show_beacons_window, dock_right_id_, &focus_beacons_next_);
     if (!window.show_map_rows(has_model_)) return;
     ensure_table_cache();
     const auto& rows = table_cache_.beacon_rows;
@@ -256,8 +256,8 @@ void App::render_beacons_window() {
 }
 
 void App::render_irregularities_window() {
-    if (!show_irregularities_window_) return;
-    const ScopedTableWindow window(tr("frame.irregularities") + "###Irregularities", show_irregularities_window_, dock_right_id_, &focus_irregularities_next_);
+    if (!window_visibility_.show_irregularities_window) return;
+    const ScopedTableWindow window(tr("frame.irregularities") + "###Irregularities", window_visibility_.show_irregularities_window, dock_right_id_, &focus_irregularities_next_);
     if (!window.show_map_rows(has_model_)) return;
     ensure_table_cache();
     const auto& rows = table_cache_.irregularity_rows;
@@ -279,8 +279,8 @@ void App::render_irregularities_window() {
 }
 
 void App::render_rolling_noises_window() {
-    if (!show_rolling_noises_window_) return;
-    const ScopedTableWindow window(tr("frame.rolling_noises") + "###RollingNoises", show_rolling_noises_window_, dock_right_id_, &focus_rolling_noises_next_);
+    if (!window_visibility_.show_rolling_noises_window) return;
+    const ScopedTableWindow window(tr("frame.rolling_noises") + "###RollingNoises", window_visibility_.show_rolling_noises_window, dock_right_id_, &focus_rolling_noises_next_);
     if (!window.show_map_rows(has_model_)) return;
     ensure_table_cache();
     render_change_point_table(pending_edit_changes_,
@@ -320,8 +320,8 @@ void App::render_rolling_noises_window() {
 }
 
 void App::render_map_sounds_window() {
-    if (!show_map_sounds_window_) return;
-    const ScopedTableWindow window(tr("frame.map_sounds") + "###MapSounds", show_map_sounds_window_, dock_right_id_, &focus_map_sounds_next_);
+    if (!window_visibility_.show_map_sounds_window) return;
+    const ScopedTableWindow window(tr("frame.map_sounds") + "###MapSounds", window_visibility_.show_map_sounds_window, dock_right_id_, &focus_map_sounds_next_);
     if (!window.show_map_rows(has_model_)) return;
     ensure_table_cache();
     render_map_sound_event_table(pending_edit_changes_,
@@ -363,8 +363,8 @@ void App::render_map_sounds_window() {
 }
 
 void App::render_map_sound_3d_window() {
-    if (!show_map_sound_3d_window_) return;
-    const ScopedTableWindow window(tr("frame.map_sound_3d") + "###MapSound3D", show_map_sound_3d_window_, dock_right_id_, &focus_map_sound_3d_next_);
+    if (!window_visibility_.show_map_sound_3d_window) return;
+    const ScopedTableWindow window(tr("frame.map_sound_3d") + "###MapSound3D", window_visibility_.show_map_sound_3d_window, dock_right_id_, &focus_map_sound_3d_next_);
     if (!window.show_map_rows(has_model_)) return;
     ensure_table_cache();
     render_map_sound_event_table(pending_edit_changes_,
@@ -406,8 +406,8 @@ void App::render_map_sound_3d_window() {
 }
 
 void App::render_flange_noises_window() {
-    if (!show_flange_noises_window_) return;
-    const ScopedTableWindow window(tr("frame.flange_noises") + "###FlangeNoises", show_flange_noises_window_, dock_right_id_, &focus_flange_noises_next_);
+    if (!window_visibility_.show_flange_noises_window) return;
+    const ScopedTableWindow window(tr("frame.flange_noises") + "###FlangeNoises", window_visibility_.show_flange_noises_window, dock_right_id_, &focus_flange_noises_next_);
     if (!window.show_map_rows(has_model_)) return;
     ensure_table_cache();
     render_change_point_table(pending_edit_changes_,
@@ -447,8 +447,8 @@ void App::render_flange_noises_window() {
 }
 
 void App::render_joint_noises_window() {
-    if (!show_joint_noises_window_) return;
-    const ScopedTableWindow window(tr("frame.joint_noises") + "###JointNoises", show_joint_noises_window_, dock_right_id_, &focus_joint_noises_next_);
+    if (!window_visibility_.show_joint_noises_window) return;
+    const ScopedTableWindow window(tr("frame.joint_noises") + "###JointNoises", window_visibility_.show_joint_noises_window, dock_right_id_, &focus_joint_noises_next_);
     if (!window.show_map_rows(has_model_)) return;
     ensure_table_cache();
     render_change_point_table(pending_edit_changes_,
@@ -488,8 +488,8 @@ void App::render_joint_noises_window() {
 }
 
 void App::render_backgrounds_window() {
-    if (!show_backgrounds_window_) return;
-    const ScopedTableWindow window(tr("frame.backgrounds") + "###Backgrounds", show_backgrounds_window_, dock_right_id_, &focus_backgrounds_next_);
+    if (!window_visibility_.show_backgrounds_window) return;
+    const ScopedTableWindow window(tr("frame.backgrounds") + "###Backgrounds", window_visibility_.show_backgrounds_window, dock_right_id_, &focus_backgrounds_next_);
     if (!window.show_map_rows(has_model_)) return;
     ensure_table_cache();
     const bool can_locate_scene_preview = can_locate_scene_preview_row();
@@ -538,8 +538,8 @@ void App::render_backgrounds_window() {
 }
 
 void App::render_adhesions_window() {
-    if (!show_adhesions_window_) return;
-    const ScopedTableWindow window(tr("frame.adhesions") + "###Adhesions", show_adhesions_window_, dock_right_id_, &focus_adhesions_next_);
+    if (!window_visibility_.show_adhesions_window) return;
+    const ScopedTableWindow window(tr("frame.adhesions") + "###Adhesions", window_visibility_.show_adhesions_window, dock_right_id_, &focus_adhesions_next_);
     if (!window.show_map_rows(has_model_)) return;
     ensure_table_cache();
     render_change_point_table(pending_edit_changes_,
@@ -576,8 +576,8 @@ void App::render_adhesions_window() {
 }
 
 void App::render_cab_illuminance_window() {
-    if (!show_cab_illuminance_window_) return;
-    const ScopedTableWindow window(tr("frame.cab_illuminance") + "###CabIlluminance", show_cab_illuminance_window_, dock_right_id_, &focus_cab_illuminance_next_);
+    if (!window_visibility_.show_cab_illuminance_window) return;
+    const ScopedTableWindow window(tr("frame.cab_illuminance") + "###CabIlluminance", window_visibility_.show_cab_illuminance_window, dock_right_id_, &focus_cab_illuminance_next_);
     if (!window.show_map_rows(has_model_)) return;
     ensure_table_cache();
     render_change_point_table(pending_edit_changes_,
@@ -616,8 +616,8 @@ void App::render_cab_illuminance_window() {
 }
 
 void App::render_fogs_window() {
-    if (!show_fogs_window_) return;
-    const ScopedTableWindow window(tr("frame.fogs") + "###Fogs", show_fogs_window_, dock_right_id_, &focus_fogs_next_);
+    if (!window_visibility_.show_fogs_window) return;
+    const ScopedTableWindow window(tr("frame.fogs") + "###Fogs", window_visibility_.show_fogs_window, dock_right_id_, &focus_fogs_next_);
     if (!window.show_map_rows(has_model_)) return;
     ensure_table_cache();
     render_change_point_table(pending_edit_changes_,
@@ -654,8 +654,8 @@ void App::render_fogs_window() {
 }
 
 void App::render_legacy_fogs_window() {
-    if (!show_legacy_fogs_window_) return;
-    const ScopedTableWindow window(tr("frame.legacy_fogs") + "###LegacyFogs", show_legacy_fogs_window_, dock_right_id_, &focus_legacy_fogs_next_);
+    if (!window_visibility_.show_legacy_fogs_window) return;
+    const ScopedTableWindow window(tr("frame.legacy_fogs") + "###LegacyFogs", window_visibility_.show_legacy_fogs_window, dock_right_id_, &focus_legacy_fogs_next_);
     if (!window.show_map_rows(has_model_)) return;
     ensure_table_cache();
     render_change_point_table(pending_edit_changes_,
@@ -817,10 +817,10 @@ bool App::apply_lighting_changes(const std::string& target) {
 }
 
 void App::render_lighting_window() {
-    if (!show_lighting_window_) return;
+    if (!window_visibility_.show_lighting_window) return;
     if (dock_right_id_) ImGui::SetNextWindowDockID(dock_right_id_, ImGuiCond_FirstUseEver);
     std::string title = tr("frame.lighting") + "###Lighting";
-    if (!ImGui::Begin(title.c_str(), &show_lighting_window_)) {
+    if (!ImGui::Begin(title.c_str(), &window_visibility_.show_lighting_window)) {
         ImGui::End();
         return;
     }
@@ -912,8 +912,8 @@ void App::render_lighting_window() {
 }
 
 void App::render_draw_distances_window() {
-    if (!show_draw_distances_window_) return;
-    const ScopedTableWindow window(tr("frame.draw_distances") + "###DrawDistances", show_draw_distances_window_, dock_right_id_, &focus_draw_distances_next_);
+    if (!window_visibility_.show_draw_distances_window) return;
+    const ScopedTableWindow window(tr("frame.draw_distances") + "###DrawDistances", window_visibility_.show_draw_distances_window, dock_right_id_, &focus_draw_distances_next_);
     if (!window.show_map_rows(has_model_)) return;
     ensure_table_cache();
     render_change_point_table(pending_edit_changes_,
@@ -953,8 +953,8 @@ void App::render_draw_distances_window() {
 }
 
 void App::render_speed_limits_window() {
-    if (!show_speed_limits_window_) return;
-    const ScopedTableWindow window(tr("frame.speed_limits") + "###SpeedLimits", show_speed_limits_window_, dock_right_id_, &focus_speed_limits_next_);
+    if (!window_visibility_.show_speed_limits_window) return;
+    const ScopedTableWindow window(tr("frame.speed_limits") + "###SpeedLimits", window_visibility_.show_speed_limits_window, dock_right_id_, &focus_speed_limits_next_);
     if (!window.show_map_rows(has_model_)) return;
     ensure_table_cache();
     render_change_point_table(pending_edit_changes_,

@@ -83,7 +83,7 @@ std::optional<App::LoadResult> App::take_pending_load_result() {
 }
 
 void App::discard_pending_load_result() {
-    if (auto result = take_pending_load_result()) kv_free(result->handle);
+    take_pending_load_result();
 }
 
 void App::publish_load_result(LoadResult result) {
@@ -224,7 +224,7 @@ void App::perform_open_document(PendingDocumentOpen request) {
                        std::move(request.background_to_restore),
                        request.preserve_scene_preview_models,
                        request.preserve_scene_preview_camera, std::move(view_to_restore),
-                       request.notify_creator_messages);
+                       request.notify_creator_messages, false);
         return;
     }
 
@@ -288,7 +288,7 @@ void App::perform_open_document(PendingDocumentOpen request) {
                        std::move(request.background_to_restore),
                        request.preserve_scene_preview_models,
                        request.preserve_scene_preview_camera, std::move(view_to_restore),
-                       request.notify_creator_messages);
+                       request.notify_creator_messages, false);
         KME_ADD_LOG("Opened via scenario: " + request.path);
         KME_ADD_LOG("Resolved route: " + item.route_text + " -> " + item.resolved_path);
         return;
@@ -317,7 +317,7 @@ void App::begin_map_load(std::string path, bool preserve_settings, bool record_h
                          bool preserve_scene_preview_models,
                          bool preserve_scene_preview_camera,
                          std::optional<MapViewRestoreState> view_to_restore,
-                         bool notify_creator_messages) {
+                         bool notify_creator_messages, bool start_log_session) {
     if (path.empty() || load_state_.running || edit_ui_operation_pending()) return;
     invalidate_map_edit_queue();
     auto load_started_at = std::chrono::steady_clock::now();
@@ -327,7 +327,7 @@ void App::begin_map_load(std::string path, bool preserve_settings, bool record_h
 
     stop_loader();
     discard_pending_load_result();
-    {
+    if (start_log_session) {
         std::lock_guard<std::mutex> lock(log_mutex_);
         logs_.clear();
         ++log_revision_;
@@ -413,6 +413,25 @@ void App::begin_edit_metadata_load() {
     }
 }
 
+void App::adopt_map_load_data(LoadResult& result) {
+    kv_free(std::exchange(handle_, result.handle.release()));
+    model_ = std::move(result.model);
+    edit_registry_loaded_ = result.full_edit_registry;
+}
+
+#ifndef NDEBUG
+void App::adopt_headless_map(LoadResult& result, double unit_distance) {
+    adopt_map_load_data(result);
+    file_path_ = result.path;
+    unit_distance_ = unit_distance;
+    has_model_ = true;
+    edit_mode_enabled_ = true;
+    edit_memory_matches_pending_ledger_ = true;
+    dmin_ = model_.default_min;
+    dmax_ = model_.default_max;
+}
+#endif
+
 void App::apply_load_result(LoadResult result) {
     if (result.edit_metadata_only) {
         apply_edit_metadata_result(std::move(result));
@@ -423,18 +442,13 @@ void App::apply_load_result(LoadResult result) {
         pending_scene_preview_started_at_.reset();
         set_program_status("status.map_load_failed");
         KME_ADD_LOG(LogSeverity::Error, "Error during loading: " + result.error);
-        if (result.handle) kv_free(result.handle);
         return;
     }
-    if (handle_) kv_free(handle_);
-    handle_ = result.handle;
-    model_ = std::move(result.model);
-    edit_registry_loaded_ = result.full_edit_registry;
+    adopt_map_load_data(result);
     // A full disk load creates a new maploader identity session. Never keep an
     // inspector request or pending ledger whose stable editIds belong to the
     // replaced handle, including an ordinary same-file Reload with no changes.
     clear_pending_edit_state();
-    edit_memory_matches_pending_ledger_ = pending_edit_changes_.empty();
     invalidate_table_cache();
     has_model_ = true;
     rebuild_marker_overlay_cache();
@@ -444,10 +458,8 @@ void App::apply_load_result(LoadResult result) {
         scene_preview_started_ && result.preserve_scene_preview_models;
     scene_preview_preserve_camera_on_rebuild_ =
         scene_preview_started_ && result.preserve_scene_preview_camera;
-    if (!scene_preview_started_ && scene_preview_canvas_) {
+    if (!scene_preview_started_) {
         scene_preview_canvas_->clear_scene();
-        scene_preview_preserve_models_on_rebuild_ = false;
-        scene_preview_preserve_camera_on_rebuild_ = false;
     }
     file_path_ = result.path;
     refresh_text_preview_after_map_load();
@@ -489,11 +501,11 @@ void App::apply_load_result(LoadResult result) {
         touch_recent_map(scenario_source_path_.empty() ? result.path : scenario_source_path_);
     }
     refresh_creator_message_history(result.notify_creator_messages);
-    if (scene_auto_load_on_map_open_ && !scene_preview_started_) {
+    if (view_3d_.scene_auto_load_on_map_open && !scene_preview_started_) {
         start_scene_preview();
     }
     load_state_.pending_started_at = result.started_at;
-    if (!show_plots_window_) finish_pending_load_timing_after_plan_data_ready();
+    if (!window_visibility_.show_plots_window) finish_pending_load_timing_after_plan_data_ready();
     if (edit_mode_enabled_ && has_model_ && !file_path_.empty() &&
         !edit_registry_loaded_ && !load_state_.running) {
         begin_edit_metadata_load();
@@ -609,7 +621,6 @@ void App::apply_edit_metadata_result(LoadResult result) {
     if (!result.ok) {
         set_program_status("status.map_loaded");
         KME_ADD_LOG("[error]edit metadata load failed: " + result.error);
-        if (result.handle) kv_free(result.handle);
         return;
     }
     std::string error;
@@ -624,13 +635,11 @@ void App::apply_edit_metadata_result(LoadResult result) {
         set_program_status("status.map_loaded");
         KME_ADD_LOG("[warn]edit metadata discarded: " + error);
         KME_ADD_LOG("[warn]reload from disk before editing this map");
-        if (result.handle) kv_free(result.handle);
         return;
     }
 
     if (handle_) kv_free(handle_);
-    handle_ = result.handle;
-    result.handle = nullptr;
+    handle_ = result.handle.release();
     distance_resolution_choices_.clear();
     distance_resolution_workflow_ = DistanceResolutionWorkflowState{};
     distance_resolution_attempt_history_ = DistanceResolutionAttemptHistory{};
@@ -736,8 +745,7 @@ App::LoadResult App::load_map_worker(std::string path, double unit_distance, boo
     out.load_profile = options.load_profile;
     auto maploader_started_at = std::chrono::steady_clock::now();
     unsigned load_flags = options.full_edit_registry ? KV_LOAD_EDIT_METADATA : KV_LOAD_PREVIEW;
-    std::unique_ptr<void, decltype(&kv_free)> handle(
-        kv_load_map_ex(path.c_str(), unit_distance, load_flags), &kv_free);
+    MapHandle handle(kv_load_map_ex(path.c_str(), unit_distance, load_flags));
     auto maploader_finished_at = std::chrono::steady_clock::now();
     out.maploader_seconds = std::chrono::duration<double>(maploader_finished_at - maploader_started_at).count();
     if (!handle) {
@@ -765,7 +773,7 @@ App::LoadResult App::load_map_worker(std::string path, double unit_distance, boo
             out.model.cp_arb[1] = cp_end;
             out.model.cp_arb[2] = cp_step;
         }
-        out.handle = handle.release();
+        out.handle = std::move(handle);
         out.ok = true;
         out.elapsed_seconds = elapsed_seconds();
     } catch (const std::exception& e) {

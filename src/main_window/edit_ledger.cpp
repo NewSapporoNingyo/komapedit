@@ -10,6 +10,7 @@
 #endif
 
 #include "kme.h"
+#include "edit_diagnostics.h"
 #include "../canvas2d/canvas2d_alignment.h"
 #include "app_settings.h"
 #include "debug_headless.h"
@@ -86,7 +87,7 @@ App::GuiTiming::Trace* App::begin_edit_timing(const char* operation) noexcept {
         edit_timing_outcome_ = "failed";
         edit_timing_change_count_ = 0;
         edit_timing_started_with_scene_ = scene_preview_started_;
-        edit_timing_wait_scene_frame_ = edit_timing_started_with_scene_ && show_scene_preview_window_;
+        edit_timing_wait_scene_frame_ = edit_timing_started_with_scene_ && window_visibility_.show_scene_preview_window;
         ++edit_timing_sequence_;
     }
     ++edit_timing_depth_;
@@ -119,7 +120,7 @@ void App::finish_edit_timing() noexcept {
             label, last_edit_seconds_, edit_timing_outcome_));
         set_program_status(edit_timing_outcome_ == "scene_refresh_failed"
             ? program_status_key_ : edit_timing_status_key_, format_double(last_edit_seconds_, 3));
-    } catch (const std::exception&) {
+    } catch (const std::bad_alloc&) {
         std::fputs("[WARN]komapedit: Edit timing output failed\n", stderr);
     }
 }
@@ -677,11 +678,13 @@ void App::refresh_local_preview_after_edit(const std::string& row_kind,
     refresh_local_preview_after_edits({{row_kind, edit_id}});
 }
 
-void App::refresh_local_preview_after_edits(const std::map<std::string, std::string>& targets) {
+void App::refresh_local_preview_after_edits(
+    const std::map<std::string, std::string>& targets, bool full_refresh) {
     if (targets.empty()) return;
     GuiTiming::Stage timing(kme::timing::GuiStage::RefreshLocal);
     if (targets.size() == 1 && targets.count("creator.message") != 0) {
-        invalidate_table_cache();
+        if (full_refresh) invalidate_table_cache();
+        else refresh_creator_message_table_cache();
         return;
     }
     const auto has = [&](const char* kind) { return targets.count(kind) != 0; };
@@ -733,7 +736,7 @@ void App::refresh_local_preview_after_edits(const std::map<std::string, std::str
         }
     }
     timing.next(kme::timing::GuiStage::RefreshTablesMarkers);
-    if (targets.size() == 1 && has("speedlimit")) {
+    if (!full_refresh && targets.size() == 1 && has("speedlimit")) {
         refresh_speed_limit_table_cache();
         rebuild_speed_limit_marker_overlay_cache();
     } else {
@@ -779,55 +782,6 @@ void App::refresh_local_preview_after_edits(const std::map<std::string, std::str
             scene_preview_preserve_camera_on_rebuild_ = true;
         }
     }
-}
-
-void normalize_station_preview_rows(MapModel& model) {
-    std::stable_sort(model.station_list_rows.begin(), model.station_list_rows.end(),
-                     [](const TableRow& a, const TableRow& b) {
-                         double da = table_cell_number(a, "_distance");
-                         double db = table_cell_number(b, "_distance");
-                         if (da != db) return da < db;
-                         return table_cell_number(a, "_order") < table_cell_number(b, "_order");
-                     });
-
-    model.station_names.clear();
-    for (const TableRow& definition : model.station_definition_rows) {
-        const std::string key = ascii_lower(table_cell(definition, "stationKey"));
-        if (!key.empty()) {
-            model.station_names[key] = table_cell(definition, "stationName");
-        }
-    }
-    model.station_positions.clear();
-    model.stations.clear();
-    std::set<std::string> seen;
-    size_t own_row = 0;
-    for (size_t i = 0; i < model.station_list_rows.size(); ++i) {
-        TableRow& row = model.station_list_rows[i];
-        double distance = table_cell_number(row, "_distance");
-        row.cells["rowNumber"] = std::to_string(i + 1);
-        row.cells["dist"] = format_double(distance - model.distance_origin, 0);
-
-        std::string key = table_cell(row, "posKey");
-        if (key.empty()) continue;
-        Station station;
-        station.key = key;
-        auto station_name = model.station_names.find(ascii_lower(key));
-        station.name = station_name == model.station_names.end() ? key : station_name->second;
-        if (station.name.empty()) station.name = key;
-        row.cells["stationName"] = station.name;
-        station.distance = distance;
-        station.mileage = distance - model.distance_origin;
-        if (!model.own.empty()) {
-            while (own_row + 1 < model.own.rows && model.own.at(own_row, 0) < distance) ++own_row;
-            if (own_row >= model.own.rows) own_row = model.own.rows - 1;
-            station.x = model.own.at(own_row, 1);
-            station.y = model.own.at(own_row, 2);
-            station.z = model.own.at(own_row, 3);
-        }
-        model.station_positions.push_back(station);
-        if (seen.insert(key).second) model.stations.push_back(std::move(station));
-    }
-    bind_station_position_edit_ids(model);
 }
 
 int inspector_request_match_score(const TableRow& row,
@@ -1423,9 +1377,9 @@ bool App::parse_and_log_edit_report(const KvEditReportSnapshot& report,
                 edit_report_string(report, report.blocking_errors[i]);
             repeater_key_conflict = repeater_key_conflict ||
                 message.rfind(
-                    "Repeater key overlaps another Repeater interval", 0) == 0;
+                    kme::edit_diagnostics::repeater_overlap, 0) == 0;
             other_track_key_conflict = other_track_key_conflict ||
-                message.rfind("Other-track key already exists in map", 0) == 0;
+                message.rfind(kme::edit_diagnostics::other_track_collision, 0) == 0;
             const std::pair<std::string_view, const char*> list_header_errors[] = {
                 {"resource-list-header-mismatch:station", "status.edit.not_station_list_file"},
                 {"resource-list-header-mismatch:structure", "status.edit.not_structure_list_file"},
@@ -1517,7 +1471,7 @@ std::shared_ptr<const KvEditReportSnapshot> own_edit_report(const KvEditReportSn
 
 }
 
-void App::MapEditHandleDeleter::operator()(void* handle) const {
+void MapHandleDeleter::operator()(void* handle) const {
     kv_free(handle);
 }
 
@@ -1581,7 +1535,7 @@ App::PreparedMapEdit App::prepare_map_edit(KvEditReplay* replay,
     return result;
 }
 
-App::PreparedMapEdit App::prepare_map_commit(MapEditHandle handle) {
+App::PreparedMapEdit App::prepare_map_commit(MapHandle handle) {
     PreparedMapEdit result;
     result.handle = std::move(handle);
     MapEditLogCapture log_capture(result.logs);
@@ -1713,7 +1667,7 @@ bool App::publish_map_edit(ActiveMapEdit& edit, PreparedMapEdit& result) {
     pending_edit_changes_ = std::move(edit.ledger);
     refresh_pending_edit_counts();
     timing.next(kme::timing::GuiStage::PreviewRefresh);
-    refresh_local_preview_after_edits(targets);
+    refresh_local_preview_after_edits(targets, refresh.full || refresh.alignment);
     if (pending_edit_changes_.empty()) distance_resolution_choices_.clear();
     if (edit.intent.inspector &&
         (!live_map_edits_ || edit.intent.origin.empty() ||

@@ -333,7 +333,7 @@ void App::render_plot_mileage(ImGuiID plot_id, bool include_profile, bool includ
 }
 
 void App::render_profile_plot(const ProfileData& data, ImVec2 size) {
-    if (!show_profile_graph_) return;
+    if (!view_2d_.show_profile_graph) return;
     using canvas2d::AlignmentDragSurface;
     ScopedImPlotFitButton disable_fit(is_2d_mileage_mode());
     ImGuiIO& io = ImGui::GetIO();
@@ -421,8 +421,8 @@ void App::render_profile_plot(const ProfileData& data, ImVec2 size) {
         }
         plot_line_vec("Own", data.own_x, data.own_y, ImVec4(1, 1, 1, 1), line_widths.own_track_px);
         for (const auto& t : data.other) plot_line_vec(t.key.c_str(), t.x, t.y, t.color, line_widths.other_track_px);
-        if (show_gradient_pos_ || mode_ == Mode::Edit) {
-            if (show_gradient_pos_) {
+        if (view_2d_.show_gradient_pos || mode_ == Mode::Edit) {
+            if (view_2d_.show_gradient_pos) {
                 for (const auto& p : data.gradient_points) {
                     draw_profile_vertical_marker(p.x, p.y, ProfileMarkerDirection::Down,
                                                  IM_COL32(255, 255, 255, 140),
@@ -492,11 +492,11 @@ void App::render_profile_plot(const ProfileData& data, ImVec2 size) {
                     }
                 }
             }
-            if (show_gradient_pos_ && show_gradient_values_) {
+            if (view_2d_.show_gradient_pos && view_2d_.show_gradient_values) {
                 draw_bottom_locked_plot_labels(data.gradient_labels);
             }
         }
-        if (show_stations_) {
+        if (view_2d_.show_stations) {
             const float station_marker_radius =
                 k_default_station_marker_size * marker_size_scale_from_percent(marker_size_percent_);
             for (size_t station_index = 0;
@@ -506,8 +506,8 @@ void App::render_profile_plot(const ProfileData& data, ImVec2 size) {
                 double y = s.z - model_.height_origin;
                 draw_profile_vertical_marker(x, y, ProfileMarkerDirection::Up,
                                              IM_COL32(255, 255, 255, 191), line_widths.chart_marker_px, true, station_marker_radius);
-                if (show_station_names_) draw_plot_point_right_text(x, y, s.name, IM_COL32(255, 255, 255, 255));
-                if (show_station_mileage_) {
+                if (view_2d_.show_station_names) draw_plot_point_right_text(x, y, s.name, IM_COL32(255, 255, 255, 255));
+                if (view_2d_.show_station_mileage) {
                     draw_fixed_y_plot_text(
                         x, data.station_mileage_labels[station_index],
                         IM_COL32(255, 216, 77, 255), FixedPlotY::Top);
@@ -575,7 +575,7 @@ void App::render_profile_plot(const ProfileData& data, ImVec2 size) {
 }
 
 void App::render_radius_plot(const ProfileData& data, ImVec2 size) {
-    if (!show_radius_graph_) return;
+    if (!view_2d_.show_radius_graph) return;
     ScopedImPlotFitButton disable_fit(is_2d_mileage_mode());
     const CanvasLineWidthSettings line_widths = clamp_canvas_line_widths(canvas_line_widths_);
     const ImVec2 grid_line_size(line_widths.background_grid_px, line_widths.background_grid_px);
@@ -605,14 +605,14 @@ void App::render_radius_plot(const ProfileData& data, ImVec2 size) {
         ImPlot::SetupAxisLimits(ImAxis_Y1, -2.2, 2.2, ImPlotCond_Always);
         plot_line_vec("RadiusSign", data.curve_x, data.curve_y, ImVec4(1, 1, 1, 1), line_widths.own_track_px);
         for (const auto& label : data.radius_labels) ImPlot::PlotText(label.text.c_str(), label.x, label.y, ImVec2(-6, 0), {ImPlotProp_Flags, ImPlotTextFlags_Vertical});
-        if (show_stations_) {
+        if (view_2d_.show_stations) {
             for (size_t station_index = 0;
                  station_index < data.stations.size(); ++station_index) {
                 const Station& s = data.stations[station_index];
                 double x = s.distance;
                 ImPlot::PlotInfLines(("##rst" + s.key).c_str(), &x, 1, {ImPlotProp_LineColor, ImVec4(1, 1, 1, 0.55f), ImPlotProp_LineWeight, line_widths.chart_marker_px, ImPlotProp_Flags, ImPlotItemFlags_NoLegend});
-                if (show_station_names_) draw_fixed_y_plot_text(x, s.name, IM_COL32(255, 255, 255, 255), FixedPlotY::Top);
-                if (show_station_mileage_) {
+                if (view_2d_.show_station_names) draw_fixed_y_plot_text(x, s.name, IM_COL32(255, 255, 255, 255), FixedPlotY::Top);
+                if (view_2d_.show_station_mileage) {
                     draw_fixed_y_plot_text(
                         x, data.station_mileage_labels[station_index],
                         IM_COL32(255, 216, 77, 255), FixedPlotY::Bottom);
@@ -643,7 +643,7 @@ void App::render_radius_plot(const ProfileData& data, ImVec2 size) {
 }
 
 void App::render_plots() {
-    if (!show_plots_window_) {
+    if (!window_visibility_.show_plots_window) {
         profile_plot_rect_valid_ = false;
         plan_alignment_->cancel_drag();
         cancel_background_drag();
@@ -653,7 +653,7 @@ void App::render_plots() {
     std::string title = tr("frame.plots") + "###Plots";
     if (dock_main_id_) ImGui::SetNextWindowDockID(dock_main_id_, ImGuiCond_FirstUseEver);
     if (focus_plots_next_) ImGui::SetNextWindowFocus();
-    if (!ImGui::Begin(title.c_str(), &show_plots_window_)) {
+    if (!ImGui::Begin(title.c_str(), &window_visibility_.show_plots_window)) {
         profile_plot_rect_valid_ = false;
         plan_alignment_->cancel_drag();
         cancel_background_drag();
@@ -662,7 +662,7 @@ void App::render_plots() {
         ImGui::End();
         return;
     }
-    if (!show_profile_graph_) {
+    if (!view_2d_.show_profile_graph) {
         profile_plot_rect_valid_ = false;
         if (plan_alignment_->dragging(canvas2d::AlignmentDragSurface::Profile)) {
             plan_alignment_->cancel_drag();
@@ -677,7 +677,7 @@ void App::render_plots() {
     ImVec2 avail = ImGui::GetContentRegionAvail();
     float splitter_h = 6.0f;
     float plan_h = avail.y;
-    bool any_graph = show_profile_graph_ || show_radius_graph_;
+    bool any_graph = view_2d_.show_profile_graph || view_2d_.show_radius_graph;
     if (any_graph) plan_h = std::max(80.0f, avail.y * static_cast<float>(plan_height_) - splitter_h);
     render_plan_canvas(ImVec2(avail.x, plan_h));
 
@@ -689,7 +689,7 @@ void App::render_plots() {
         }
         const ProfileData& profile = current_profile_data();
         ImVec2 graph_avail = ImGui::GetContentRegionAvail();
-        if (show_profile_graph_ && show_radius_graph_) {
+        if (view_2d_.show_profile_graph && view_2d_.show_radius_graph) {
             float left_w = graph_avail.x * static_cast<float>(graph_split_);
             render_profile_plot(profile, ImVec2(left_w - 3.0f, graph_avail.y));
             ImGui::SameLine();
@@ -700,9 +700,9 @@ void App::render_plots() {
             }
             ImGui::SameLine();
             render_radius_plot(profile, ImVec2(-1.0f, graph_avail.y));
-        } else if (show_profile_graph_) {
+        } else if (view_2d_.show_profile_graph) {
             render_profile_plot(profile, graph_avail);
-        } else if (show_radius_graph_) {
+        } else if (view_2d_.show_radius_graph) {
             render_radius_plot(profile, graph_avail);
         }
     }

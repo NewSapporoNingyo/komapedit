@@ -756,18 +756,19 @@ const std::vector<size_t>& new_element_template_display_order() {
     return display_order;
 }
 
-void render_new_element_usage_text(std::string_view text) {
+std::vector<std::string> layout_new_element_usage(std::string_view text, float wrap_width) {
     // ImGui's normal word wrapping treats an uninterrupted CJK run as one
     // word. Split non-ASCII code points into individually breakable tokens so
     // localized descriptions can use the available list width naturally.
     // The child window's built-in padding remains the narrow safe gap at both
     // edges, so descriptions can otherwise use the full available width.
-    const float wrap_width = std::max(1.0f, ImGui::GetContentRegionAvail().x);
     const char* const text_end = text.data() + text.size();
-    const auto flush_line = [](std::string& line) {
-        if (line.empty()) return;
-        ImGui::TextUnformatted(line.c_str());
-        line.clear();
+    std::vector<std::string> lines;
+    const auto flush_line = [&](std::string& line) {
+        if (!line.empty()) {
+            lines.push_back(std::move(line));
+            line.clear();
+        }
     };
 
     std::string line;
@@ -833,6 +834,21 @@ void render_new_element_usage_text(std::string_view text) {
         cursor = token_end;
     }
     flush_line(line);
+    return lines;
+}
+
+void render_new_element_usage_text(WizardUsageLayout& cache, const std::string& text) {
+    auto* font = ImGui::GetFont();
+    const float font_size = ImGui::GetFontSize();
+    const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+    const float dpi = ImGui::GetWindowDpiScale();
+    if (cache.font != font || cache.font_size != font_size ||
+        cache.width != width || cache.dpi != dpi) {
+        cache = {font, font_size, width, dpi, {}};
+    }
+    const auto [entry, inserted] = cache.lines.try_emplace(text);
+    if (inserted) entry->second = layout_new_element_usage(text, width);
+    for (const auto& line : entry->second) ImGui::TextUnformatted(line.c_str());
 }
 
 bool new_element_target_is_resource_list(
@@ -1443,32 +1459,9 @@ bool App::apply_new_element_insert() {
         set_program_status("status.edit.required_field");
         return false;
     }
-    auto field_blank = [&](const char* key) {
-        const MapElementEditFieldState* field = find_inspector_field(form, key);
-        return !field || trim_gui_ascii_copy(edit_field_buffer_text(*field)).empty();
-    };
-    if (tpl.row_kind == "adhesion.change" &&
-        field_blank("b") != field_blank("c")) {
+    if (!environment_edit_fields_complete(form, tpl.row_kind, tpl.method == "Set")) {
         set_program_status("status.edit.required_field");
         return false;
-    }
-    if (tpl.row_kind == "fog.change") {
-        const bool density = !field_blank("density");
-        const bool red = !field_blank("red");
-        const bool green = !field_blank("green");
-        const bool blue = !field_blank("blue");
-        const bool all_colors = red && green && blue;
-        const bool any_color = red || green || blue;
-        const std::string method(tpl.method);
-        if (method == "Set") {
-            if (!density || !all_colors) {
-                set_program_status("status.edit.required_field");
-                return false;
-            }
-        } else if (any_color != all_colors || (all_colors && !density)) {
-            set_program_status("status.edit.required_field");
-            return false;
-        }
     }
     if (own_track_wizard) {
         const auto transition_after_statement = [&](const char* transition_key,
@@ -1726,7 +1719,7 @@ bool App::apply_new_element_insert() {
         new_element_wizard_.awaiting_validation = false;
         if (!applied) return;
         if (open_messages) {
-            show_creator_messages_window_ = true;
+            window_visibility_.show_creator_messages_window = true;
             new_element_wizard_.close_after_successful_apply = true;
         }
         finish_new_element_wizard_after_successful_apply();
@@ -1811,7 +1804,7 @@ void App::render_new_element_wizard() {
             wizard.selected_template = template_index;
         }
         ImGui::PushStyleColor(ImGuiCol_Text, dim_text);
-        render_new_element_usage_text(usage);
+        render_new_element_usage_text(wizard.usage_layout, usage);
         ImGui::PopStyleColor();
         ImGui::Separator();
     };
@@ -2142,7 +2135,7 @@ void App::render_new_file_wizard() {
             const std::string& usage = tr(tpl.usage_key);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", usage.c_str());
             ImGui::PushStyleColor(ImGuiCol_Text, dim_text);
-            render_new_element_usage_text(usage);
+            render_new_element_usage_text(wizard.usage_layout, usage);
             ImGui::PopStyleColor();
             ImGui::Separator();
         }

@@ -6,6 +6,7 @@
 
 #include "maploader.h"
 #include "repeater_linkage.h"
+#include "../maploader_tasks.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -27,6 +28,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -48,6 +50,46 @@ void check(bool condition, const char* message) {
     if (condition) return;
     ++failures;
     std::cerr << "FAIL: " << message << '\n';
+}
+
+void bounded_tasks_contract() {
+    using namespace kme::maploader::detail;
+    struct StartFailure {
+        int& moves;
+
+        explicit StartFailure(int& count) : moves(count) {}
+        StartFailure(StartFailure&& other) : moves(other.moves) {
+            if (++moves == 3) {
+                throw std::system_error(std::make_error_code(
+                    std::errc::resource_unavailable_try_again));
+            }
+        }
+        void operator()() const {}
+    };
+
+    int moves = 0;
+    bool startup_error = false;
+    try {
+        launch_bounded_maploader_task(StartFailure(moves)).wait();
+    } catch (const std::system_error& error) {
+        startup_error = error.code() == std::errc::resource_unavailable_try_again;
+    }
+    check(startup_error && g_active_maploader_tasks == 0,
+          "bounded task startup propagates the error and releases its slot");
+    check(launch_bounded_maploader_task([] { return 1; }).get() == 1 &&
+              g_active_maploader_tasks == 0,
+          "bounded task startup can be retried");
+
+    for (size_t index = 0; index < k_max_parallel_maploader_tasks; ++index) {
+        check(try_acquire_maploader_task_slot(), "bounded task reserve available slot");
+    }
+    auto overflow = launch_bounded_maploader_task([] { return 2; });
+    check(overflow.wait_for(std::chrono::seconds{0}) == std::future_status::deferred &&
+              overflow.get() == 2 && g_active_maploader_tasks == k_max_parallel_maploader_tasks,
+          "a saturated task pool defers work without claiming another slot");
+    for (size_t index = 0; index < k_max_parallel_maploader_tasks; ++index) {
+        release_maploader_task_slot();
+    }
 }
 
 template <typename T>
@@ -2050,6 +2092,51 @@ int scenario_route_contract() {
                             0u, "bad # title");
             kv_free_scenario_snapshot(baseline);
         }
+    }
+
+    {
+        const auto path = directory / "wide-space-fields.txt";
+        const std::string original =
+            u8"BveTs Scenario 2.00:utf-8\r\n"
+            u8"Title = Earlier\r\n"
+            u8"　Title　= Before　 ; keep title comment\r\n"
+            u8" Route　=　maps\\map-a.txt　* 2　 # keep Route comment\r\n"
+            u8"　Vehicle　= train.txt　";
+        write_bytes(path, original);
+        const auto* baseline = load_snapshot(path);
+        check(baseline && baseline->route_count == 1 &&
+                  baseline->routes[0].weight == 2.0 &&
+                  scenario_string(*baseline, baseline->title) == "Before",
+              "Scenario reader handles wide whitespace and the last effective field");
+        if (baseline) {
+            const std::string vehicle = "train.txt";
+            const auto* saved = save_vehicle_draft(
+                path, *baseline, {{utf8_view(vehicle), 1.0, 0u, 0u}}, "After");
+            std::string expected = original;
+            expected.replace(expected.find("Before"), 6, "After");
+            check(saved && scenario_string(*saved, saved->title) == "After" &&
+                      read_bytes(path) == expected,
+                  "Scenario Save changes the effective value and preserves surrounding bytes");
+            kv_free_scenario_snapshot(saved);
+        }
+        kv_free_scenario_snapshot(baseline);
+    }
+
+    {
+        const auto map = directory / "wide-space-map.txt";
+        write_bytes(map, u8"BveTs Map 2.02:utf-8\n$ offset　= 10;\n$offset;\nCurve　. Begin(450);\n");
+        MapHandle spaced(kv_load_map_ex(map.u8string().c_str(), 25.0, KV_LOAD_EDIT_METADATA));
+        KvMapSnapshot parsed{};
+        check(spaced.value &&
+                  kv_get_map_snapshot(spaced.value, KV_MAP_SNAPSHOT_VERSION,
+                                      &parsed, sizeof(parsed)) &&
+                  parsed.curve_count == 1 && nearly_equal(parsed.curves[0].distance, 10.0),
+              "Map statement lookahead shares the wide-space tokenizer");
+        MapHandle invalid_utf8(kv_load_map_ex("\xff-invalid-map.txt", 25.0, KV_LOAD_EDIT_METADATA));
+        const auto* error = kv_get_last_error();
+        check(!invalid_utf8.value && error &&
+                  std::string_view(error).find("UTF-8 path decode failed") != std::string_view::npos,
+              "Map rejects invalid UTF-8 on the file path boundary");
     }
 
     // The expected source hash is a disk concurrency guard. An external
@@ -4799,6 +4886,16 @@ void curve_interpolate_edit_contract() {
         const std::unique_ptr<KvEditReplay, decltype(&kv_edit_replay_free)> replay(
             kv_edit_replay_create(handle.value), kv_edit_replay_free);
         check(replay != nullptr, "v15 edit replay captures a loaded disk baseline");
+        KvEditReportSnapshot initial_report{};
+        const KvEditBatch initial_empty{};
+        void* initial_candidate = nullptr;
+        check(kv_edit_replay_prepare_typed(replay.get(), &initial_empty, &initial_candidate,
+                  &initial_report, sizeof(initial_report)) != 0 && initial_candidate &&
+                  initial_report.ok && initial_report.full_reparse_ok,
+              "first replay prepares an empty disk baseline");
+        kv_free(initial_candidate);
+        check(initial_report.report_revision == 1 && initial_report.ok,
+              "replay owns the empty-batch report after candidate release");
         UpdateBatch update(edit_ids[2], source_hash, "0.125", "cant");
         KvEditReportSnapshot report{};
         MapHandle candidate(nullptr);
@@ -13794,6 +13891,7 @@ int main(int argc, char** argv) {
     }
     const std::string mode = argv[1];
     if (mode == "snapshot") {
+        bounded_tasks_contract();
         finite_distance_contract();
         snapshot_contract();
         signal_list_column_snapshot_contract();

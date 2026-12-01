@@ -697,14 +697,8 @@ void App::discard_all_editable_list_drafts() {
 }
 
 void App::run_pending_editable_list_actions() {
-    if (pending_editable_list_actions_.empty()) return;
-    // Take the queue so an action that triggers another deferred push (none
-    // today) can never recurse into itself while it is being consumed.
-    std::vector<DeferredEditableListAction> actions =
-        std::move(pending_editable_list_actions_);
-    pending_editable_list_actions_.clear();
+    const auto actions = std::exchange(pending_editable_list_actions_, {});
     for (const DeferredEditableListAction& action : actions) {
-        if (!action.edit || !action.spec) continue;
         EditableListEditState& edit = *action.edit;
         const EditableListSpec& spec = *action.spec;
         if (live_map_edits_) flush_hot_edit(true);
@@ -1028,9 +1022,7 @@ bool App::insert_editable_list_row(EditableListEditState& edit,
         visible_row >= static_cast<int>(edit.rows.size())) {
         return false;
     }
-    const size_t anchor_index =
-        static_cast<size_t>(visible_row);
-    if (anchor_index >= edit.rows.size()) return false;
+    const size_t anchor_index = static_cast<size_t>(visible_row);
     const EditableListDraftRow& anchor = edit.rows[anchor_index];
     if (anchor.deleted || anchor.target_source_file.empty()) return false;
 
@@ -1112,7 +1104,6 @@ bool App::delete_editable_list_row(EditableListEditState& edit,
     if (visible_row < 0 ||
         visible_row >= static_cast<int>(edit.rows.size())) return false;
     const size_t draft_index = static_cast<size_t>(visible_row);
-    if (draft_index >= edit.rows.size()) return false;
     if (edit.rows[draft_index].inserted) {
         edit.rows.erase(edit.rows.begin() + static_cast<std::ptrdiff_t>(draft_index));
         edit.selected_row = std::min(

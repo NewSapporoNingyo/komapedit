@@ -627,10 +627,6 @@ struct Canvas3D::Impl {
         float face_sign,
         const ImVec4* theme_override);
 
-    static void scene_marker_frame(const Canvas3DTrackPoint& point,
-                                   canvas3d_detail::DVec3& right,
-                                   canvas3d_detail::DVec3& up,
-                                   canvas3d_detail::DVec3& forward);
 
     static canvas3d_detail::SceneMarkerGeometrySpan append_scene_marker_geometry(
         const Canvas3DSceneMarker& marker,
@@ -776,7 +772,6 @@ struct Canvas3D::Impl {
 
     bool update_scene_structure_gizmo_projections(const canvas3d_detail::SceneViewProjection& view);
 
-    canvas3d_detail::SceneGizmoHandle* scene_gizmo_handle(canvas3d_detail::SceneGizmoTarget target);
 
     std::optional<Canvas3DPlacementDragUpdate> handle_scene_structure_gizmo_input(
         bool canvas_hovered, int width, int height, ImVec2 mouse_local);

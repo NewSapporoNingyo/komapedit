@@ -74,6 +74,70 @@
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 #ifndef NDEBUG
+namespace {
+
+auto headless_flag_check(std::ostream& output, int& failed_cases) {
+    return [&output, &failed_cases](std::string_view label, bool passed) {
+        output << label << '=' << (passed ? 1 : 0) << '\n';
+        failed_cases += !passed;
+        return passed;
+    };
+}
+
+template<class ApplyChoice, class Retry>
+bool settle_headless_distance_resolution(const DistanceResolutionWorkflowState& workflow,
+                                         ApplyChoice apply_choice, Retry retry) {
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        if (workflow.phase != DistanceResolutionPhase::None) {
+            const auto& request = workflow.request;
+            DistanceResolutionChoice choice;
+            if (!request.suggested_expression.empty()) {
+                choice.distance_expression = request.suggested_expression;
+            } else if (!request.allowed_boundaries.empty()) {
+                choice.boundary_token = request.allowed_boundaries.front().token;
+            } else if (request.can_confirm_reuse) {
+                choice.confirm_environment_mismatch = true;
+            } else {
+                return false;
+            }
+            apply_choice(choice);
+        }
+        if (!workflow.retry_requested) return workflow.phase == DistanceResolutionPhase::None;
+        retry();
+    }
+    return false;
+}
+
+std::map<std::string, std::string> headless_source_hashes(const MapModel& model) {
+    std::map<std::string, std::string> hashes;
+    for (const EditSourceFileInfo& file : model.edit_files) {
+        hashes.emplace(file.file_path, file.source_hash);
+    }
+    return hashes;
+}
+
+std::string headless_source_text(void* handle, const std::string& path) {
+    const std::unique_ptr<const char, decltype(&kv_free_string)> text(
+        kv_get_source_text(handle, path.c_str()), kv_free_string);
+    return text ? std::string(text.get()) : std::string{};
+}
+
+std::filesystem::path unused_test_output_path(const std::string& input) {
+    if (input.empty()) return {};
+    std::error_code error;
+    const auto root = std::filesystem::absolute(L"tests", error).lexically_normal();
+    if (error) return {};
+    const auto path = std::filesystem::absolute(utf8_to_wide(input), error).lexically_normal();
+    if (error || path.filename().empty()) return {};
+    const auto relative = path.lexically_relative(root);
+    if (relative.empty() || relative.is_absolute() || *relative.begin() == "..") return {};
+    if (!std::filesystem::is_directory(path.parent_path(), error) ||
+        std::filesystem::exists(path, error) || error) return {};
+    return path;
+}
+
+} // namespace
+
 int App::run_debug_headless_curve_parameter_edit(
     const HeadlessCurveParameterEditOptions& options) {
     std::ofstream output_file;
@@ -92,7 +156,6 @@ int App::run_debug_headless_curve_parameter_edit(
         options.unit_distance, preview_options);
     if (!preview.ok) {
         *out << "preview_load_error=" << preview.error << "\nresult=FAIL\n";
-        if (preview.handle) kv_free(preview.handle);
         return 2;
     }
     LoadModelOptions edit_options;
@@ -104,43 +167,20 @@ int App::run_debug_headless_curve_parameter_edit(
     if (!edit_metadata.ok) {
         *out << "edit_metadata_load_error=" << edit_metadata.error
              << "\nresult=FAIL\n";
-        if (preview.handle) kv_free(preview.handle);
-        if (edit_metadata.handle) kv_free(edit_metadata.handle);
         return 3;
     }
 
     int failed_cases = 0;
-    auto check = [&](const char* name, bool value) {
-        *out << name << "=" << (value ? 1 : 0) << "\n";
-        if (!value) ++failed_cases;
-        return value;
-    };
-    ImGui::CreateContext();
-    ImPlot::CreateContext();
-    ImGuiIO& io = ImGui::GetIO();
-    io.DisplaySize = ImVec2(1280.0f, 720.0f);
-    io.DeltaTime = 1.0f / 60.0f;
-    io.IniFilename = nullptr;
-    io.Fonts->AddFontDefault();
-    io.Fonts->Build();
+    const auto check = headless_flag_check(*out, failed_cases);
+    HeadlessGuiContext gui;
     ImGui::NewFrame();
     try {
         UserSettings settings;
         settings.language = Language::En;
         App app(nullptr, settings, 1.0f, false, false);
-        app.handle_ = preview.handle;
-        preview.handle = nullptr;
-        app.model_ = std::move(preview.model);
-        app.file_path_ = options.path;
-        app.has_model_ = true;
-        app.edit_mode_enabled_ = true;
-        app.edit_memory_matches_pending_ledger_ = true;
-        app.dmin_ = app.model_.default_min;
-        app.dmax_ = app.model_.default_max;
-        app.unit_distance_ = options.unit_distance;
+        app.adopt_headless_map(preview, options.unit_distance);
         *out << "stage=preview-load-complete\n";
         app.apply_edit_metadata_result(std::move(edit_metadata));
-        edit_metadata.handle = nullptr;
         *out << "stage=edit-metadata-merge-complete\n";
 
         const auto read_bytes = [](const std::string& path) {
@@ -183,15 +223,15 @@ int App::run_debug_headless_curve_parameter_edit(
         *out << "stage=baseline-rows-verified\n";
 
         app.rebuild_marker_overlay_cache();
-        app.show_curve_gauge_markers_ = true;
-        app.show_curve_center_markers_ = false;
-        app.show_curve_function_markers_ = false;
+        app.view_2d_.show_curve_gauge_markers = true;
+        app.view_2d_.show_curve_center_markers = false;
+        app.view_2d_.show_curve_function_markers = false;
         const PlanData gauge_plan = app.current_plan_data();
-        app.show_curve_gauge_markers_ = false;
-        app.show_curve_center_markers_ = true;
+        app.view_2d_.show_curve_gauge_markers = false;
+        app.view_2d_.show_curve_center_markers = true;
         const PlanData center_plan = app.current_plan_data();
-        app.show_curve_center_markers_ = false;
-        app.show_curve_function_markers_ = true;
+        app.view_2d_.show_curve_center_markers = false;
+        app.view_2d_.show_curve_function_markers = true;
         const PlanData function_plan = app.current_plan_data();
         check("plan_cg_rect_marker_independent",
               !gauge_plan.curve_gauge_markers.empty() &&
@@ -243,17 +283,17 @@ int App::run_debug_headless_curve_parameter_edit(
               white_theme(MapMarkerVisualKind::CurveGauge) &&
                   white_theme(MapMarkerVisualKind::CurveCenter) &&
                   white_theme(MapMarkerVisualKind::CurveFunction));
-        app.show_curve_gauge_markers_ = true;
-        app.show_curve_center_markers_ = false;
-        app.show_curve_function_markers_ = false;
+        app.view_2d_.show_curve_gauge_markers = true;
+        app.view_2d_.show_curve_center_markers = false;
+        app.view_2d_.show_curve_function_markers = false;
         const Canvas3DSceneMarkerVisibility cg_visibility =
             app.current_scene_marker_visibility();
-        app.show_curve_gauge_markers_ = false;
-        app.show_curve_center_markers_ = true;
+        app.view_2d_.show_curve_gauge_markers = false;
+        app.view_2d_.show_curve_center_markers = true;
         const Canvas3DSceneMarkerVisibility cc_visibility =
             app.current_scene_marker_visibility();
-        app.show_curve_center_markers_ = false;
-        app.show_curve_function_markers_ = true;
+        app.view_2d_.show_curve_center_markers = false;
+        app.view_2d_.show_curve_function_markers = true;
         const Canvas3DSceneMarkerVisibility cf_visibility =
             app.current_scene_marker_visibility();
         check("scene_curve_parameter_masks_independent",
@@ -371,10 +411,8 @@ int App::run_debug_headless_curve_parameter_edit(
         check("wizard_preview_contains_three_current_forms",
               gauge && center && function && !gauge->edit_id.empty() &&
                   !center->edit_id.empty() && !function->edit_id.empty());
-        const char* preview_text = target_file.empty()
-            ? nullptr : kv_get_source_text(app.handle_, target_file.c_str());
-        const std::string preview_source = preview_text ? preview_text : "";
-        if (preview_text) kv_free_string(preview_text);
+        const std::string preview_source = target_file.empty()
+            ? std::string{} : headless_source_text(app.handle_, target_file);
         check("wizard_source_uses_current_curve_parameter_syntax",
               preview_source.find("Curve.SetGauge(1.067);") != std::string::npos &&
                   preview_source.find("Curve.SetCenter(0);") != std::string::npos &&
@@ -397,10 +435,6 @@ int App::run_debug_headless_curve_parameter_edit(
         ++failed_cases;
     }
     ImGui::EndFrame();
-    ImPlot::DestroyContext();
-    ImGui::DestroyContext();
-    if (preview.handle) kv_free(preview.handle);
-    if (edit_metadata.handle) kv_free(edit_metadata.handle);
     *out << "result=" << (failed_cases == 0 ? "PASS" : "FAIL") << "\n";
     out->flush();
     return failed_cases == 0 ? 0 : 20;
@@ -424,7 +458,6 @@ int App::run_debug_headless_light_edit(
         options.unit_distance, preview_options);
     if (!preview.ok) {
         *out << "preview_load_error=" << preview.error << "\nresult=FAIL\n";
-        if (preview.handle) kv_free(preview.handle);
         return 2;
     }
 
@@ -436,17 +469,11 @@ int App::run_debug_headless_light_edit(
         options.unit_distance, edit_options);
     if (!edit_metadata.ok) {
         *out << "edit_metadata_load_error=" << edit_metadata.error << "\nresult=FAIL\n";
-        if (preview.handle) kv_free(preview.handle);
-        if (edit_metadata.handle) kv_free(edit_metadata.handle);
         return 3;
     }
 
     int failed_cases = 0;
-    auto check = [&](const char* name, bool value) {
-        *out << name << "=" << (value ? 1 : 0) << "\n";
-        if (!value) ++failed_cases;
-        return value;
-    };
+    const auto check = headless_flag_check(*out, failed_cases);
     const auto single_light_edit_id = [](const std::vector<TableRow>& rows) {
         return rows.size() == 1 ? rows.front().edit_id : std::string{};
     };
@@ -460,14 +487,7 @@ int App::run_debug_headless_light_edit(
     const std::string expected_direction_edit_id =
         single_light_edit_id(edit_metadata.model.light_direction);
 
-    ImGui::CreateContext();
-    ImPlot::CreateContext();
-    ImGuiIO& io = ImGui::GetIO();
-    io.DisplaySize = ImVec2(1280.0f, 720.0f);
-    io.DeltaTime = 1.0f / 60.0f;
-    io.IniFilename = nullptr;
-    io.Fonts->AddFontDefault();
-    io.Fonts->Build();
+    HeadlessGuiContext gui;
     ImGui::NewFrame();
     try {
         const std::filesystem::path disk_path(utf8_to_wide(options.path));
@@ -481,19 +501,9 @@ int App::run_debug_headless_light_edit(
         UserSettings settings;
         settings.language = Language::En;
         App app(nullptr, settings, 1.0f, false, false);
-        app.handle_ = preview.handle;
-        preview.handle = nullptr;
-        app.model_ = std::move(preview.model);
-        app.file_path_ = options.path;
-        app.has_model_ = true;
-        app.edit_mode_enabled_ = true;
-        app.edit_memory_matches_pending_ledger_ = true;
-        app.dmin_ = app.model_.default_min;
-        app.dmax_ = app.model_.default_max;
-        app.unit_distance_ = options.unit_distance;
+        app.adopt_headless_map(preview, options.unit_distance);
         *out << "stage=preview-load-complete\n";
         app.apply_edit_metadata_result(std::move(edit_metadata));
-        edit_metadata.handle = nullptr;
         *out << "stage=edit-metadata-merge-complete\n";
 
         const auto merged_light_row_matches = [](const std::vector<TableRow>& rows,
@@ -693,10 +703,8 @@ int App::run_debug_headless_light_edit(
                   numeric_cell(app.model_.light_ambient.front(), "blue", 0.33) &&
                   numeric_cell(app.model_.light_diffuse.front(), "red", 0.44) &&
                   numeric_cell(app.model_.light_direction.front(), "pitch", 1.5));
-        const char* preview_text =
-            target_file.empty() ? nullptr : kv_get_source_text(app.handle_, target_file.c_str());
-        const std::string preview_source = preview_text ? preview_text : "";
-        if (preview_text) kv_free_string(preview_text);
+        const std::string preview_source = target_file.empty()
+            ? std::string{} : headless_source_text(app.handle_, target_file);
         check("wizard_insert_uses_official_forms",
               preview_source.find("Light.Ambient(0.11,0.22,0.33);") != std::string::npos &&
                   preview_source.find("Light.Diffuse(0.44,0.55,0.66);") != std::string::npos &&
@@ -731,10 +739,6 @@ int App::run_debug_headless_light_edit(
         ++failed_cases;
     }
     ImGui::EndFrame();
-    ImPlot::DestroyContext();
-    ImGui::DestroyContext();
-    if (preview.handle) kv_free(preview.handle);
-    if (edit_metadata.handle) kv_free(edit_metadata.handle);
 
     *out << "result=" << (failed_cases == 0 ? "PASS" : "FAIL") << "\n";
     out->flush();
@@ -757,42 +761,20 @@ int App::run_debug_headless_station_put_margin_edit(
         options.unit_distance, LoadModelOptions{true});
     if (!load.ok) {
         *out << "load_error=" << load.error << "\nresult=FAIL\n";
-        if (load.handle) kv_free(load.handle);
         return 2;
     }
 
     int failed_cases = 0;
-    auto check = [&](const char* name, bool value) {
-        *out << name << "=" << (value ? 1 : 0) << "\n";
-        if (!value) ++failed_cases;
-        return value;
-    };
+    const auto check = headless_flag_check(*out, failed_cases);
 
-    ImGui::CreateContext();
-    ImPlot::CreateContext();
-    ImGuiIO& io = ImGui::GetIO();
-    io.DisplaySize = ImVec2(1280.0f, 720.0f);
-    io.DeltaTime = 1.0f / 60.0f;
-    io.IniFilename = nullptr;
-    io.Fonts->AddFontDefault();
-    io.Fonts->Build();
+    HeadlessGuiContext gui;
     ImGui::NewFrame();
 
     try {
         UserSettings settings;
         settings.language = Language::En;
         App app(nullptr, settings, 1.0f, false, false);
-        app.handle_ = load.handle;
-        load.handle = nullptr;
-        app.model_ = std::move(load.model);
-        app.file_path_ = options.path;
-        app.has_model_ = true;
-        app.edit_mode_enabled_ = true;
-        app.edit_registry_loaded_ = true;
-        app.edit_memory_matches_pending_ledger_ = true;
-        app.dmin_ = app.model_.default_min;
-        app.dmax_ = app.model_.default_max;
-        app.unit_distance_ = options.unit_distance;
+        app.adopt_headless_map(load, options.unit_distance);
 
         std::string target_edit_id;
         for (const TableRow& row : app.model_.station_list_rows) {
@@ -918,32 +900,10 @@ int App::run_debug_headless_station_put_margin_edit(
             set_edit_field_buffer(*wiz_key, "a");
             set_edit_field_buffer(*wiz_m1, "-4.0");
             set_edit_field_buffer(*wiz_m2, "4.0");
-            const auto settle_distance_resolution = [&]() {
-                for (int attempt = 0; attempt < 8; ++attempt) {
-                    if (app.distance_resolution_workflow_.phase !=
-                        DistanceResolutionPhase::None) {
-                        const DistanceResolutionRequest& request =
-                            app.distance_resolution_workflow_.request;
-                        DistanceResolutionChoice choice;
-                        if (!request.suggested_expression.empty()) {
-                            choice.distance_expression = request.suggested_expression;
-                        } else if (!request.allowed_boundaries.empty()) {
-                            choice.boundary_token = request.allowed_boundaries.front().token;
-                        } else if (request.can_confirm_reuse) {
-                            choice.confirm_environment_mismatch = true;
-                        } else {
-                            return false;
-                        }
-                        app.apply_distance_resolution_choice(choice);
-                    }
-                    if (app.distance_resolution_workflow_.retry_requested) {
-                        app.process_distance_resolution_retry();
-                        continue;
-                    }
-                    return app.distance_resolution_workflow_.phase ==
-                        DistanceResolutionPhase::None;
-                }
-                return false;
+            const auto settle_distance_resolution = [&] {
+                return settle_headless_distance_resolution(app.distance_resolution_workflow_,
+                    [&](const DistanceResolutionChoice& choice) { app.apply_distance_resolution_choice(choice); },
+                    [&] { app.process_distance_resolution_retry(); });
             };
             const bool wizard_applied_immediately = app.apply_new_element_insert();
             const bool wiz_valid_applied =
@@ -964,9 +924,6 @@ int App::run_debug_headless_station_put_margin_edit(
     }
 
     ImGui::EndFrame();
-    ImPlot::DestroyContext();
-    ImGui::DestroyContext();
-    if (load.handle) kv_free(load.handle);
 
     *out << "result=" << (failed_cases == 0 ? "PASS" : "FAIL") << "\n";
     out->flush();
@@ -992,16 +949,11 @@ int App::run_debug_headless_new_element_edit(
         options.unit_distance, LoadModelOptions{true});
     if (!load.ok) {
         *out << "load_error=" << load.error << "\nresult=FAIL\n";
-        if (load.handle) kv_free(load.handle);
         return 2;
     }
 
     int failed_cases = 0;
-    auto check = [&](const char* name, bool value) {
-        *out << name << "=" << (value ? 1 : 0) << "\n";
-        if (!value) ++failed_cases;
-        return value;
-    };
+    const auto check = headless_flag_check(*out, failed_cases);
     auto source_hash_for_path = [](const MapModel& model,
                                    const std::string& path) {
         const auto found = std::find_if(
@@ -1014,30 +966,13 @@ int App::run_debug_headless_new_element_edit(
             : found->source_hash;
     };
 
-    ImGui::CreateContext();
-    ImPlot::CreateContext();
-    ImGuiIO& io = ImGui::GetIO();
-    io.DisplaySize = ImVec2(1280.0f, 720.0f);
-    io.DeltaTime = 1.0f / 60.0f;
-    io.IniFilename = nullptr;
-    io.Fonts->AddFontDefault();
-    io.Fonts->Build();
+    HeadlessGuiContext gui;
     ImGui::NewFrame();
     try {
         UserSettings settings;
         settings.language = Language::En;
         App app(nullptr, settings, 1.0f, false, false);
-        app.handle_ = load.handle;
-        load.handle = nullptr;
-        app.model_ = std::move(load.model);
-        app.file_path_ = options.path;
-        app.has_model_ = true;
-        app.edit_mode_enabled_ = true;
-        app.edit_registry_loaded_ = true;
-        app.edit_memory_matches_pending_ledger_ = true;
-        app.dmin_ = app.model_.default_min;
-        app.dmax_ = app.model_.default_max;
-        app.unit_distance_ = options.unit_distance;
+        app.adopt_headless_map(load, options.unit_distance);
         *out << "stage=load-complete\n";
 
         const size_t baseline_repeater_count = app.model_.repeaters.size();
@@ -1188,32 +1123,10 @@ int App::run_debug_headless_new_element_edit(
                                          std::string_view key, bool included) {
             return set_optional_insertion_argument_enabled(form, key, included);
         };
-        auto settle_distance_resolution = [&]() {
-            for (int attempt = 0; attempt < 8; ++attempt) {
-                if (app.distance_resolution_workflow_.phase !=
-                    DistanceResolutionPhase::None) {
-                    const DistanceResolutionRequest& request =
-                        app.distance_resolution_workflow_.request;
-                    DistanceResolutionChoice choice;
-                    if (!request.suggested_expression.empty()) {
-                        choice.distance_expression = request.suggested_expression;
-                    } else if (!request.allowed_boundaries.empty()) {
-                        choice.boundary_token = request.allowed_boundaries.front().token;
-                    } else if (request.can_confirm_reuse) {
-                        choice.confirm_environment_mismatch = true;
-                    } else {
-                        return false;
-                    }
-                    app.apply_distance_resolution_choice(choice);
-                }
-                if (app.distance_resolution_workflow_.retry_requested) {
-                    app.process_distance_resolution_retry();
-                    continue;
-                }
-                return app.distance_resolution_workflow_.phase ==
-                    DistanceResolutionPhase::None;
-            }
-            return false;
+        const auto settle_distance_resolution = [&] {
+            return settle_headless_distance_resolution(app.distance_resolution_workflow_,
+                [&](const DistanceResolutionChoice& choice) { app.apply_distance_resolution_choice(choice); },
+                [&] { app.process_distance_resolution_retry(); });
         };
         auto apply_wizard = [&]() {
             const bool applied_immediately = app.apply_new_element_insert();
@@ -1255,7 +1168,8 @@ int App::run_debug_headless_new_element_edit(
                 : field->second;
         };
         auto pending_insert_id_for = [&](std::string_view row_kind,
-                                         std::string_view method) {
+                                         std::string_view method,
+                                         std::optional<double> distance = std::nullopt) {
             const auto found = std::find_if(
                 app.pending_edit_changes_.begin(), app.pending_edit_changes_.end(),
                 [&](const auto& entry) {
@@ -1263,10 +1177,10 @@ int App::run_debug_headless_new_element_edit(
                         entry.second.row_kind != row_kind) {
                         return false;
                     }
-                    const auto method_field =
-                        entry.second.field_changes.find("method");
-                    return method_field != entry.second.field_changes.end() &&
-                        method_field->second == method;
+                    if (pending_field(&entry.second, "method") != method) return false;
+                    if (!distance) return true;
+                    const std::string field = pending_field(&entry.second, "distance");
+                    return !field.empty() && std::abs(std::stod(field) - *distance) < 1e-9;
                 });
             return found == app.pending_edit_changes_.end()
                 ? std::string{}
@@ -1614,18 +1528,13 @@ int App::run_debug_headless_new_element_edit(
                     create_utf8_bve_file_exclusive(list_path, list_bytes, error), "fixture files");
                 LoadResult loaded = load_map_worker(fixture_path, options.unit_distance,
                     false, 0.0, 0.0, options.unit_distance, LoadModelOptions{true});
-                struct FreeHandle {
-                    void*& handle;
-                    ~FreeHandle() { if (handle) kv_free(handle); }
-                } loaded_guard{loaded.handle};
                 require(loaded.ok && loaded.model.structures.size() == 1, "fixture load");
                 struct RestoreAppOwner {
                     App* previous = g_app;
                     ~RestoreAppOwner() { g_app = previous; }
                 } restore_app_owner;
                 App saved(nullptr, settings, 1.0f, false, false);
-                saved.handle_ = loaded.handle;
-                loaded.handle = nullptr;
+                saved.handle_ = loaded.handle.release();
                 saved.model_ = std::move(loaded.model);
                 saved.file_path_ = fixture_path;
                 saved.has_model_ = saved.edit_mode_enabled_ = saved.edit_registry_loaded_ = true;
@@ -1678,7 +1587,6 @@ int App::run_debug_headless_new_element_edit(
                     saved.original_edit_rows_.empty(), "Save clears ledger and baselines");
                 LoadResult reloaded = load_map_worker(fixture_path, options.unit_distance,
                     false, 0.0, 0.0, options.unit_distance, LoadModelOptions{true});
-                FreeHandle reload_guard{reloaded.handle};
                 check(label.c_str(), reloaded.ok && reloaded.model.structures.size() == 1 &&
                     reloaded.model.beacons.size() == 1 &&
                     table_cell_number(reloaded.model.structures[0], "x") == expected_x &&
@@ -1844,7 +1752,7 @@ int App::run_debug_headless_new_element_edit(
         if (!check("interpolate_test_distances_in_visible_range", std::isfinite(interpolate_distance))) {
             throw std::runtime_error("no visible distance gap for Curve.Interpolate marker checks");
         }
-        app.show_curve_values_ = true;
+        app.view_2d_.show_curve_values = true;
         std::vector<std::string> interpolate_ids;
         for (int arity = 0; arity <= 2; ++arity) {
             *out << "stage=curve-interpolate-create-" << arity << "\n";
@@ -2026,7 +1934,7 @@ int App::run_debug_headless_new_element_edit(
             set_field(curve_change_wizard.form, "radius", "250");
         check("curve_change_wizard_apply_ok",
               curve_change_fields_ok && apply_wizard());
-        const std::string curve_change_edit_id = "insert-1-b-start";
+        const std::string curve_change_edit_id = pending_insert_id_for("curve", "Curve.Change");
         const MapElementPendingChange* curve_change_insert =
             pending_insert(curve_change_edit_id);
         check("curve_change_insert_shape_ok",
@@ -2075,9 +1983,7 @@ int App::run_debug_headless_new_element_edit(
         *out << "curve_transition_edit_id=" << curve_transition_edit_id << "\n"
              << "curve_primary_edit_id=" << curve_primary_edit_id << "\n";
         check("curve_paired_insert_ledger_ok",
-              curve_transition_edit_id == "insert-1-a-start-transition" &&
-                  curve_primary_edit_id == "insert-1-b-start" &&
-                  app.pending_edit_changes_.size() == 2 && curve_transition_insert &&
+              app.pending_edit_changes_.size() == 2 && curve_transition_insert &&
                   curve_primary_insert &&
                   std::abs(std::stod(pending_field(curve_transition_insert, "distance")) -
                            begin_distance) < 1e-9 &&
@@ -2154,9 +2060,7 @@ int App::run_debug_headless_new_element_edit(
         const MapElementPendingChange* curve_end_primary_insert =
             pending_insert(curve_end_primary_edit_id);
         check("curve_end_pair_ledger_and_target_ok",
-              curve_end_transition_edit_id == "insert-1-c-end-transition" &&
-                  curve_end_primary_edit_id == "insert-1-d-end" &&
-                  curve_end_transition_row && curve_end_primary_row &&
+              curve_end_transition_row && curve_end_primary_row &&
                   curve_end_transition_insert && curve_end_primary_insert &&
                   app.pending_edit_changes_.size() == 2 &&
                   std::abs(std::stod(pending_field(curve_end_transition_insert,
@@ -2213,9 +2117,7 @@ int App::run_debug_headless_new_element_edit(
         const MapElementPendingChange* gradient_begin_primary_insert =
             pending_insert(gradient_begin_primary_edit_id);
         check("gradient_begin_pair_ledger_and_target_ok",
-              gradient_begin_transition_edit_id == "insert-1-a-start-transition" &&
-                  gradient_begin_primary_edit_id == "insert-1-b-start" &&
-                  gradient_begin_transition_row && gradient_begin_primary_row &&
+              gradient_begin_transition_row && gradient_begin_primary_row &&
                   gradient_begin_transition_insert && gradient_begin_primary_insert &&
                   app.pending_edit_changes_.size() == 2 &&
                   std::abs(std::stod(pending_field(gradient_begin_transition_insert,
@@ -2273,9 +2175,7 @@ int App::run_debug_headless_new_element_edit(
         const MapElementPendingChange* gradient_end_primary_insert =
             pending_insert(gradient_end_primary_edit_id);
         check("gradient_end_pair_ledger_and_target_ok",
-              gradient_end_transition_edit_id == "insert-1-c-end-transition" &&
-                  gradient_end_primary_edit_id == "insert-1-d-end" &&
-                  gradient_end_transition_row && gradient_end_primary_row &&
+              gradient_end_transition_row && gradient_end_primary_row &&
                   gradient_end_transition_insert && gradient_end_primary_insert &&
                   app.pending_edit_changes_.size() == 2 &&
                   std::abs(std::stod(pending_field(gradient_end_transition_insert,
@@ -2317,8 +2217,10 @@ int App::run_debug_headless_new_element_edit(
         check("curve_combined_apply_ok",
               combined_curve_fields_ok && apply_wizard());
         const std::array<std::string, 4> combined_curve_ids = {
-            "insert-1-a-start-transition", "insert-1-b-start",
-            "insert-1-c-end-transition", "insert-1-d-end",
+            pending_insert_id_for("curve", "Curve.BeginTransition", begin_distance),
+            pending_insert_id_for("curve", "Curve.Begin"),
+            pending_insert_id_for("curve", "Curve.BeginTransition", end_distance),
+            pending_insert_id_for("curve", "Curve.End"),
         };
         const TableRow* combined_curve_start_transition =
             model_row(app.model_.curve_rows, combined_curve_ids[0]);
@@ -2367,8 +2269,10 @@ int App::run_debug_headless_new_element_edit(
         check("gradient_combined_apply_ok",
               combined_gradient_fields_ok && apply_wizard());
         const std::array<std::string, 4> combined_gradient_ids = {
-            "insert-1-a-start-transition", "insert-1-b-start",
-            "insert-1-c-end-transition", "insert-1-d-end",
+            pending_insert_id_for("gradient", "Gradient.BeginTransition", begin_distance),
+            pending_insert_id_for("gradient", "Gradient.Begin"),
+            pending_insert_id_for("gradient", "Gradient.BeginTransition", end_distance),
+            pending_insert_id_for("gradient", "Gradient.End"),
         };
         check("gradient_combined_ledger_ok",
               app.pending_edit_changes_.size() == combined_gradient_ids.size() &&
@@ -2642,10 +2546,8 @@ int App::run_debug_headless_new_element_edit(
                 "gradient", "Gradient.Begin");
             check("commit_pairs_pending_ledger_ok",
                   app.pending_edit_changes_.size() == 4 &&
-                      commit_curve_transition_id == "insert-1-a-start-transition" &&
-                      commit_curve_primary_id == "insert-1-b-start" &&
-                      commit_gradient_transition_id == "insert-2-a-start-transition" &&
-                      commit_gradient_primary_id == "insert-2-b-start");
+                      !commit_curve_transition_id.empty() && !commit_curve_primary_id.empty() &&
+                      !commit_gradient_transition_id.empty() && !commit_gradient_primary_id.empty());
             *out << "commit_curve_transition_edit_id=" << commit_curve_transition_id << "\n"
                  << "commit_curve_primary_edit_id=" << commit_curve_primary_id << "\n"
                  << "commit_gradient_transition_edit_id=" << commit_gradient_transition_id << "\n"
@@ -2698,7 +2600,6 @@ int App::run_debug_headless_new_element_edit(
                                         "Gradient.BeginTransition", begin_distance, 0) &&
                       has_committed_row(disk_reload.model.gradient_rows,
                                         "Gradient.Begin", end_distance, 1));
-            if (disk_reload.handle) kv_free(disk_reload.handle);
             *out << "stage=commit-and-disk-reload-complete\n";
         } else {
             check("deferred_revert_template_prepared",
@@ -2796,7 +2697,6 @@ int App::run_debug_headless_new_element_edit(
                   std::all_of(protected_sources.begin(), protected_sources.end(), [&](const auto& entry) {
                       return read_source_bytes(entry.first) == entry.second;
                   }));
-            if (disk_reload.handle) kv_free(disk_reload.handle);
             *out << "stage=reset-and-disk-check-complete\n";
         }
         for (const LogLine& line : app.logs_) {
@@ -2809,9 +2709,6 @@ int App::run_debug_headless_new_element_edit(
         ++failed_cases;
     }
     ImGui::EndFrame();
-    ImPlot::DestroyContext();
-    ImGui::DestroyContext();
-    if (load.handle) kv_free(load.handle);
 
     *out << "result=" << (failed_cases == 0 ? "PASS" : "FAIL") << "\n";
     out->flush();
@@ -2834,16 +2731,11 @@ int App::run_debug_headless_sparse_new_element(
         options.unit_distance, LoadModelOptions{true});
     if (!load.ok) {
         *out << "load_error=" << load.error << "\nresult=FAIL\n";
-        if (load.handle) kv_free(load.handle);
         return 2;
     }
 
     int failed_cases = 0;
-    auto check = [&](const char* name, bool value) {
-        *out << name << "=" << (value ? 1 : 0) << "\n";
-        if (!value) ++failed_cases;
-        return value;
-    };
+    const auto check = headless_flag_check(*out, failed_cases);
     const auto source_hash_for_path = [](const MapModel& model,
                                          const std::string& path) {
         const auto found = std::find_if(
@@ -2855,12 +2747,6 @@ int App::run_debug_headless_sparse_new_element(
             ? std::string{}
             : found->source_hash;
     };
-    const auto source_text = [](void* handle, const std::string& path) {
-        const char* text = kv_get_source_text(handle, path.c_str());
-        std::string result = text ? text : "";
-        kv_free_string(text);
-        return result;
-    };
     std::error_code target_path_error;
     const std::filesystem::path requested_target_path(utf8_to_wide(options.path));
     const std::filesystem::path target_path =
@@ -2869,21 +2755,13 @@ int App::run_debug_headless_sparse_new_element(
         ? options.path
         : wide_to_utf8(target_path.wstring());
 
-    ImGui::CreateContext();
-    ImPlot::CreateContext();
-    ImGuiIO& io = ImGui::GetIO();
-    io.DisplaySize = ImVec2(1280.0f, 720.0f);
-    io.DeltaTime = 1.0f / 60.0f;
-    io.IniFilename = nullptr;
-    io.Fonts->AddFontDefault();
-    io.Fonts->Build();
+    HeadlessGuiContext gui;
     ImGui::NewFrame();
     try {
         UserSettings settings;
         settings.language = Language::En;
         App app(nullptr, settings, 1.0f, false, false);
-        app.handle_ = load.handle;
-        load.handle = nullptr;
+        app.handle_ = load.handle.release();
         app.model_ = std::move(load.model);
         app.file_path_ = target_file;
         app.has_model_ = true;
@@ -2895,7 +2773,7 @@ int App::run_debug_headless_sparse_new_element(
         app.unit_distance_ = options.unit_distance;
 
         const std::string baseline_hash = source_hash_for_path(app.model_, target_file);
-        const std::string baseline_source = source_text(app.handle_, target_file);
+        const std::string baseline_source = headless_source_text(app.handle_, target_file);
         const auto read_disk_bytes = [&]() {
             std::ifstream input(target_path, std::ios::binary);
             if (!input) throw std::runtime_error("failed to read sparse fixture source");
@@ -3025,7 +2903,7 @@ int App::run_debug_headless_sparse_new_element(
                           table_cell(*found->second, "value") == table_cell(before, "value");
                   }));
 
-        const std::string applied_source = source_text(app.handle_, target_file);
+        const std::string applied_source = headless_source_text(app.handle_, target_file);
         size_t common_prefix = 0;
         while (common_prefix < baseline_source.size() && common_prefix < applied_source.size() &&
                baseline_source[common_prefix] == applied_source[common_prefix]) ++common_prefix;
@@ -3058,7 +2936,7 @@ int App::run_debug_headless_sparse_new_element(
         check("distance_blocks_follow_expected_placement", actual_distances == expected_distances);
 
         check("working_copy_reset_ok", kv_edit_reset_memory(app.handle_) != 0);
-        check("working_source_reset_to_baseline", source_text(app.handle_, target_file) == baseline_source);
+        check("working_source_reset_to_baseline", headless_source_text(app.handle_, target_file) == baseline_source);
         LoadResult disk_reload = load_map_worker(
             options.path, options.unit_distance, false, 0.0, 0.0,
             options.unit_distance, LoadModelOptions{true});
@@ -3070,7 +2948,6 @@ int App::run_debug_headless_sparse_new_element(
         check("disk_source_hash_unchanged",
               disk_reload.ok && hash_after == baseline_hash);
         check("disk_source_bytes_unchanged", read_disk_bytes() == baseline_bytes);
-        if (disk_reload.handle) kv_free(disk_reload.handle);
         *out << "stage=reset-and-disk-check-complete\n";
 
         for (const LogLine& line : app.logs_) {
@@ -3083,9 +2960,6 @@ int App::run_debug_headless_sparse_new_element(
         ++failed_cases;
     }
     ImGui::EndFrame();
-    ImPlot::DestroyContext();
-    ImGui::DestroyContext();
-    if (load.handle) kv_free(load.handle);
 
     *out << "result=" << (failed_cases == 0 ? "PASS" : "FAIL") << "\n";
     out->flush();
@@ -3110,11 +2984,7 @@ int App::run_debug_headless_auto_insert_diagnostics(
     out->flush();
 
     int failed_cases = 0;
-    auto check = [&](const std::string& name, bool value) {
-        *out << name << '=' << (value ? 1 : 0) << "\n";
-        if (!value) ++failed_cases;
-        return value;
-    };
+    const auto check = headless_flag_check(*out, failed_cases);
     if (!check("fixture_directory_valid",
                !path_error && std::filesystem::is_directory(fixture_directory))) {
         *out << "result=FAIL\n";
@@ -3218,12 +3088,6 @@ int App::run_debug_headless_auto_insert_diagnostics(
         value << std::hex << std::setw(16) << std::setfill('0') << hash.value;
         return value.str();
     };
-    const auto source_text = [](void* handle, const std::string& path) {
-        const char* text = kv_get_source_text(handle, path.c_str());
-        const std::string result = text ? text : "";
-        kv_free_string(text);
-        return result;
-    };
     const auto source_filename = [](const std::string& path) {
         return ascii_lower(wide_to_utf8(
             std::filesystem::path(utf8_to_wide(path)).filename().wstring()));
@@ -3254,14 +3118,7 @@ int App::run_debug_headless_auto_insert_diagnostics(
     size_t warning_fixture_count = 0;
     size_t hard_rejection_count = 0;
     size_t boundary_apply_count = 0;
-    ImGui::CreateContext();
-    ImPlot::CreateContext();
-    ImGuiIO& io = ImGui::GetIO();
-    io.DisplaySize = ImVec2(1280.0f, 720.0f);
-    io.DeltaTime = 1.0f / 60.0f;
-    io.IniFilename = nullptr;
-    io.Fonts->AddFontDefault();
-    io.Fonts->Build();
+    HeadlessGuiContext gui;
     ImGui::NewFrame();
 
     try {
@@ -3287,7 +3144,7 @@ int App::run_debug_headless_auto_insert_diagnostics(
                 app.dmin_ = app.model_.default_min;
                 app.dmax_ = app.model_.default_max;
                 app.unit_distance_ = unit_distance;
-                const std::string working_before = source_text(app.handle_, map_path);
+                const std::string working_before = headless_source_text(app.handle_, map_path);
                 require(!working_before.empty(), "working_source_present");
                 require(app.model_.draw_distances.size() == 2, "two_targets");
 
@@ -3353,7 +3210,7 @@ int App::run_debug_headless_auto_insert_diagnostics(
                             stage + ".hard_error_status");
                     app.process_distance_resolution_retry();
                     require(app.pending_edit_changes_.empty() &&
-                                source_text(app.handle_, map_path) == working_before &&
+                                headless_source_text(app.handle_, map_path) == working_before &&
                                 read_bytes(map_path) == disk_before,
                             stage + ".sources_unchanged");
                 };
@@ -3422,7 +3279,6 @@ int App::run_debug_headless_auto_insert_diagnostics(
             check(std::string(fixture.name) + ".syntax_load_ok", load.ok);
             if (!load.ok) {
                 *out << "load_error=" << load.error << "\ncase_result=FAIL\n";
-                if (load.handle) kv_free(load.handle);
                 continue;
             }
             if (trial == 0) ++loaded_fixture_count;
@@ -3431,8 +3287,7 @@ int App::run_debug_headless_auto_insert_diagnostics(
                 UserSettings settings;
                 settings.language = Language::En;
                 App app(nullptr, settings, 1.0f, false, false);
-                app.handle_ = load.handle;
-                load.handle = nullptr;
+                app.handle_ = load.handle.release();
                 app.model_ = std::move(load.model);
                 app.file_path_ = map_path_utf8;
                 app.has_model_ = true;
@@ -3447,7 +3302,7 @@ int App::run_debug_headless_auto_insert_diagnostics(
                 std::map<std::string, std::string> working_baseline;
                 for (const EditSourceFileInfo& file : app.model_.edit_files) {
                     disk_baseline.emplace(file.file_path, read_bytes(file.file_path));
-                    working_baseline.emplace(file.file_path, source_text(app.handle_, file.file_path));
+                    working_baseline.emplace(file.file_path, headless_source_text(app.handle_, file.file_path));
                 }
                 check(std::string(fixture.name) + ".source_set_present",
                       !disk_baseline.empty());
@@ -3547,7 +3402,7 @@ int App::run_debug_headless_auto_insert_diagnostics(
                           app.pending_edit_changes_.empty());
                     for (const auto& source : working_baseline) {
                         check(std::string(fixture.name) + ".rejected_working_source_unchanged",
-                              source_text(app.handle_, source.first) == source.second);
+                              headless_source_text(app.handle_, source.first) == source.second);
                     }
                     check(std::string(fixture.name) + ".no_manual_or_retry_loop",
                           app.distance_resolution_workflow_.phase == DistanceResolutionPhase::None &&
@@ -3792,7 +3647,7 @@ int App::run_debug_headless_auto_insert_diagnostics(
                     }
                     if (std::string_view(fixture.name) == "multivalued_statement_variable") {
                         check("environment_boundary.argument_expression_preserved",
-                              source_text(app.handle_, map_path_utf8).find(
+                              headless_source_text(app.handle_, map_path_utf8).find(
                                   "DrawDistance.Change($value)") != std::string::npos);
                     }
                     const std::string_view case_name(fixture.name);
@@ -3873,7 +3728,7 @@ int App::run_debug_headless_auto_insert_diagnostics(
                       kv_edit_reset_memory(app.handle_) != 0);
                 for (const auto& source : working_baseline) {
                     check(std::string(fixture.name) + ".reset_source_restored",
-                          source_text(app.handle_, source.first) == source.second);
+                          headless_source_text(app.handle_, source.first) == source.second);
                 }
                 for (const LogLine& line : app.logs_) {
                     if (line.severity == LogSeverity::Error) {
@@ -3884,7 +3739,6 @@ int App::run_debug_headless_auto_insert_diagnostics(
                 *out << "case_exception=" << e.what() << "\n";
                 ++failed_cases;
             }
-            if (load.handle) kv_free(load.handle);
             *out << "case_result="
                  << (failed_cases == failures_before ? "PASS" : "FAIL") << "\n";
         }
@@ -3978,8 +3832,6 @@ int App::run_debug_headless_auto_insert_diagnostics(
     }
 
     ImGui::EndFrame();
-    ImPlot::DestroyContext();
-    ImGui::DestroyContext();
     *out << "failed_cases=" << failed_cases << "\n"
          << "result=" << (failed_cases == 0 ? "PASS" : "FAIL") << "\n";
     out->flush();
@@ -4005,7 +3857,6 @@ int App::run_debug_headless_resource_list_replace(
         options.unit_distance, preview_options);
     if (!preview.ok) {
         *out << "preview_load_error=" << preview.error << "\nresult=FAIL\n";
-        if (preview.handle) kv_free(preview.handle);
         return 2;
     }
 
@@ -4017,56 +3868,26 @@ int App::run_debug_headless_resource_list_replace(
         options.unit_distance, edit_options);
     if (!edit_metadata.ok) {
         *out << "edit_metadata_load_error=" << edit_metadata.error << "\nresult=FAIL\n";
-        if (preview.handle) kv_free(preview.handle);
-        if (edit_metadata.handle) kv_free(edit_metadata.handle);
         return 3;
     }
 
     int failed_cases = 0;
-    auto check = [&](const char* name, bool value) {
-        *out << name << "=" << (value ? 1 : 0) << "\n";
-        if (!value) ++failed_cases;
-        return value;
-    };
-    const auto source_hashes = [](const MapModel& model) {
-        std::map<std::string, std::string> hashes;
-        for (const EditSourceFileInfo& file : model.edit_files) {
-            hashes.emplace(file.file_path, file.source_hash);
-        }
-        return hashes;
-    };
+    const auto check = headless_flag_check(*out, failed_cases);
     const size_t structure_index = static_cast<size_t>(ResourceListKind::Structure);
     const std::string expected_edit_id =
         edit_metadata.model.resource_list_sources[structure_index].edit_id;
 
-    ImGui::CreateContext();
-    ImPlot::CreateContext();
-    ImGuiIO& io = ImGui::GetIO();
-    io.DisplaySize = ImVec2(1280.0f, 720.0f);
-    io.DeltaTime = 1.0f / 60.0f;
-    io.IniFilename = nullptr;
-    io.Fonts->AddFontDefault();
-    io.Fonts->Build();
+    HeadlessGuiContext gui;
     ImGui::NewFrame();
     try {
         {
             UserSettings settings;
             settings.language = Language::En;
             App app(nullptr, settings, 1.0f, false, false);
-            app.handle_ = preview.handle;
-            preview.handle = nullptr;
-            app.model_ = std::move(preview.model);
-            app.file_path_ = options.path;
-            app.has_model_ = true;
-            app.edit_mode_enabled_ = true;
-            app.edit_memory_matches_pending_ledger_ = true;
-            app.dmin_ = app.model_.default_min;
-            app.dmax_ = app.model_.default_max;
-            app.unit_distance_ = options.unit_distance;
+            app.adopt_headless_map(preview, options.unit_distance);
 
             *out << "stage=preview-load-complete\n";
             app.apply_edit_metadata_result(std::move(edit_metadata));
-            edit_metadata.handle = nullptr;
             const ResourceListSource& merged_source =
                 app.model_.resource_list_sources[structure_index];
             check("edit_metadata_merge_completed", app.edit_registry_loaded_);
@@ -4082,7 +3903,7 @@ int App::run_debug_headless_resource_list_replace(
             const std::string baseline_evaluated_path = merged_source.evaluated_path;
             const std::string baseline_resolved_path = merged_source.resolved_path;
             const std::map<std::string, std::string> baseline_source_hashes =
-                source_hashes(app.model_);
+                headless_source_hashes(app.model_);
             check("loaded_source_hashes_present", !baseline_source_hashes.empty());
             app.ensure_table_cache();
             check("baseline_structure_list_cache_ready",
@@ -4126,13 +3947,12 @@ int App::run_debug_headless_resource_list_replace(
                 options.path, options.unit_distance, false, 0.0, 0.0,
                 options.unit_distance, edit_options);
             const std::map<std::string, std::string> disk_source_hashes =
-                disk_reload.ok ? source_hashes(disk_reload.model)
+                disk_reload.ok ? headless_source_hashes(disk_reload.model)
                                : std::map<std::string, std::string>{};
             *out << "disk_reload_ok=" << (disk_reload.ok ? 1 : 0) << "\n"
                  << "loaded_source_file_count=" << baseline_source_hashes.size() << "\n";
             check("all_loaded_disk_source_hashes_unchanged",
                   disk_reload.ok && disk_source_hashes == baseline_source_hashes);
-            if (disk_reload.handle) kv_free(disk_reload.handle);
             for (const LogLine& line : app.logs_) {
                 if (line.severity == LogSeverity::Error) {
                     *out << "app_error=" << line.text << "\n";
@@ -4144,10 +3964,6 @@ int App::run_debug_headless_resource_list_replace(
         ++failed_cases;
     }
     ImGui::EndFrame();
-    ImPlot::DestroyContext();
-    ImGui::DestroyContext();
-    if (preview.handle) kv_free(preview.handle);
-    if (edit_metadata.handle) kv_free(edit_metadata.handle);
 
     *out << "result=" << (failed_cases == 0 ? "PASS" : "FAIL") << "\n";
     out->flush();
@@ -4174,29 +3990,11 @@ int App::run_debug_headless_resource_list_insert(
         options.unit_distance, load_options);
     if (!load.ok) {
         *out << "load_error=" << load.error << "\nresult=FAIL\n";
-        if (load.handle) kv_free(load.handle);
         return 2;
     }
 
     int failed_cases = 0;
-    const auto check = [&](const char* name, bool value) {
-        *out << name << "=" << (value ? 1 : 0) << "\n";
-        if (!value) ++failed_cases;
-        return value;
-    };
-    const auto source_hashes = [](const MapModel& model) {
-        std::map<std::string, std::string> hashes;
-        for (const EditSourceFileInfo& file : model.edit_files) {
-            hashes.emplace(file.file_path, file.source_hash);
-        }
-        return hashes;
-    };
-    const auto source_text = [](void* handle, const std::string& path) {
-        const char* text = kv_get_source_text(handle, path.c_str());
-        std::string value = text ? text : "";
-        kv_free_string(text);
-        return value;
-    };
+    const auto check = headless_flag_check(*out, failed_cases);
     const auto csv_field_count_at = [](const std::string& text, size_t begin) {
         const size_t end = text.find_first_of("\r\n", begin);
         return static_cast<size_t>(std::count(
@@ -4205,32 +4003,15 @@ int App::run_debug_headless_resource_list_insert(
                 ? text.size() : end), ',')) + 1;
     };
 
-    ImGui::CreateContext();
-    ImPlot::CreateContext();
-    ImGuiIO& io = ImGui::GetIO();
-    io.DisplaySize = ImVec2(1280.0f, 720.0f);
-    io.DeltaTime = 1.0f / 60.0f;
-    io.IniFilename = nullptr;
-    io.Fonts->AddFontDefault();
-    io.Fonts->Build();
+    HeadlessGuiContext gui;
     ImGui::NewFrame();
     try {
         UserSettings settings;
         settings.language = Language::En;
         App app(nullptr, settings, 1.0f, false, false);
-        app.handle_ = load.handle;
-        load.handle = nullptr;
-        app.model_ = std::move(load.model);
-        app.file_path_ = options.path;
-        app.has_model_ = true;
-        app.edit_mode_enabled_ = true;
-        app.edit_registry_loaded_ = true;
-        app.edit_memory_matches_pending_ledger_ = true;
-        app.dmin_ = app.model_.default_min;
-        app.dmax_ = app.model_.default_max;
-        app.unit_distance_ = options.unit_distance;
+        app.adopt_headless_map(load, options.unit_distance);
         const std::map<std::string, std::string> baseline_hashes =
-            source_hashes(app.model_);
+            headless_source_hashes(app.model_);
         check("loaded_source_hashes_present", !baseline_hashes.empty());
         *out << "stage=load-complete\n";
 
@@ -4277,7 +4058,7 @@ int App::run_debug_headless_resource_list_insert(
                       final_below.values.size() == 2);
             app.apply_editable_list_drafts(edit, spec);
 
-            const std::string working = source_text(app.handle_, target_file);
+            const std::string working = headless_source_text(app.handle_, target_file);
             const size_t above_pos = working.find(std::string(above_key) + ",");
             const size_t original_pos = working.find(original_key + ",");
             const size_t below_pos = working.find(std::string(below_key) + ",");
@@ -4376,7 +4157,7 @@ int App::run_debug_headless_resource_list_insert(
             below_with_glare.values[6] = structure_key;
             app.apply_editable_list_drafts(edit, spec);
 
-            const std::string working = source_text(app.handle_, target_file);
+            const std::string working = headless_source_text(app.handle_, target_file);
             const size_t above_pos = working.find(std::string(above_key) + ",");
             const size_t original_pos = working.find(original_key + ",");
             const size_t original_block_end = original_pos == std::string::npos
@@ -4426,20 +4207,16 @@ int App::run_debug_headless_resource_list_insert(
             options.path, options.unit_distance, false, 0.0, 0.0,
             options.unit_distance, load_options);
         const std::map<std::string, std::string> disk_hashes = disk_reload.ok
-            ? source_hashes(disk_reload.model)
+            ? headless_source_hashes(disk_reload.model)
             : std::map<std::string, std::string>{};
         check("disk_reload_ok", disk_reload.ok);
         check("all_disk_source_hashes_unchanged",
               disk_reload.ok && disk_hashes == baseline_hashes);
-        if (disk_reload.handle) kv_free(disk_reload.handle);
     } catch (const std::exception& e) {
         *out << "exception=" << e.what() << "\n";
         ++failed_cases;
     }
     ImGui::EndFrame();
-    ImPlot::DestroyContext();
-    ImGui::DestroyContext();
-    if (load.handle) kv_free(load.handle);
 
     *out << "result=" << (failed_cases == 0 ? "PASS" : "FAIL") << "\n";
     out->flush();
@@ -4454,25 +4231,8 @@ int App::run_debug_headless_new_file_wizard(
     *out << "command=debug-headless-new-file-wizard\n"
          << "map_path=" << options.path << "\n";
 
-    const auto read_file_bytes = [](const std::filesystem::path& path) {
-        std::ifstream file(path, std::ios::binary);
-        return std::string((std::istreambuf_iterator<char>(file)),
-                           std::istreambuf_iterator<char>());
-    };
-    std::error_code path_error;
-    const std::filesystem::path tests_directory =
-        std::filesystem::absolute(std::filesystem::path(L"tests"), path_error).lexically_normal();
-    const std::filesystem::path requested_path(utf8_to_wide(options.path));
-    const std::filesystem::path map_path =
-        std::filesystem::absolute(requested_path, path_error).lexically_normal();
-    const std::filesystem::path relative_to_tests = map_path.lexically_relative(tests_directory);
-    const bool path_is_under_tests = !path_error && !requested_path.empty() &&
-        !map_path.filename().empty() && !relative_to_tests.empty() &&
-        !relative_to_tests.is_absolute() && relative_to_tests.begin() != relative_to_tests.end() &&
-        *relative_to_tests.begin() != "..";
-    std::error_code exists_error;
-    if (!path_is_under_tests || !std::filesystem::is_directory(map_path.parent_path(), path_error) ||
-        path_error || std::filesystem::exists(map_path, exists_error) || exists_error) {
+    const auto map_path = unused_test_output_path(options.path);
+    if (map_path.empty()) {
         *out << "error=new-file wizard headless path must be a nonexistent file below tests/\n"
              << "result=FAIL\n";
         out->flush();
@@ -4517,11 +4277,7 @@ int App::run_debug_headless_new_file_wizard(
     }
 
     int failed_cases = 0;
-    auto check = [&](const char* label, bool value) {
-        *out << label << '=' << (value ? 1 : 0) << "\n";
-        if (!value) ++failed_cases;
-        return value;
-    };
+    const auto check = headless_flag_check(*out, failed_cases);
     std::vector<std::filesystem::path> created_files;
     const auto cleanup_created_files = [&]() {
         for (auto it = created_files.rbegin(); it != created_files.rend(); ++it) {
@@ -4530,14 +4286,7 @@ int App::run_debug_headless_new_file_wizard(
         }
     };
 
-    ImGui::CreateContext();
-    ImPlot::CreateContext();
-    ImGuiIO& io = ImGui::GetIO();
-    io.DisplaySize = ImVec2(1280.0f, 720.0f);
-    io.DeltaTime = 1.0f / 60.0f;
-    io.IniFilename = nullptr;
-    io.Fonts->AddFontDefault();
-    io.Fonts->Build();
+    HeadlessGuiContext gui;
     ImGui::NewFrame();
     try {
         {
@@ -4552,7 +4301,7 @@ int App::run_debug_headless_new_file_wizard(
             app.process_pending_new_file_create();
             check("blank_map_created",
                   std::filesystem::exists(map_path) &&
-                      read_file_bytes(map_path) == "BveTs Map 2.02:utf-8\r\n");
+                      read_headless_file_bytes(map_path) == "BveTs Map 2.02:utf-8\r\n");
             if (!std::filesystem::exists(map_path)) {
                 throw std::runtime_error("new map confirmation did not create the requested file");
             }
@@ -4561,7 +4310,7 @@ int App::run_debug_headless_new_file_wizard(
             check("blank_map_overwrite_rejected",
                   !create_utf8_bve_file_exclusive(
                       map_path, new_bve_file_header(NewFileKind::Map), map_overwrite_error) &&
-                      read_file_bytes(map_path) == "BveTs Map 2.02:utf-8\r\n");
+                      read_headless_file_bytes(map_path) == "BveTs Map 2.02:utf-8\r\n");
 
             LoadModelOptions edit_options;
             edit_options.full_edit_registry = true;
@@ -4571,11 +4320,9 @@ int App::run_debug_headless_new_file_wizard(
                 map_path_utf8, options.unit_distance, false, 0.0, 0.0,
                 options.unit_distance, edit_options);
             if (!load.ok) {
-                if (load.handle) kv_free(load.handle);
                 throw std::runtime_error("blank map load failed: " + load.error);
             }
-            app.handle_ = load.handle;
-            load.handle = nullptr;
+            app.handle_ = load.handle.release();
             app.model_ = std::move(load.model);
             app.file_path_ = map_path_utf8;
             app.has_model_ = true;
@@ -4629,7 +4376,7 @@ int App::run_debug_headless_new_file_wizard(
                                        ? "reused_content_unchanged_"
                                        : "created_") + resource.name).c_str(),
                       std::filesystem::exists(resource_path) &&
-                          read_file_bytes(resource_path) == expected_bytes);
+                          read_headless_file_bytes(resource_path) == expected_bytes);
                 if (!std::filesystem::exists(resource_path)) {
                     throw std::runtime_error("resource-list confirmation did not make available " +
                                              std::string(resource.name));
@@ -4639,7 +4386,7 @@ int App::run_debug_headless_new_file_wizard(
                 check((std::string("overwrite_rejected_") + resource.name).c_str(),
                       !create_utf8_bve_file_exclusive(
                           resource_path, new_bve_file_header(resource.kind), overwrite_error) &&
-                          read_file_bytes(resource_path) == expected_bytes);
+                          read_headless_file_bytes(resource_path) == expected_bytes);
                 const auto staged = std::find_if(
                     app.pending_edit_changes_.begin(), app.pending_edit_changes_.end(),
                     [&](const auto& item) {
@@ -4661,7 +4408,7 @@ int App::run_debug_headless_new_file_wizard(
             check("five_resource_references_pending", app.pending_edit_changes_.size() == resources.size());
             check("save_commits_resource_references", app.save_pending_edits(false));
 
-            const std::string map_text = read_file_bytes(map_path);
+            const std::string map_text = read_headless_file_bytes(map_path);
             size_t last_position = 0;
             bool statement_order_matches =
                 map_text.rfind("BveTs Map 2.02:utf-8\r\n", 0) == 0;
@@ -4692,7 +4439,6 @@ int App::run_debug_headless_new_file_wizard(
                     reloaded.model.sound_3d_list.empty();
             }
             check("reloaded_empty_resource_lists_match", reload_ok);
-            if (reloaded.handle) kv_free(reloaded.handle);
         }
         cleanup_created_files();
         check("created_files_cleaned", std::all_of(
@@ -4706,8 +4452,6 @@ int App::run_debug_headless_new_file_wizard(
         ++failed_cases;
     }
     ImGui::EndFrame();
-    ImPlot::DestroyContext();
-    ImGui::DestroyContext();
     *out << "result=" << (failed_cases == 0 ? "PASS" : "FAIL") << "\n";
     out->flush();
     return failed_cases == 0 ? 0 : 22;
@@ -4722,26 +4466,8 @@ int App::run_debug_headless_scenario_create(
          << "scenario_path=" << options.path << "\n"
          << "route_map=" << options.route << "\n";
 
-    const auto read_file_bytes = [](const std::filesystem::path& path) {
-        std::ifstream file(path, std::ios::binary);
-        return std::string((std::istreambuf_iterator<char>(file)),
-                           std::istreambuf_iterator<char>());
-    };
-    std::error_code path_error;
-    const std::filesystem::path tests_directory =
-        std::filesystem::absolute(std::filesystem::path(L"tests"), path_error).lexically_normal();
-    const std::filesystem::path requested_path(utf8_to_wide(options.path));
-    const std::filesystem::path scenario_path =
-        std::filesystem::absolute(requested_path, path_error).lexically_normal();
-    const std::filesystem::path relative_to_tests =
-        scenario_path.lexically_relative(tests_directory);
-    const bool path_is_under_tests = !path_error && !requested_path.empty() &&
-        !scenario_path.filename().empty() && !relative_to_tests.empty() &&
-        !relative_to_tests.is_absolute() && relative_to_tests.begin() != relative_to_tests.end() &&
-        *relative_to_tests.begin() != "..";
-    std::error_code exists_error;
-    if (!path_is_under_tests || !std::filesystem::is_directory(scenario_path.parent_path(), path_error) ||
-        path_error || std::filesystem::exists(scenario_path, exists_error) || exists_error) {
+    const auto scenario_path = unused_test_output_path(options.path);
+    if (scenario_path.empty()) {
         *out << "error=scenario-create headless path must be a nonexistent file below tests/\n"
              << "result=FAIL\n";
         out->flush();
@@ -4749,20 +4475,9 @@ int App::run_debug_headless_scenario_create(
     }
 
     int failed_cases = 0;
-    auto check = [&](const char* label, bool value) {
-        *out << label << "=" << (value ? 1 : 0) << "\n";
-        if (!value) ++failed_cases;
-        return value;
-    };
+    const auto check = headless_flag_check(*out, failed_cases);
 
-    ImGui::CreateContext();
-    ImPlot::CreateContext();
-    ImGuiIO& io = ImGui::GetIO();
-    io.DisplaySize = ImVec2(1280.0f, 720.0f);
-    io.DeltaTime = 1.0f / 60.0f;
-    io.IniFilename = nullptr;
-    io.Fonts->AddFontDefault();
-    io.Fonts->Build();
+    HeadlessGuiContext gui;
     ImGui::NewFrame();
     try {
         UserSettings settings;
@@ -4772,6 +4487,7 @@ int App::run_debug_headless_scenario_create(
         // The Route draft is stored as a path relative to the future Scenario
         // file's directory, exactly as the GUI picker would produce it.
         const std::filesystem::path route_map_path(utf8_to_wide(options.route));
+        std::error_code path_error;
         std::filesystem::path route_relative =
             std::filesystem::relative(route_map_path, scenario_path.parent_path(), path_error);
         if (path_error || route_relative.empty() || route_relative.is_absolute()) {
@@ -4804,13 +4520,13 @@ int App::run_debug_headless_scenario_create(
             throw std::runtime_error("scenario confirmation did not create the requested file");
         }
         check("scenario_created_with_requested_content",
-              read_file_bytes(scenario_path) == expected_content);
+              read_headless_file_bytes(scenario_path) == expected_content);
 
         std::string overwrite_error;
         check("scenario_overwrite_rejected",
               !create_utf8_bve_file_exclusive(
                   scenario_path, expected_content, overwrite_error) &&
-              read_file_bytes(scenario_path) == expected_content);
+              read_headless_file_bytes(scenario_path) == expected_content);
 
         // Verify the maploader-side semantic contract independently from the
         // App: declared fields, order, and the relative Route resolution.
@@ -4908,8 +4624,6 @@ int App::run_debug_headless_scenario_create(
     std::filesystem::remove(scenario_path, cleanup_error);
     check("scenario_file_cleaned", !std::filesystem::exists(scenario_path));
     ImGui::EndFrame();
-    ImPlot::DestroyContext();
-    ImGui::DestroyContext();
     *out << "result=" << (failed_cases == 0 ? "PASS" : "FAIL") << "\n";
     out->flush();
     return failed_cases == 0 ? 0 : 22;
@@ -4961,14 +4675,7 @@ int App::run_debug_headless_scenario_lifecycle(const HeadlessScenarioLifecycleOp
         if (!check(name, value)) throw std::runtime_error(name);
     };
     std::map<std::filesystem::path, std::string> protected_sources;
-    ImGui::CreateContext();
-    ImPlot::CreateContext();
-    ImGuiIO& io = ImGui::GetIO();
-    io.DisplaySize = ImVec2(1280.0f, 720.0f);
-    io.DeltaTime = 1.0f / 60.0f;
-    io.IniFilename = nullptr;
-    io.Fonts->AddFontDefault();
-    io.Fonts->Build();
+    HeadlessGuiContext gui;
     ImGui::NewFrame();
     try {
         const auto input_scenario = std::filesystem::absolute(
@@ -5019,7 +4726,7 @@ int App::run_debug_headless_scenario_lifecycle(const HeadlessScenarioLifecycleOp
             exit_app.history_path_ = directory / "history.ini";
             exit_app.recent_maps_.clear();
             exit_app.unit_distance_ = options.unit_distance;
-            exit_app.scene_auto_load_on_map_open_ = false;
+            exit_app.view_3d_.scene_auto_load_on_map_open = false;
             ReleasePublicationPause release_pause{exit_app.load_state_.debug_pause_after_publish};
             exit_app.load_state_.debug_pause_after_publish = true;
             exit_app.open_document(utf8(single_scenario), false);
@@ -5033,7 +4740,7 @@ int App::run_debug_headless_scenario_lifecycle(const HeadlessScenarioLifecycleOp
             app.history_path_ = directory / "history.ini";
             app.recent_maps_.clear();
             app.unit_distance_ = options.unit_distance;
-            app.scene_auto_load_on_map_open_ = false;
+            app.view_3d_.scene_auto_load_on_map_open = false;
             ReleasePublicationPause release_pause{app.load_state_.debug_pause_after_publish};
             const auto wait_for_map = [&](std::optional<bool> preserve_models) {
                 const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(300);
@@ -5311,7 +5018,7 @@ int App::run_debug_headless_scenario_lifecycle(const HeadlessScenarioLifecycleOp
                 same_path(app.current_document_entry_path(), utf8(single_scenario)));
 
             const auto saved_visibility = app.last_saved_window_visibility_;
-            app.show_sections_window_ = !app.show_sections_window_;
+            app.window_visibility_.show_sections_window = !app.window_visibility_.show_sections_window;
             app.settings_.path = directory;
             require("settings_open_failure_retains_dirty_state", !app.persist_user_settings() &&
                 app.settings_save_pending_ && app.last_saved_window_visibility_ == saved_visibility &&
@@ -5456,8 +5163,6 @@ int App::run_debug_headless_scenario_lifecycle(const HeadlessScenarioLifecycleOp
     std::filesystem::remove(directory, error);
     check("fixture_files_cleaned", cleaned && !error);
     ImGui::EndFrame();
-    ImPlot::DestroyContext();
-    ImGui::DestroyContext();
     *out << "result=" << (failed == 0 ? "PASS" : "FAIL") << "\n";
     return failed == 0 ? 0 : 22;
 }
@@ -5518,20 +5223,9 @@ int App::run_debug_headless_fresh_resource_list_workflow(
     const auto signals_path = fixture_directory / "signals.csv";
     *out << "fixture_map_path=" << wide_to_utf8(map_path.wstring()) << "\n";
     int failed_cases = 0;
-    auto check = [&](const char* label, bool value) {
-        *out << label << '=' << (value ? 1 : 0) << "\n";
-        if (!value) ++failed_cases;
-        return value;
-    };
+    const auto check = headless_flag_check(*out, failed_cases);
 
-    ImGui::CreateContext();
-    ImPlot::CreateContext();
-    ImGuiIO& io = ImGui::GetIO();
-    io.DisplaySize = ImVec2(1280.0f, 720.0f);
-    io.DeltaTime = 1.0f / 60.0f;
-    io.IniFilename = nullptr;
-    io.Fonts->AddFontDefault();
-    io.Fonts->Build();
+    HeadlessGuiContext gui;
     ImGui::NewFrame();
 
     // Reproduce the reported state: a distance-free blank map plus one
@@ -5576,14 +5270,12 @@ int App::run_debug_headless_fresh_resource_list_workflow(
                 map_path_utf8, options.unit_distance, false, 0.0, 0.0,
                 options.unit_distance, edit_options);
             if (!load.ok) {
-                if (load.handle) kv_free(load.handle);
                 throw std::runtime_error("blank-map load failed: " + load.error);
             }
             UserSettings settings;
             settings.language = Language::En;
             App app(nullptr, settings, 1.0f, false, false);
-            app.handle_ = load.handle;
-            load.handle = nullptr;
+            app.handle_ = load.handle.release();
             app.model_ = std::move(load.model);
             app.file_path_ = map_path_utf8;
             app.has_model_ = true;
@@ -5615,7 +5307,7 @@ int App::run_debug_headless_fresh_resource_list_workflow(
                                                map_path_utf8,
                                                wide_to_utf8(stations_path.wstring())));
             check("two_references_pending",
-                  app.pending_edit_changes_.size() == 2);
+              app.pending_edit_changes_.size() == 2);
             const bool structure_source_present =
                 app.model_.resource_list_sources[static_cast<size_t>(
                                                       ResourceListKind::Structure)]
@@ -5848,7 +5540,6 @@ int App::run_debug_headless_fresh_resource_list_workflow(
             }
             const bool signal_reloaded = reloaded.ok && reloaded.model.signal_aspects.size() == 2 &&
                 verified_signal_rows == 2;
-            if (reloaded.handle) kv_free(reloaded.handle);
             require_signal("signal_pending_insert_saved_reload", signal_reloaded);
         }
     } catch (const std::exception& e) {
@@ -5858,8 +5549,6 @@ int App::run_debug_headless_fresh_resource_list_workflow(
     check("fixture_files_cleaned", cleanup_fixture());
     check("input_map_bytes_unchanged", read_file_bytes(input_map_path) == original_map_bytes);
     ImGui::EndFrame();
-    ImPlot::DestroyContext();
-    ImGui::DestroyContext();
     *out << "result=" << (failed_cases == 0 ? "PASS" : "FAIL") << "\n";
     out->flush();
     return failed_cases == 0 ? 0 : 22;

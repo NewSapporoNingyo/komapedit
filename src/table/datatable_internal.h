@@ -133,6 +133,9 @@ public:
                       const EditableListEditState& edit, const EditableListSpec& spec)
         : cached_rows_(rows), drafts_(edit.rows_initialized ? &edit.rows : nullptr),
           column_offset_(spec.cache_column_offset), revision_(edit.revision) {}
+    TableFindRowsView(const std::vector<CachedTableRow>& rows,
+                      const std::map<std::string, CreatorMessageDraft>& drafts)
+        : cached_rows_(rows), creator_drafts_(&drafts) {}
 
     std::uint64_t revision() const { return revision_; }
     size_t size() const {
@@ -145,7 +148,19 @@ public:
 
     const std::string* cell(size_t row_index, size_t column) const {
         if (!drafts_) {
-            const auto& cells = cached_rows_[row_index].cells;
+            const auto& row = cached_rows_[row_index];
+            const auto& cells = row.cells;
+            if (creator_drafts_) {
+                const auto draft = creator_drafts_->find(row.edit_id);
+                if (draft != creator_drafts_->end() && draft->second.deleted) return nullptr;
+                if (column == 1 && draft != creator_drafts_->end()) return &draft->second.content;
+                if (column == 0) {
+                    creator_source_ = row.source.file_path;
+                    creator_source_ += ':';
+                    creator_source_ += std::to_string(row.source.line);
+                    return &creator_source_;
+                }
+            }
             return column < cells.size() ? &cells[column] : nullptr;
         }
         if (column < column_offset_) return nullptr;
@@ -157,6 +172,8 @@ public:
 private:
     const std::vector<CachedTableRow>& cached_rows_;
     const std::vector<EditableListDraftRow>* drafts_ = nullptr;
+    const std::map<std::string, CreatorMessageDraft>* creator_drafts_ = nullptr;
+    mutable std::string creator_source_;
     size_t column_offset_ = 0;
     std::uint64_t revision_ = 0;
 };

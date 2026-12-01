@@ -37,7 +37,6 @@ namespace kme::timing {
     X(InspectorApply, "inspector.apply") \
     X(ListPrepareApply, "list.prepare_apply") \
     X(ListApply, "list.apply") \
-    X(ListFinish, "list.finish") \
     X(SceneMarkerRecipes, "scene.marker_recipes") \
     X(RefreshLocal, "refresh.local") \
     X(SceneMapContent, "scene.map_content") \
@@ -46,13 +45,10 @@ namespace kme::timing {
     X(SceneDynamicContent, "scene.dynamic_content") \
     X(DeletePrepareApply, "delete.prepare_apply") \
     X(DeleteApply, "delete.apply") \
-    X(BackendReset, "backend.reset") \
     X(BackendBatch, "backend.batch") \
     X(BackendApply, "backend.apply") \
     X(BackendReport, "backend.report") \
     X(PreviewBackup, "preview.backup") \
-    X(PreviewBackend, "preview.backend") \
-    X(PreviewRollback, "preview.rollback") \
     X(PreviewHydration, "preview.hydration") \
     X(SnapshotPartialRefresh, "snapshot.partial_refresh") \
     X(SnapshotGet, "snapshot.get") \

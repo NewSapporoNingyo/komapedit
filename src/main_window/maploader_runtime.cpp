@@ -119,11 +119,6 @@ MaploaderRuntime& maploader_runtime() {
 
 extern "C" {
 
-uint32_t kv_api_version(void) {
-    MaploaderRuntime& runtime = maploader_runtime();
-    return runtime.available() ? runtime.api_version() : 0u;
-}
-
 void kv_set_log_callback(KvLogCallback callback) {
     MaploaderRuntime& runtime = maploader_runtime();
     if (runtime.available()) runtime.set_log_callback(callback);

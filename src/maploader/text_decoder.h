@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <string>
+#include <stdexcept>
 #include <string_view>
 
 namespace kme::maploader {
@@ -28,6 +29,12 @@ struct TextLineSpan {
 
 TextLineSpan text_line_span(std::string_view text, size_t begin) noexcept;
 
+class InvalidUtf8 : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
+std::wstring utf8_path_to_wide(const std::string& utf8);
 std::string path_to_utf8(const std::filesystem::path& path);
 std::filesystem::path path_from_utf8(const std::string& utf8);
 std::filesystem::path join_utf8_path(const std::filesystem::path& root,

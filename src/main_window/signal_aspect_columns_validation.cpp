@@ -138,7 +138,7 @@ int App::run_debug_headless_signal_aspect_columns(const HeadlessSignalAspectColu
         const auto open = [&](App& app, const std::string& path) {
             app.edit_mode_enabled_ = true;
             app.unit_distance_ = options.unit_distance;
-            app.scene_auto_load_on_map_open_ = false;
+            app.view_3d_.scene_auto_load_on_map_open = false;
             app.open_document(path, false);
             if (!app.scenario_route_pick_.items.empty()) {
                 app.scenario_route_pick_.selected = 0;
@@ -203,7 +203,7 @@ int App::run_debug_headless_signal_aspect_columns(const HeadlessSignalAspectColu
             ImGui::EndFrame();
             ImGui::NewFrame();
             ImGui::SetNextWindowSize(ImVec2(840.0f, 480.0f));
-            app.show_signal_aspects_window_ = true;
+            app.window_visibility_.show_signal_aspects_window = true;
             app.render_signal_aspects_window();
             require("render_table_column_cap", app.table_cache_.signal_aspect_column_headers.size() <= 511);
         };

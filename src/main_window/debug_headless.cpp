@@ -10,6 +10,7 @@
 #endif
 
 #include "kme.h"
+#include "edit_diagnostics.h"
 #include "app_settings.h"
 #include "canvas3D.h"
 #include "debug_headless.h"
@@ -57,6 +58,21 @@
 #include <utility>
 #include <vector>
 #ifndef NDEBUG
+HeadlessGuiContext::HeadlessGuiContext()
+    : imgui_(ImGui::CreateContext()), implot_(ImPlot::CreateContext()) {
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(1280.0f, 720.0f);
+    io.DeltaTime = 1.0f / 60.0f;
+    io.Fonts->AddFontDefault();
+    io.Fonts->Build();
+}
+
+HeadlessGuiContext::~HeadlessGuiContext() {
+    ImPlot::DestroyContext(implot_);
+    ImGui::DestroyContext(imgui_);
+}
+
 std::ostream* open_headless_output(std::ofstream& file, const std::string& path,
                                    HeadlessOutputMode mode) {
     if (path.empty()) return &std::cout;
@@ -145,11 +161,11 @@ const std::string* take_option_value(const std::vector<std::string>& args, size_
 bool parse_integer_option(const std::vector<std::string>& args, size_t& index,
                           std::string_view option, long minimum, long maximum,
                           const char* invalid_message, int& destination,
-                          std::string& error) {
-    const std::string* text = take_option_value(args, index, option, "a number", error);
+                          std::string& error, const char* requirement = "a number") {
+    const std::string* text = take_option_value(args, index, option, requirement, error);
     if (!text) return false;
     char* end = nullptr;
-    long parsed = std::strtol(text->c_str(), &end, 10);
+    const auto parsed = std::strtoll(text->c_str(), &end, 10);
     if (end == text->c_str() || *end != '\0' || parsed < minimum || parsed > maximum) {
         error = invalid_message;
         return false;
@@ -172,6 +188,15 @@ bool parse_double_option(const std::vector<std::string>& args, size_t& index,
         return false;
     }
     destination = parsed;
+    return true;
+}
+
+bool parse_path_option(const std::vector<std::string>& args, size_t& index,
+                       const std::string& option, const char* requirement,
+                       std::string& destination, std::string& error) {
+    const auto* value = take_option_value(args, index, option, requirement, error);
+    if (!value) return false;
+    destination = *value;
     return true;
 }
 
@@ -284,10 +309,9 @@ Options parse_headless_required_map_edit_options(
                 return options;
             }
         } else if (arg == "--headless-output") {
-            const std::string* value =
-                take_option_value(args, i, arg, "a path", options.error);
-            if (!value) return options;
-            options.output_path = *value;
+            if (!parse_path_option(args, i, arg, "a path", options.output_path, options.error)) {
+                return options;
+            }
         } else if (arg == "--commit") {
             commit = true;
         }
@@ -309,10 +333,9 @@ Options parse_headless_output_only_options(
         if (std::string_view(arg) == command) {
             options.requested = true;
         } else if (arg == "--headless-output") {
-            const std::string* value =
-                take_option_value(args, i, arg, "a path", options.error);
-            if (!value) return options;
-            options.output_path = *value;
+            if (!parse_path_option(args, i, arg, "a path", options.output_path, options.error)) {
+                return options;
+            }
         }
     }
     return options;
@@ -325,24 +348,13 @@ HeadlessIncludeDeleteOptions parse_headless_include_delete_options(
         const std::string& arg = args[i];
         if (arg == "--debug-headless-include-delete") {
             options.requested = true;
-            const std::string* value =
-                take_option_value(args, i, arg, "a map path", options.error);
-            if (!value) return options;
-            options.path = *value;
+            if (!parse_path_option(args, i, arg, "a map path", options.path, options.error)) {
+                return options;
+            }
         } else if (arg == "--index") {
-            const std::string* value =
-                take_option_value(args, i, arg, "an index", options.error);
-            if (!value) return options;
-            try {
-                size_t consumed = 0;
-                long parsed = std::stol(*value, &consumed);
-                if (consumed != value->size() || parsed < 0) {
-                    options.error = "--index must be a nonnegative integer";
-                    return options;
-                }
-                options.index = static_cast<int>(parsed);
-            } catch (const std::exception&) {
-                options.error = "--index must be a nonnegative integer";
+            if (!parse_integer_option(args, i, arg, 0, std::numeric_limits<int>::max(),
+                                      "--index must be a nonnegative integer",
+                                      options.index, options.error, "an index")) {
                 return options;
             }
         } else if (arg == "--unit-distance") {
@@ -355,10 +367,9 @@ HeadlessIncludeDeleteOptions parse_headless_include_delete_options(
                 return options;
             }
         } else if (arg == "--headless-output") {
-            const std::string* value =
-                take_option_value(args, i, arg, "a path", options.error);
-            if (!value) return options;
-            options.output_path = *value;
+            if (!parse_path_option(args, i, arg, "a path", options.output_path, options.error)) {
+                return options;
+            }
         } else if (arg == "--commit") {
             options.commit = true;
         }
@@ -376,29 +387,17 @@ HeadlessIncludeReplaceOptions parse_headless_include_replace_options(
         const std::string& arg = args[i];
         if (arg == "--debug-headless-include-replace") {
             options.requested = true;
-            const std::string* value =
-                take_option_value(args, i, arg, "a map path", options.error);
-            if (!value) return options;
-            options.path = *value;
+            if (!parse_path_option(args, i, arg, "a map path", options.path, options.error)) {
+                return options;
+            }
         } else if (arg == "--new-path") {
-            const std::string* value =
-                take_option_value(args, i, arg, "a path", options.error);
-            if (!value) return options;
-            options.new_path = *value;
+            if (!parse_path_option(args, i, arg, "a path", options.new_path, options.error)) {
+                return options;
+            }
         } else if (arg == "--index") {
-            const std::string* value =
-                take_option_value(args, i, arg, "an index", options.error);
-            if (!value) return options;
-            try {
-                size_t consumed = 0;
-                long parsed = std::stol(*value, &consumed);
-                if (consumed != value->size() || parsed < 0) {
-                    options.error = "--index must be a nonnegative integer";
-                    return options;
-                }
-                options.index = static_cast<int>(parsed);
-            } catch (const std::exception&) {
-                options.error = "--index must be a nonnegative integer";
+            if (!parse_integer_option(args, i, arg, 0, std::numeric_limits<int>::max(),
+                                      "--index must be a nonnegative integer",
+                                      options.index, options.error, "an index")) {
                 return options;
             }
         } else if (arg == "--unit-distance") {
@@ -411,10 +410,9 @@ HeadlessIncludeReplaceOptions parse_headless_include_replace_options(
                 return options;
             }
         } else if (arg == "--headless-output") {
-            const std::string* value =
-                take_option_value(args, i, arg, "a path", options.error);
-            if (!value) return options;
-            options.output_path = *value;
+            if (!parse_path_option(args, i, arg, "a path", options.output_path, options.error)) {
+                return options;
+            }
         } else if (arg == "--commit") {
             options.commit = true;
         }
@@ -456,10 +454,9 @@ HeadlessResourceListInsertOptions parse_headless_resource_list_insert_options(
         const std::string& arg = args[i];
         if (arg == "--debug-headless-resource-list-insert") {
             options.requested = true;
-            const std::string* value =
-                take_option_value(args, i, arg, "a map path", options.error);
-            if (!value) return options;
-            options.path = *value;
+            if (!parse_path_option(args, i, arg, "a map path", options.path, options.error)) {
+                return options;
+            }
         } else if (arg == "--kind") {
             const std::string* value =
                 take_option_value(args, i, arg, "structure or signal", options.error);
@@ -475,10 +472,9 @@ HeadlessResourceListInsertOptions parse_headless_resource_list_insert_options(
                 return options;
             }
         } else if (arg == "--headless-output") {
-            const std::string* value =
-                take_option_value(args, i, arg, "a path", options.error);
-            if (!value) return options;
-            options.output_path = *value;
+            if (!parse_path_option(args, i, arg, "a path", options.output_path, options.error)) {
+                return options;
+            }
         } else if (arg == "--commit") {
             options.error =
                 "--debug-headless-resource-list-insert is memory-apply only";
@@ -534,10 +530,9 @@ HeadlessScenarioCreateOptions parse_headless_scenario_create_options(
         const std::string& arg = args[i];
         if (arg == "--debug-headless-scenario-create") {
             options.requested = true;
-            const std::string* value =
-                take_option_value(args, i, arg, "a new scenario path", options.error);
-            if (!value) return options;
-            options.path = *value;
+            if (!parse_path_option(args, i, arg, "a new scenario path", options.path, options.error)) {
+                return options;
+            }
         } else if (arg == "--route") {
             const std::string* value = take_option_value(
                 args, i, arg, "a route map path", options.error);
@@ -570,9 +565,9 @@ HeadlessScenarioLifecycleOptions parse_headless_scenario_lifecycle_options(
         const std::string& arg = args[i];
         if (arg == "--debug-headless-scenario-lifecycle") {
             options.requested = true;
-            const std::string* value = take_option_value(args, i, arg, "a scenario path", options.error);
-            if (!value) return options;
-            options.path = *value;
+            if (!parse_path_option(args, i, arg, "a scenario path", options.path, options.error)) {
+                return options;
+            }
         } else if (arg == "--scenario-index") {
             if (!parse_integer_option(args, i, arg, 0, 1000000,
                                       "--scenario-index must be between 0 and 1000000",
@@ -583,9 +578,9 @@ HeadlessScenarioLifecycleOptions parse_headless_scenario_lifecycle_options(
                                      options.unit_distance, options.error,
                                      [](double value) { return value > 0.0 && std::isfinite(value); })) return options;
         } else if (arg == "--headless-output") {
-            const std::string* value = take_option_value(args, i, arg, "a path", options.error);
-            if (!value) return options;
-            options.output_path = *value;
+            if (!parse_path_option(args, i, arg, "a path", options.output_path, options.error)) {
+                return options;
+            }
         } else if (arg == "--commit") {
             options.error = "--debug-headless-scenario-lifecycle writes only its own fixtures";
         }
@@ -617,9 +612,9 @@ HeadlessCreatorMessageOptions parse_headless_creator_message_options(
                     options.unit_distance, options.error,
                     [](double value) { return value > 0.0 && std::isfinite(value); })) return options;
         } else if (arg == "--headless-output") {
-            const std::string* value = take_option_value(args, i, arg, "a path", options.error);
-            if (!value) return options;
-            options.output_path = *value;
+            if (!parse_path_option(args, i, arg, "a path", options.output_path, options.error)) {
+                return options;
+            }
         } else if (arg == "--commit") {
             options.error = "--debug-headless-creator-message writes only its own fixtures";
         }
@@ -658,9 +653,9 @@ HeadlessLoadOptions parse_headless_load_options(const std::vector<std::string>& 
         const std::string& arg = args[i];
         if (is_headless_load_map_command(arg)) {
             options.requested = true;
-            const std::string* value = take_option_value(args, i, arg, "a map path", options.error);
-            if (!value) return options;
-            options.path = *value;
+            if (!parse_path_option(args, i, arg, "a map path", options.path, options.error)) {
+                return options;
+            }
         } else if (arg == "--repeat") {
             if (!parse_integer_option(args, i, arg, 1, 10000,
                                       "--repeat must be between 1 and 10000",
@@ -679,9 +674,9 @@ HeadlessLoadOptions parse_headless_load_options(const std::vector<std::string>& 
                 return options;
             }
         } else if (arg == "--headless-output") {
-            const std::string* value = take_option_value(args, i, arg, "a path", options.error);
-            if (!value) return options;
-            options.output_path = *value;
+            if (!parse_path_option(args, i, arg, "a path", options.output_path, options.error)) {
+                return options;
+            }
         }
     }
     if (options.requested && options.path.empty() && options.error.empty()) {
@@ -697,10 +692,9 @@ HeadlessLoadScenarioOptions parse_headless_load_scenario_options(
         const std::string& arg = args[i];
         if (arg == "--headless-load-scenario") {
             options.requested = true;
-            const std::string* value =
-                take_option_value(args, i, arg, "a scenario path", options.error);
-            if (!value) return options;
-            options.path = *value;
+            if (!parse_path_option(args, i, arg, "a scenario path", options.path, options.error)) {
+                return options;
+            }
         } else if (arg == "--scenario-index") {
             if (!parse_integer_option(args, i, arg, 0, 1000000,
                                       "--scenario-index must be between 0 and 1000000",
@@ -725,10 +719,9 @@ HeadlessLoadScenarioOptions parse_headless_load_scenario_options(
         } else if (arg == "--scenario-edit-roundtrip") {
             options.scenario_edit_roundtrip = true;
         } else if (arg == "--headless-output") {
-            const std::string* value =
-                take_option_value(args, i, arg, "a path", options.error);
-            if (!value) return options;
-            options.output_path = *value;
+            if (!parse_path_option(args, i, arg, "a path", options.output_path, options.error)) {
+                return options;
+            }
         }
     }
     if (options.requested && options.path.empty() && options.error.empty()) {
@@ -743,9 +736,9 @@ HeadlessPlanBenchmarkOptions parse_headless_plan_benchmark_options(const std::ve
         const std::string& arg = args[i];
         if (arg == "--debug-headless-plan-bench") {
             options.requested = true;
-            const std::string* value = take_option_value(args, i, arg, "a map path", options.error);
-            if (!value) return options;
-            options.path = *value;
+            if (!parse_path_option(args, i, arg, "a map path", options.path, options.error)) {
+                return options;
+            }
         } else if (arg == "--frames") {
             if (!parse_integer_option(args, i, arg, 1, 100000,
                                       "--frames must be between 1 and 100000",
@@ -779,9 +772,9 @@ HeadlessPlanBenchmarkOptions parse_headless_plan_benchmark_options(const std::ve
             }
             options.interaction = *value;
         } else if (arg == "--headless-output") {
-            const std::string* value = take_option_value(args, i, arg, "a path", options.error);
-            if (!value) return options;
-            options.output_path = *value;
+            if (!parse_path_option(args, i, arg, "a path", options.output_path, options.error)) {
+                return options;
+            }
         } else if (arg == "--profile-stages") {
             options.profile_stages = true;
         }
@@ -799,9 +792,9 @@ HeadlessOpenBenchmarkOptions parse_headless_open_benchmark_options(
         const std::string& arg = args[i];
         if (arg == "--debug-headless-open-bench") {
             options.requested = true;
-            const std::string* value = take_option_value(args, i, arg, "a map path", options.error);
-            if (!value) return options;
-            options.path = *value;
+            if (!parse_path_option(args, i, arg, "a map path", options.path, options.error)) {
+                return options;
+            }
         } else if (arg == "--repeat") {
             if (!parse_integer_option(args, i, arg, 1, 10000,
                                       "--repeat must be between 1 and 10000",
@@ -809,9 +802,9 @@ HeadlessOpenBenchmarkOptions parse_headless_open_benchmark_options(
         } else if (arg == "--unit-distance") {
             if (!parse_unit_distance_option(args, i, options.unit_distance, options.error)) return options;
         } else if (arg == "--headless-output") {
-            const std::string* value = take_option_value(args, i, arg, "a path", options.error);
-            if (!value) return options;
-            options.output_path = *value;
+            if (!parse_path_option(args, i, arg, "a path", options.output_path, options.error)) {
+                return options;
+            }
         }
     }
     if (options.requested && options.path.empty() && options.error.empty()) {
@@ -867,9 +860,9 @@ HeadlessScene3DBenchmarkOptions parse_headless_scene3d_benchmark_options(const s
         const std::string& arg = args[i];
         if (arg == "--debug-headless-scene3d-bench") {
             options.requested = true;
-            const std::string* value = take_option_value(args, i, arg, "a map path", options.error);
-            if (!value) return options;
-            options.path = *value;
+            if (!parse_path_option(args, i, arg, "a map path", options.path, options.error)) {
+                return options;
+            }
         } else if (arg == "--frames") {
             if (!parse_integer_option(args, i, arg, 1, 100000,
                                       "--frames must be between 1 and 100000",
@@ -914,9 +907,9 @@ HeadlessScene3DBenchmarkOptions parse_headless_scene3d_benchmark_options(const s
             }
             options.interaction = *value;
         } else if (arg == "--headless-output") {
-            const std::string* value = take_option_value(args, i, arg, "a path", options.error);
-            if (!value) return options;
-            options.output_path = *value;
+            if (!parse_path_option(args, i, arg, "a path", options.output_path, options.error)) {
+                return options;
+            }
         }
     }
     if (options.requested && options.path.empty() && options.error.empty()) {
@@ -931,9 +924,9 @@ HeadlessSceneCameraTransferOptions parse_headless_scene_camera_transfer_options(
         const std::string& arg = args[i];
         if (arg == "--debug-headless-scene-camera-transfer") {
             options.requested = true;
-            const std::string* value = take_option_value(args, i, arg, "a map path", options.error);
-            if (!value) return options;
-            options.path = *value;
+            if (!parse_path_option(args, i, arg, "a map path", options.path, options.error)) {
+                return options;
+            }
         } else if (arg == "--unit-distance") {
             if (!parse_unit_distance_option(args, i, options.unit_distance, options.error)) return options;
         } else if (arg == "--camera-distance") {
@@ -947,9 +940,9 @@ HeadlessSceneCameraTransferOptions parse_headless_scene_camera_transfer_options(
             options.has_camera_distance = true;
             options.camera_distance = parsed;
         } else if (arg == "--headless-output") {
-            const std::string* value = take_option_value(args, i, arg, "a path", options.error);
-            if (!value) return options;
-            options.output_path = *value;
+            if (!parse_path_option(args, i, arg, "a path", options.output_path, options.error)) {
+                return options;
+            }
         }
     }
     if (options.requested && options.path.empty() && options.error.empty()) {
@@ -964,15 +957,15 @@ HeadlessSourceAnchorOptions parse_headless_source_anchor_options(const std::vect
         const std::string& arg = args[i];
         if (arg == "--debug-headless-source-anchors") {
             options.requested = true;
-            const std::string* value = take_option_value(args, i, arg, "a map path", options.error);
-            if (!value) return options;
-            options.path = *value;
+            if (!parse_path_option(args, i, arg, "a map path", options.path, options.error)) {
+                return options;
+            }
         } else if (arg == "--unit-distance") {
             if (!parse_unit_distance_option(args, i, options.unit_distance, options.error)) return options;
         } else if (arg == "--headless-output") {
-            const std::string* value = take_option_value(args, i, arg, "a path", options.error);
-            if (!value) return options;
-            options.output_path = *value;
+            if (!parse_path_option(args, i, arg, "a path", options.output_path, options.error)) {
+                return options;
+            }
         }
     }
     if (options.requested && options.path.empty() && options.error.empty()) {
@@ -1231,7 +1224,7 @@ struct HeadlessBufferSummary {
     size_t rows = 0;
     size_t cols = 0;
     bool finite = true;
-    std::uint64_t hash = 1469598103934665603ULL;
+    std::uint64_t hash = KmeByteHash64{}.value;
 };
 
 HeadlessBufferSummary summarize_headless_buffer(KvDoubleBuffer buffer) {
@@ -1899,10 +1892,6 @@ bool App::debug_section_inspector_lifecycle(std::ostream& out) {
             if (!directory.empty()) std::filesystem::remove(directory, error);
         }
     };
-    struct MapHandle {
-        void* value = nullptr;
-        ~MapHandle() { if (value) kv_free(value); }
-    };
     auto require = [&](bool condition, const std::string& label) {
         out << label << "=" << (condition ? "PASS" : "FAIL") << "\n";
         out.flush();
@@ -2150,11 +2139,10 @@ bool App::debug_section_inspector_lifecycle(std::ostream& out) {
                         read_bytes(path) != baseline_bytes,
                     label_prefix + "save_updates_baseline");
 
-            MapHandle reopened;
-            reopened.value = kv_load_map_ex(path_utf8.c_str(), 25.0, KV_LOAD_EDIT_METADATA);
-            require(reopened.value != nullptr, label_prefix + "saved_file_reopened");
+            MapHandle reopened(kv_load_map_ex(path_utf8.c_str(), 25.0, KV_LOAD_EDIT_METADATA));
+            require(reopened.get() != nullptr, label_prefix + "saved_file_reopened");
             const MapModel disk_model = build_model_from_handle(
-                reopened.value, path_utf8, LoadModelOptions{true, "edit"});
+                reopened.get(), path_utf8, LoadModelOptions{true, "edit"});
             const std::vector<TableRow>& saved_rows = rows_for_kind(disk_model);
             const std::vector<TableRow>& untouched_rows =
                 begins ? disk_model.section_speed_limits : disk_model.section_begins;
@@ -2299,7 +2287,7 @@ int App::run_debug_headless_table_find(const std::string& output_path) {
         };
 
         app.find_signal_aspect_for_signal_aspect_key("aspectA");
-        check(app.show_signal_aspects_window_, "opens_signal_aspect_window");
+        check(app.window_visibility_.show_signal_aspects_window, "opens_signal_aspect_window");
         check(app.signal_aspect_find_.exact, "signal_aspect_context_search_is_exact");
         check(app.signal_aspect_find_.matches.size() == 1 &&
               app.signal_aspect_find_.matches[0] == 0 &&
@@ -2505,6 +2493,7 @@ int App::run_debug_headless_table_find(const std::string& output_path) {
         add_cache_fixture_row(app.model_.repeaters, "begin-open", 5, {
             {"repeaterKey", "open"}, {"method", "Begin0"}, {"distance", "30"}, {"order", "5"}});
         set_repeater_structure_keys(app.model_.repeaters[1], {"comma,key", "with space"});
+        app.model_.repeater_links = link_repeater_rows(app.model_.repeaters);
         app.invalidate_table_cache();
         app.ensure_table_cache();
         const auto& repeater_rows = app.table_cache_.repeater_rows;
@@ -2520,8 +2509,8 @@ int App::run_debug_headless_table_find(const std::string& output_path) {
         app.model_.repeaters[2].cells["filePath"].clear();
         app.invalidate_table_cache();
         app.ensure_table_cache();
-        check(app.table_cache_.repeater_rows[1].open_path == cache_source_path &&
-                  app.table_cache_.repeater_rows[1].tooltip_text == cache_source_path,
+        const auto& cached_pair = app.table_cache_.repeater_rows.at(1);
+        check(cached_pair.open_path == cache_source_path && cached_pair.tooltip_text == cache_source_path,
               "typed_repeater_cache_empty_begin_path_uses_end_path");
         auto cached_row_matches = [&](const std::vector<CachedTableRow>& rows,
                                       const std::vector<std::string>& expected_cells,
@@ -2606,7 +2595,7 @@ int App::run_debug_headless_table_find(const std::string& output_path) {
                       section_rows[0].values.count == count &&
                       values[count - 1].number_value == static_cast<double>(count - 1),
                   label.c_str());
-            app.show_sections_window_ = true;
+            app.window_visibility_.show_sections_window = true;
             app.render_sections_window();
         }
         check(debug_repeater_overview_indices(), "repeater_overview_17000_quads_indexed");
@@ -3260,6 +3249,35 @@ int App::run_debug_headless_source_anchors(const std::string& path, double unit_
         return 2;
     }
 
+    KvMapSnapshot snapshot{};
+    if (!kv_get_map_snapshot(result.handle.get(), KV_MAP_SNAPSHOT_VERSION, &snapshot, sizeof(snapshot))) {
+        *out << "result=FAIL\n";
+        return 3;
+    }
+    const auto rejects_corruption = [&](KvMapSnapshot input, const char* expected) {
+        try {
+            hydrate_map_snapshot(input, path, 0.0);
+        } catch (const std::runtime_error& error) {
+            return std::string_view(error.what()).find(expected) != std::string_view::npos;
+        }
+        return false;
+    };
+    KvSectionRow invalid_section{};
+    invalid_section.values = {snapshot.value_count, 1};
+    auto invalid_snapshot = snapshot;
+    invalid_snapshot.section_begins = &invalid_section;
+    invalid_snapshot.section_begin_count = 1;
+    const bool invalid_section_blocked = rejects_corruption(invalid_snapshot, "invalid Section value span");
+    invalid_snapshot = snapshot;
+    invalid_snapshot.own_track_geometry.data = nullptr;
+    const bool invalid_matrix_blocked = rejects_corruption(invalid_snapshot, "invalid matrix buffer");
+    *out << "malformed_section_snapshot=" << (invalid_section_blocked ? "PASS" : "FAIL") << "\n"
+         << "malformed_matrix_snapshot=" << (invalid_matrix_blocked ? "PASS" : "FAIL") << "\n";
+    if (!invalid_section_blocked || !invalid_matrix_blocked) {
+        *out << "result=FAIL\n";
+        return 3;
+    }
+
     const MapModel& model = result.model;
     std::set<std::string> seen_edit_ids;
     size_t duplicate_edit_id_count = 0;
@@ -3339,7 +3357,6 @@ int App::run_debug_headless_source_anchors(const std::string& path, double unit_
     *out << "result=" << (duplicate_edit_id_count == 0 && invalid_source_span_count == 0 ? "PASS" : "FAIL") << "\n";
     out->flush();
 
-    if (result.handle) kv_free(result.handle);
     return duplicate_edit_id_count == 0 && invalid_source_span_count == 0 ? 0 : 3;
 }
 
@@ -3662,7 +3679,6 @@ int App::run_debug_headless_other_track_edit(
     LoadResult load = load_map_worker(options.path, options.unit_distance,
                                       false, 0.0, 0.0, options.unit_distance,
                                       LoadModelOptions{true});
-    const std::unique_ptr<void, decltype(&kv_free)> handle(load.handle, kv_free);
     if (!load.ok) {
         *out << "load_error=" << load.error << "\nresult=FAIL\n";
         return 2;
@@ -3718,7 +3734,7 @@ int App::run_debug_headless_other_track_edit(
 
     KvMapSnapshot snapshot{};
     const bool snapshot_ok = kv_get_map_snapshot(
-        load.handle, KV_MAP_SNAPSHOT_VERSION, &snapshot, sizeof(snapshot)) != 0;
+        load.handle.get(), KV_MAP_SNAPSHOT_VERSION, &snapshot, sizeof(snapshot)) != 0;
     check("snapshot_ok", snapshot_ok);
     const auto& logical_rows = load.model.other_track_changes;
     const bool counts_match = snapshot.other_track_change_count == logical_rows.size();
@@ -3779,12 +3795,12 @@ int App::run_debug_headless_other_track_edit(
         "other-track-position-update", edit_id, expected_hash,
         std::vector<Field>{{"parameter0", updated_text}});
 
-    Report apply_report = typed_edit_headless::apply_to_memory(load.handle, {update});
+    Report apply_report = typed_edit_headless::apply_to_memory(load.handle.get(), {update});
     report_errors(apply_report);
     check("update_apply_ok", apply_report.ok && apply_report.full_reparse_ok);
     check("update_non_target_clean", apply_report.non_target_changed_count == 0);
     MapModel applied = apply_report.ok
-        ? build_model_from_handle(load.handle, options.path, LoadModelOptions{true})
+        ? build_model_from_handle(load.handle.get(), options.path, LoadModelOptions{true})
         : MapModel{};
     const TableRow* applied_row = find_row(applied, edit_id);
     check("stable_edit_id", applied_row != nullptr);
@@ -3866,7 +3882,7 @@ int App::run_debug_headless_other_track_edit(
 
         Canvas3DSceneBuildOptions scene_options;
         scene_options.model = &applied;
-        scene_options.map_handle = load.handle;
+        scene_options.map_handle = load.handle.get();
         scene_options.unit_distance = options.unit_distance;
         scene_options.control_point_interval = options.unit_distance;
         Canvas3DSceneBuildResult scene = build_canvas3d_scene_preview(scene_options);
@@ -3894,27 +3910,27 @@ int App::run_debug_headless_other_track_edit(
         check("marker_3d_label_ok", marker_3d_label_ok);
     }
 
-    check("update_reset_ok", kv_edit_reset_memory(load.handle) != 0);
+    check("update_reset_ok", kv_edit_reset_memory(load.handle.get()) != 0);
     Change deletion;
     deletion.change_id = "other-track-delete";
     deletion.edit_id = edit_id;
     deletion.operation = KV_EDIT_DELETE;
     deletion.expected_source_hash = expected_hash;
     const Report delete_report = typed_edit_headless::apply_to_memory(
-        load.handle, {deletion});
+        load.handle.get(), {deletion});
     report_errors(delete_report);
     const MapModel deleted = delete_report.ok
-        ? build_model_from_handle(load.handle, options.path, LoadModelOptions{true})
+        ? build_model_from_handle(load.handle.get(), options.path, LoadModelOptions{true})
         : MapModel{};
     check("delete_apply_ok", delete_report.ok && delete_report.full_reparse_ok);
     check("delete_row_removed", delete_report.ok && find_row(deleted, edit_id) == nullptr);
-    check("delete_reset_ok", kv_edit_reset_memory(load.handle) != 0);
+    check("delete_reset_ok", kv_edit_reset_memory(load.handle.get()) != 0);
 
     if (options.commit) {
-        const Report commit_apply = typed_edit_headless::apply_to_memory(load.handle, {update});
+        const Report commit_apply = typed_edit_headless::apply_to_memory(load.handle.get(), {update});
         check("commit_apply_ok", commit_apply.ok && commit_apply.full_reparse_ok);
         const Report commit_report = commit_apply.ok
-            ? typed_edit_headless::commit(load.handle) : Report{};
+            ? typed_edit_headless::commit(load.handle.get()) : Report{};
         report_errors(commit_report);
         check("commit_ok", commit_report.ok);
         LoadResult reloaded = commit_report.ok
@@ -3930,7 +3946,6 @@ int App::run_debug_headless_other_track_edit(
              << "committed_field=parameter0\n"
              << "committed_original=\"" << original_text << "\"\n"
              << "committed_new=\"" << updated_text << "\"\n";
-        if (reloaded.handle) kv_free(reloaded.handle);
     }
 
     *out << "logical_row_count=" << load.model.other_track_changes.size() << "\n"
@@ -3987,21 +4002,18 @@ bool App::debug_curve_interpolate_contract(double unit_distance, std::ostream& o
             path, unit_distance, false, 0.0, 0.0,
             unit_distance, edit_options);
         if (!fixture_preview.ok || !fixture_edit.ok) {
-            if (fixture_preview.handle) kv_free(fixture_preview.handle);
-            if (fixture_edit.handle) kv_free(fixture_edit.handle);
             throw std::runtime_error("cannot load provenance fixture");
         }
         UserSettings settings;
         settings.language = Language::En;
         App app(nullptr, settings, 1.0f, false, false);
-        app.handle_ = fixture_preview.handle;
-        fixture_preview.handle = nullptr;
+        app.handle_ = fixture_preview.handle.release();
         app.model_ = std::move(fixture_preview.model);
         app.file_path_ = path;
         app.has_model_ = true;
         app.edit_mode_enabled_ = false;
         app.edit_memory_matches_pending_ledger_ = true;
-        app.show_curve_values_ = true;
+        app.view_2d_.show_curve_values = true;
         app.dmin_ = app.model_.default_min;
         app.dmax_ = app.model_.default_max;
         app.unit_distance_ = unit_distance;
@@ -4077,7 +4089,6 @@ bool App::debug_curve_interpolate_contract(double unit_distance, std::ostream& o
         const bool preview_scene_unbound = scene_markers_match(false);
         app.edit_mode_enabled_ = true;
         app.apply_edit_metadata_result(std::move(fixture_edit));
-        fixture_edit.handle = nullptr;
         const std::array<size_t, 6> expected_rows{{1, 2, 3, 4, 5, 0}};
         const std::array<double, 6> expected_distances{{10.0, 10.0, 20.0, 30.0, 40.0, 110.0}};
         const std::array<bool, 6> expected_explicit_radius{{true, true, false, true, true, true}};
@@ -4293,7 +4304,6 @@ int App::run_debug_headless_own_track_edit(
     if (!preview.ok) {
         *out << "preview_load_error=" << preview.error
              << "\nresult=FAIL\n";
-        if (preview.handle) kv_free(preview.handle);
         return 2;
     }
     *out << "stage=edit-metadata-load-start\n";
@@ -4306,8 +4316,6 @@ int App::run_debug_headless_own_track_edit(
     if (!edit_metadata.ok) {
         *out << "edit_metadata_load_error=" << edit_metadata.error
              << "\nresult=FAIL\n";
-        if (preview.handle) kv_free(preview.handle);
-        if (edit_metadata.handle) kv_free(edit_metadata.handle);
         return 2;
     }
 
@@ -4323,18 +4331,8 @@ int App::run_debug_headless_own_track_edit(
         UserSettings settings;
         settings.language = Language::En;
         App app(nullptr, settings, 1.0f, false, false);
-        app.handle_ = preview.handle;
-        preview.handle = nullptr;
-        app.model_ = std::move(preview.model);
-        app.file_path_ = options.path;
-        app.has_model_ = true;
-        app.edit_mode_enabled_ = true;
-        app.edit_memory_matches_pending_ledger_ = true;
-        app.dmin_ = app.model_.default_min;
-        app.dmax_ = app.model_.default_max;
-        app.unit_distance_ = options.unit_distance;
+        app.adopt_headless_map(preview, options.unit_distance);
         app.apply_edit_metadata_result(std::move(edit_metadata));
-        edit_metadata.handle = nullptr;
         edit_metadata_merged = app.edit_registry_loaded_;
         *out << "edit_metadata_merge_completed="
              << (edit_metadata_merged ? 1 : 0) << "\n";
@@ -4347,16 +4345,13 @@ int App::run_debug_headless_own_track_edit(
             }
         } else {
             load.ok = true;
-            load.handle = app.handle_;
-            app.handle_ = nullptr;
+            load.handle.reset(std::exchange(app.handle_, nullptr));
             load.model = std::move(app.model_);
         }
     }
     ImPlot::DestroyContext();
     ImGui::DestroyContext();
     if (!edit_metadata_merged) {
-        if (preview.handle) kv_free(preview.handle);
-        if (edit_metadata.handle) kv_free(edit_metadata.handle);
         *out << "result=FAIL\n";
         return 2;
     }
@@ -4414,9 +4409,9 @@ int App::run_debug_headless_own_track_edit(
         const double expected = table_cell_number(*target, field) + delta;
         const std::string expected_text = format_double(expected, 9);
         const Report report = typed_edit_headless::apply_to_memory(
-            load.handle, {update_change(*target, field, expected_text)});
+            load.handle.get(), {update_change(*target, field, expected_text)});
         const MapModel applied = report.ok
-            ? build_model_from_handle(load.handle, options.path, LoadModelOptions{true})
+            ? build_model_from_handle(load.handle.get(), options.path, LoadModelOptions{true})
             : MapModel{};
         const TableRow* applied_row = report.ok
             ? find_row(applied, kind, target->edit_id) : nullptr;
@@ -4429,7 +4424,7 @@ int App::run_debug_headless_own_track_edit(
              << label << "_value_ok=" << (value_ok ? 1 : 0) << "\n";
         print_report_errors(report);
         if (!ok) ++failed_cases;
-        if (!kv_edit_reset_memory(load.handle)) {
+        if (!kv_edit_reset_memory(load.handle.get())) {
             *out << label << "_reset_ok=0\n";
             ++failed_cases;
         } else {
@@ -4524,9 +4519,9 @@ int App::run_debug_headless_own_track_edit(
                 deleted_ids.push_back(transition_id);
             }
         }
-        const Report report = typed_edit_headless::apply_to_memory(load.handle, deletes);
+        const Report report = typed_edit_headless::apply_to_memory(load.handle.get(), deletes);
         const MapModel applied = report.ok
-            ? build_model_from_handle(load.handle, options.path, LoadModelOptions{true})
+            ? build_model_from_handle(load.handle.get(), options.path, LoadModelOptions{true})
             : MapModel{};
         const bool rows_removed = report.ok && std::all_of(
             deleted_ids.begin(), deleted_ids.end(), [&](const std::string& edit_id) {
@@ -4541,7 +4536,7 @@ int App::run_debug_headless_own_track_edit(
              << "delete_rows_removed=" << (rows_removed ? 1 : 0) << "\n";
         print_report_errors(report);
         if (!ok) ++failed_cases;
-        if (!kv_edit_reset_memory(load.handle)) {
+        if (!kv_edit_reset_memory(load.handle.get())) {
             *out << "delete_reset_ok=0\n";
             ++failed_cases;
         } else {
@@ -4569,8 +4564,7 @@ int App::run_debug_headless_own_track_edit(
             UserSettings settings;
             settings.language = Language::En;
             App app(nullptr, settings, 1.0f, false, false);
-            app.handle_ = load.handle;
-            load.handle = nullptr;
+            app.handle_ = load.handle.release();
             app.model_ = std::move(load.model);
             app.file_path_ = options.path;
             app.has_model_ = true;
@@ -4644,7 +4638,6 @@ int App::run_debug_headless_own_track_edit(
 
     *out << "result=" << (failed_cases == 0 ? "PASS" : "FAIL") << "\n";
     out->flush();
-    if (load.handle) kv_free(load.handle);
     return failed_cases == 0 ? 0 : 3;
 }
 
@@ -4655,7 +4648,7 @@ void App::debug_check_pending_edit_counts(const std::filesystem::path& map_path,
     settings.edit_mode_enabled = true;
     App app(nullptr, settings, 1.0f, false, false);
     app.unit_distance_ = unit_distance;
-    app.scene_auto_load_on_map_open_ = false;
+    app.view_3d_.scene_auto_load_on_map_open = false;
     app.history_path_ = map_path.parent_path() / "pending-counts-history.ini";
 
     const auto require = [&](bool condition, const char* step) {
@@ -4948,7 +4941,7 @@ int App::run_debug_headless_edit_roundtrip(const std::string& path, double unit_
     KvMapSnapshot baseline_snapshot{};
     KvMapSnapshot applied_snapshot{};
     const bool baseline_snapshot_ok = kv_get_map_snapshot(
-        load.handle, KV_MAP_SNAPSHOT_VERSION,
+        load.handle.get(), KV_MAP_SNAPSHOT_VERSION,
         &baseline_snapshot, sizeof(baseline_snapshot)) != 0;
     *out << "snapshot_baseline_ok=" << (baseline_snapshot_ok ? 1 : 0) << "\n";
     if (!baseline_snapshot_ok) exit_code = 4;
@@ -4956,7 +4949,6 @@ int App::run_debug_headless_edit_roundtrip(const std::string& path, double unit_
     const TableRow* initial_non_target = find_structure_by_values(load.model, 125.0, 9.0);
     if (!initial_target || !initial_non_target || load.model.pretrains.size() != 1) {
         *out << "missing_identity_fixture_rows=1\nresult=FAIL\n";
-        if (load.handle) kv_free(load.handle);
         std::filesystem::remove_all(temp_root);
         return 3;
     }
@@ -4969,11 +4961,11 @@ int App::run_debug_headless_edit_roundtrip(const std::string& path, double unit_
         source_hash_for_path(load.model, structure_row.source.file_path);
     std::string baseline_metadata_error;
     const std::optional<InspectorTargetMetadata> baseline_target_info =
-        resolve_inspector_target_metadata(load.handle, baseline_structure_edit_id,
+        resolve_inspector_target_metadata(load.handle.get(), baseline_structure_edit_id,
                                            "structure.put", &baseline_metadata_error);
     std::string baseline_non_target_metadata_error;
     const std::optional<InspectorTargetMetadata> baseline_non_target_info =
-        resolve_inspector_target_metadata(load.handle, baseline_non_target_edit_id,
+        resolve_inspector_target_metadata(load.handle.get(), baseline_non_target_edit_id,
                                            "structure.put",
                                            &baseline_non_target_metadata_error);
     const bool baseline_metadata_ok = baseline_target_info && baseline_non_target_info &&
@@ -5002,7 +4994,7 @@ int App::run_debug_headless_edit_roundtrip(const std::string& path, double unit_
         {"y", "2"},
         {"z", "3"}
     });
-    Report dry_report = typed_edit_headless::dry_run(load.handle, changes);
+    Report dry_report = typed_edit_headless::dry_run(load.handle.get(), changes);
     const bool dry_ok = dry_report.ok;
     *out << "dry_run_ok=" << (dry_ok ? 1 : 0) << "\n";
     if (!dry_ok) {
@@ -5012,7 +5004,7 @@ int App::run_debug_headless_edit_roundtrip(const std::string& path, double unit_
 
     std::vector<Change> stale_changes = make_update(
         structure_row, load.model, {{"x", "11"}}, "bad-hash");
-    Report stale_report = typed_edit_headless::dry_run(load.handle, stale_changes);
+    Report stale_report = typed_edit_headless::dry_run(load.handle.get(), stale_changes);
     const bool stale_blocked = !stale_report.ok && std::any_of(
         stale_report.blocking_errors.begin(), stale_report.blocking_errors.end(),
         [](const std::string& error) {
@@ -5026,7 +5018,7 @@ int App::run_debug_headless_edit_roundtrip(const std::string& path, double unit_
 
     Report apply_memory_report;
     if (exit_code == 0) {
-        apply_memory_report = typed_edit_headless::apply_to_memory(load.handle, changes);
+        apply_memory_report = typed_edit_headless::apply_to_memory(load.handle.get(), changes);
         const bool apply_memory_ok = apply_memory_report.ok;
         *out << "apply_to_memory_ok=" << (apply_memory_ok ? 1 : 0) << "\n";
         if (!apply_memory_ok) {
@@ -5035,7 +5027,7 @@ int App::run_debug_headless_edit_roundtrip(const std::string& path, double unit_
             exit_code = 6;
         } else {
             const bool applied_snapshot_ok = kv_get_map_snapshot(
-                load.handle, KV_MAP_SNAPSHOT_VERSION,
+                load.handle.get(), KV_MAP_SNAPSHOT_VERSION,
                 &applied_snapshot, sizeof(applied_snapshot)) != 0;
             const bool apply_snapshot_invalidated = baseline_snapshot_ok && applied_snapshot_ok &&
                 applied_snapshot.content_revision > baseline_snapshot.content_revision &&
@@ -5044,7 +5036,7 @@ int App::run_debug_headless_edit_roundtrip(const std::string& path, double unit_
                  << (apply_snapshot_invalidated ? 1 : 0) << "\n";
             if (!apply_snapshot_invalidated) exit_code = 6;
             MapModel memory_model = build_model_from_handle(
-                load.handle, wide_to_utf8(temp_map.wstring()), LoadModelOptions{true});
+                load.handle.get(), wide_to_utf8(temp_map.wstring()), LoadModelOptions{true});
             const TableRow* memory_target =
                 find_structure_by_edit_id(memory_model, baseline_structure_edit_id);
             const TableRow* memory_non_target =
@@ -5065,12 +5057,12 @@ int App::run_debug_headless_edit_roundtrip(const std::string& path, double unit_
             const bool non_target_id_stable = memory_non_target != nullptr;
             std::string post_apply_target_error;
             const std::optional<InspectorTargetMetadata> post_apply_target_info =
-                resolve_inspector_target_metadata(load.handle, baseline_structure_edit_id,
+                resolve_inspector_target_metadata(load.handle.get(), baseline_structure_edit_id,
                                                    "structure.put",
                                                    &post_apply_target_error);
             std::string post_apply_non_target_error;
             const std::optional<InspectorTargetMetadata> post_apply_non_target_info =
-                resolve_inspector_target_metadata(load.handle, baseline_non_target_edit_id,
+                resolve_inspector_target_metadata(load.handle.get(), baseline_non_target_edit_id,
                                                    "structure.put",
                                                    &post_apply_non_target_error);
             const bool post_apply_metadata_ok = post_apply_target_info &&
@@ -5108,16 +5100,16 @@ int App::run_debug_headless_edit_roundtrip(const std::string& path, double unit_
     }
 
     if (exit_code == 0) {
-        const bool reset_ok = kv_edit_reset_memory(load.handle) != 0;
+        const bool reset_ok = kv_edit_reset_memory(load.handle.get()) != 0;
         KvMapSnapshot reset_snapshot{};
         const bool reset_snapshot_ok = kv_get_map_snapshot(
-            load.handle, KV_MAP_SNAPSHOT_VERSION,
+            load.handle.get(), KV_MAP_SNAPSHOT_VERSION,
             &reset_snapshot, sizeof(reset_snapshot)) != 0;
         const bool reset_snapshot_invalidated = reset_ok && reset_snapshot_ok &&
             reset_snapshot.content_revision > applied_snapshot.content_revision &&
             reset_snapshot.geometry_revision > applied_snapshot.geometry_revision;
         MapModel reset_model = build_model_from_handle(
-            load.handle, wide_to_utf8(temp_map.wstring()), LoadModelOptions{true});
+            load.handle.get(), wide_to_utf8(temp_map.wstring()), LoadModelOptions{true});
         const TableRow* reset_target =
             find_structure_by_edit_id(reset_model, baseline_structure_edit_id);
         const TableRow* reset_non_target =
@@ -5135,7 +5127,7 @@ int App::run_debug_headless_edit_roundtrip(const std::string& path, double unit_
     }
 
     if (exit_code == 0) {
-        Report reapply_report = typed_edit_headless::apply_to_memory(load.handle, changes);
+        Report reapply_report = typed_edit_headless::apply_to_memory(load.handle.get(), changes);
         const bool reapply_ok = reapply_report.ok;
         *out << "reapply_to_memory_ok=" << (reapply_ok ? 1 : 0) << "\n";
         if (!reapply_ok) {
@@ -5147,7 +5139,7 @@ int App::run_debug_headless_edit_roundtrip(const std::string& path, double unit_
     if (exit_code == 0) {
         KvEditReportSnapshot commit_report{};
         const bool commit_call_ok = kv_edit_commit_typed(
-            load.handle, &commit_report, sizeof(commit_report)) != 0;
+            load.handle.get(), &commit_report, sizeof(commit_report)) != 0;
         const bool commit_ok = commit_call_ok && commit_report.ok != 0;
         bool rejected_report_unchanged = false;
         if (commit_ok) {
@@ -5179,12 +5171,12 @@ int App::run_debug_headless_edit_roundtrip(const std::string& path, double unit_
                 local_commit_model, commit_report, commit_metadata_error);
         std::string committed_target_metadata_error;
         const std::optional<InspectorTargetMetadata> committed_target_metadata =
-            resolve_inspector_target_metadata(load.handle, baseline_structure_edit_id,
+            resolve_inspector_target_metadata(load.handle.get(), baseline_structure_edit_id,
                                                "structure.put",
                                                &committed_target_metadata_error);
         std::string committed_non_target_metadata_error;
         const std::optional<InspectorTargetMetadata> committed_non_target_metadata =
-            resolve_inspector_target_metadata(load.handle, baseline_non_target_edit_id,
+            resolve_inspector_target_metadata(load.handle.get(), baseline_non_target_edit_id,
                                                "structure.put",
                                                &committed_non_target_metadata_error);
         const TableRow* local_committed_target =
@@ -5194,7 +5186,7 @@ int App::run_debug_headless_edit_roundtrip(const std::string& path, double unit_
         const TableRow& baseline_pretrain = load.model.pretrains.front();
         const TableRow& local_committed_pretrain = local_commit_model.pretrains.front();
         const auto committed_pretrain_metadata = resolve_inspector_target_metadata(
-            load.handle, baseline_pretrain.edit_id, "preTrain.pass");
+            load.handle.get(), baseline_pretrain.edit_id, "preTrain.pass");
         const bool pretrain_source_rebound = committed_pretrain_metadata &&
             !baseline_pretrain.edit_id.empty() &&
             local_committed_pretrain.edit_id == baseline_pretrain.edit_id &&
@@ -5233,9 +5225,9 @@ int App::run_debug_headless_edit_roundtrip(const std::string& path, double unit_
     }
 
     if (exit_code == 0) {
-        const bool post_commit_reset_ok = kv_edit_reset_memory(load.handle) != 0;
+        const bool post_commit_reset_ok = kv_edit_reset_memory(load.handle.get()) != 0;
         MapModel committed_model = build_model_from_handle(
-            load.handle, wide_to_utf8(temp_map.wstring()), LoadModelOptions{true});
+            load.handle.get(), wide_to_utf8(temp_map.wstring()), LoadModelOptions{true});
         const TableRow* committed_target =
             find_structure_by_edit_id(committed_model, baseline_structure_edit_id);
         const TableRow* committed_non_target =
@@ -5251,10 +5243,10 @@ int App::run_debug_headless_edit_roundtrip(const std::string& path, double unit_
         }
         const Report second_batch_report = second_batch_changes.empty()
             ? Report{}
-            : typed_edit_headless::apply_to_memory(load.handle, second_batch_changes);
+            : typed_edit_headless::apply_to_memory(load.handle.get(), second_batch_changes);
         const bool second_batch_ok = second_batch_report.ok;
         MapModel second_batch_model = build_model_from_handle(
-            load.handle, wide_to_utf8(temp_map.wstring()), LoadModelOptions{true});
+            load.handle.get(), wide_to_utf8(temp_map.wstring()), LoadModelOptions{true});
         const TableRow* second_batch_target =
             find_structure_by_edit_id(second_batch_model, baseline_structure_edit_id);
         const TableRow* second_batch_non_target =
@@ -5266,11 +5258,11 @@ int App::run_debug_headless_edit_roundtrip(const std::string& path, double unit_
             std::abs(table_cell_number(*second_batch_non_target, "x") - 10.0) < 1e-6;
         std::string second_batch_target_error;
         const std::optional<InspectorTargetMetadata> second_batch_target_info =
-            resolve_inspector_target_metadata(load.handle, baseline_structure_edit_id,
+            resolve_inspector_target_metadata(load.handle.get(), baseline_structure_edit_id,
                                                "structure.put", &second_batch_target_error);
         std::string second_batch_non_target_error;
         const std::optional<InspectorTargetMetadata> second_batch_non_target_info =
-            resolve_inspector_target_metadata(load.handle, baseline_non_target_edit_id,
+            resolve_inspector_target_metadata(load.handle.get(), baseline_non_target_edit_id,
                                                "structure.put",
                                                &second_batch_non_target_error);
         const bool second_batch_metadata_ok = second_batch_target_info &&
@@ -5283,9 +5275,9 @@ int App::run_debug_headless_edit_roundtrip(const std::string& path, double unit_
             second_batch_non_target_info->raw_statement.find(",10,2,3,") !=
                 std::string::npos;
 
-        const bool second_batch_discard_ok = kv_edit_reset_memory(load.handle) != 0;
+        const bool second_batch_discard_ok = kv_edit_reset_memory(load.handle.get()) != 0;
         MapModel discarded_model = build_model_from_handle(
-            load.handle, wide_to_utf8(temp_map.wstring()), LoadModelOptions{true});
+            load.handle.get(), wide_to_utf8(temp_map.wstring()), LoadModelOptions{true});
         const TableRow* discarded_target =
             find_structure_by_edit_id(discarded_model, baseline_structure_edit_id);
         const TableRow* discarded_non_target =
@@ -5298,7 +5290,7 @@ int App::run_debug_headless_edit_roundtrip(const std::string& path, double unit_
             std::abs(table_cell_number(*discarded_non_target, "x") - 9.0) < 1e-6;
         std::string discarded_metadata_error;
         const std::optional<InspectorTargetMetadata> discarded_metadata =
-            resolve_inspector_target_metadata(load.handle, baseline_structure_edit_id,
+            resolve_inspector_target_metadata(load.handle.get(), baseline_structure_edit_id,
                                                "structure.put", &discarded_metadata_error);
         const bool discarded_metadata_ok = discarded_metadata &&
             discarded_metadata->source_distance_string == "125" &&
@@ -5337,7 +5329,6 @@ int App::run_debug_headless_edit_roundtrip(const std::string& path, double unit_
             exit_code = 16;
         }
     }
-    if (load.handle) kv_free(load.handle);
 
     if (exit_code == 0) {
         LoadResult reload = load_map_worker(wide_to_utf8(temp_map.wstring()), unit_distance,
@@ -5360,7 +5351,6 @@ int App::run_debug_headless_edit_roundtrip(const std::string& path, double unit_
             *out << "save_reload_match=" << (reload_matches ? 1 : 0) << "\n";
             if (!reload_matches) exit_code = 11;
         }
-        if (reload.handle) kv_free(reload.handle);
     }
 
     if (exit_code == 0) {
@@ -5376,7 +5366,7 @@ int App::run_debug_headless_edit_roundtrip(const std::string& path, double unit_
             std::vector<Change> direct_changes = make_update(
                 *direct_target, direct_load.model, {{"x", "12"}});
             Report direct_report = typed_edit_headless::direct_apply(
-                direct_load.handle, direct_changes);
+                direct_load.handle.get(), direct_changes);
             const bool direct_ok = direct_report.ok;
             *out << "direct_apply_ok=" << (direct_ok ? 1 : 0) << "\n";
             if (!direct_ok) {
@@ -5385,7 +5375,6 @@ int App::run_debug_headless_edit_roundtrip(const std::string& path, double unit_
                 exit_code = 13;
             }
         }
-        if (direct_load.handle) kv_free(direct_load.handle);
     }
 
     if (exit_code == 0) {
@@ -5404,7 +5393,6 @@ int App::run_debug_headless_edit_roundtrip(const std::string& path, double unit_
             *out << "direct_apply_reload_match=" << (direct_matches ? 1 : 0) << "\n";
             if (!direct_matches) exit_code = 15;
         }
-        if (direct_reload.handle) kv_free(direct_reload.handle);
     }
 
     if (exit_code == 0) {
@@ -5442,21 +5430,6 @@ using EditField = typed_edit_headless::Field;
 using EditReport = typed_edit_headless::Report;
 using EditResolution = typed_edit_headless::Resolution;
 
-struct MapHandle {
-    void* value = nullptr;
-    ~MapHandle() { if (value) kv_free(value); }
-    MapHandle() = default;
-    MapHandle(const MapHandle&) = delete;
-    MapHandle& operator=(const MapHandle&) = delete;
-    MapHandle(MapHandle&& other) noexcept : value(other.value) { other.value = nullptr; }
-    MapHandle& operator=(MapHandle&& other) noexcept {
-        if (this == &other) return *this;
-        if (value) kv_free(value);
-        value = other.value;
-        other.value = nullptr;
-        return *this;
-    }
-};
 
 std::string edit_number(double value) {
     std::ostringstream out;
@@ -5613,6 +5586,15 @@ std::string snapshot_text(const KvMapSnapshot& snapshot, KvStringRef ref) {
     }
     return std::string(snapshot.string_data + static_cast<size_t>(ref.offset),
                        static_cast<size_t>(ref.length));
+}
+
+std::map<std::string, std::string> source_disk_hashes(const std::vector<std::string>& paths) {
+    std::map<std::string, std::string> hashes;
+    for (const auto& path : paths) {
+        hashes.emplace(path, hash_text(kme::maploader::read_binary_file(
+            std::filesystem::path(utf8_to_wide(path)))));
+    }
+    return hashes;
 }
 
 std::string snapshot_value_text(const KvMapSnapshot& snapshot, const KvValue& value) {
@@ -6017,10 +5999,9 @@ std::string read_fixture_file(const std::filesystem::path& path) {
 }
 
 MapHandle load_edit_map(const std::filesystem::path& path, double unit_distance) {
-    MapHandle handle;
     const std::string utf8_path = wide_to_utf8(path.wstring());
-    handle.value = kv_load_map_ex(utf8_path.c_str(), unit_distance, KV_LOAD_EDIT_METADATA);
-    if (!handle.value) {
+    MapHandle handle(kv_load_map_ex(utf8_path.c_str(), unit_distance, KV_LOAD_EDIT_METADATA));
+    if (!handle.get()) {
         const char* error = kv_get_last_error();
         throw std::runtime_error(error ? error : "fixture map load failed");
     }
@@ -6058,16 +6039,16 @@ FixtureFacts run_fixture_checks(double unit_distance) {
             "200;\n");
         {
             MapHandle handle = load_edit_map(increasing_map, unit_distance);
-            std::vector<StructureEdit> edits = structure_rows_from_snapshot(handle.value);
+            std::vector<StructureEdit> edits = structure_rows_from_snapshot(handle.get());
             if (edits.size() != 2) throw std::runtime_error("increasing fixture did not yield two structures");
             for (StructureEdit& edit : edits) {
                 std::string error;
-                if (!populate_target_info(handle.value, edit, error)) throw std::runtime_error(error);
+                if (!populate_target_info(handle.get(), edit, error)) throw std::runtime_error(error);
                 edit.target_distance = 150.0;
                 edit.increment = static_cast<int>(edit.target_distance - edit.old_distance);
             }
             EditReport report = typed_edit_headless::dry_run(
-                handle.value, build_changes(edits));
+                handle.get(), build_changes(edits));
             ReportFacts summary = report_facts(report);
             facts.increasing_target_match_count = summary.target_distance_match_count;
             facts.increasing_same_target_one_block =
@@ -6094,19 +6075,19 @@ FixtureFacts run_fixture_checks(double unit_distance) {
             "Structure['pole'].Put('',2,0,0,,,,,);\n");
         {
             MapHandle handle = load_edit_map(terminal_reuse_map, unit_distance);
-            std::vector<StructureEdit> edits = structure_rows_from_snapshot(handle.value);
+            std::vector<StructureEdit> edits = structure_rows_from_snapshot(handle.get());
             if (edits.size() != 2) {
                 throw std::runtime_error(
                     "terminal reuse fixture did not yield two structures");
             }
             StructureEdit target = edits.front();
             std::string error;
-            if (!populate_target_info(handle.value, target, error)) {
+            if (!populate_target_info(handle.get(), target, error)) {
                 throw std::runtime_error(error);
             }
             target.target_distance = 100.0;
             EditReport report = typed_edit_headless::dry_run(
-                handle.value, build_changes({target}));
+                handle.get(), build_changes({target}));
             ReportFacts summary = report_facts(report);
             facts.terminal_unique_target_reused =
                 summary.ok && summary.full_reparse_ok &&
@@ -6139,7 +6120,7 @@ FixtureFacts run_fixture_checks(double unit_distance) {
             "$base+30;\n");
         {
             MapHandle handle = load_edit_map(repeated_include_map, unit_distance);
-            std::vector<StructureEdit> edits = structure_rows_from_snapshot(handle.value);
+            std::vector<StructureEdit> edits = structure_rows_from_snapshot(handle.get());
             if (edits.size() != 2) {
                 throw std::runtime_error(
                     "repeated Include fixture did not yield two structures");
@@ -6150,14 +6131,14 @@ FixtureFacts run_fixture_checks(double unit_distance) {
             }
             for (StructureEdit& edit : edits) {
                 std::string error;
-                if (!populate_target_info(handle.value, edit, error)) {
+                if (!populate_target_info(handle.get(), edit, error)) {
                     throw std::runtime_error(error);
                 }
                 edit.target_distance = edit.old_distance + 5.0;
             }
 
             EditReport partial = typed_edit_headless::dry_run(
-                handle.value, build_changes({edits.front()}));
+                handle.get(), build_changes({edits.front()}));
             ReportFacts partial_summary = report_facts(partial);
             facts.repeated_include_partial_blocked =
                 !partial_summary.ok && partial_summary.blocking_error_count > 0 &&
@@ -6165,7 +6146,7 @@ FixtureFacts run_fixture_checks(double unit_distance) {
                 partial_summary.changed_file_count == 0 && partial_summary.preview_count == 0;
 
             EditReport complete = typed_edit_headless::dry_run(
-                handle.value, build_changes(edits));
+                handle.get(), build_changes(edits));
             ReportFacts complete_summary = report_facts(complete);
             std::ostringstream details;
             details << "ok=" << complete_summary.ok
@@ -6199,13 +6180,13 @@ FixtureFacts run_fixture_checks(double unit_distance) {
             "200;\n");
         {
             MapHandle handle = load_edit_map(unordered_map, unit_distance);
-            std::vector<StructureEdit> edits = structure_rows_from_snapshot(handle.value);
+            std::vector<StructureEdit> edits = structure_rows_from_snapshot(handle.get());
             if (edits.size() != 1) throw std::runtime_error("unordered fixture did not yield one structure");
             std::string error;
-            if (!populate_target_info(handle.value, edits.front(), error)) throw std::runtime_error(error);
+            if (!populate_target_info(handle.get(), edits.front(), error)) throw std::runtime_error(error);
             edits.front().target_distance = 75.0;
             EditReport report = typed_edit_headless::dry_run(
-                handle.value, build_changes(edits));
+                handle.get(), build_changes(edits));
             ReportFacts summary = report_facts(report);
             facts.unordered_resolution_count = static_cast<int>(summary.resolution_request_count);
             facts.unordered_requires_resolution_without_patch =
@@ -6227,13 +6208,13 @@ FixtureFacts run_fixture_checks(double unit_distance) {
             "200;\n");
         {
             MapHandle handle = load_edit_map(environment_map, unit_distance);
-            std::vector<StructureEdit> edits = structure_rows_from_snapshot(handle.value);
+            std::vector<StructureEdit> edits = structure_rows_from_snapshot(handle.get());
             if (edits.size() != 1) throw std::runtime_error("environment fixture did not yield one structure");
             std::string error;
-            if (!populate_target_info(handle.value, edits.front(), error)) throw std::runtime_error(error);
+            if (!populate_target_info(handle.get(), edits.front(), error)) throw std::runtime_error(error);
             edits.front().target_distance = 150.0;
             EditReport initial = typed_edit_headless::dry_run(
-                handle.value, build_changes(edits));
+                handle.get(), build_changes(edits));
             std::map<std::string, ResolutionChoice> resolutions;
             int expression_count = 0;
             if (!report_has_reason(initial, "evaluation_Environment_Requires_Boundary") ||
@@ -6243,7 +6224,7 @@ FixtureFacts run_fixture_checks(double unit_distance) {
                     : error);
             }
             EditReport resolved = typed_edit_headless::dry_run(
-                handle.value, build_changes(edits, resolutions));
+                handle.get(), build_changes(edits, resolutions));
             ReportFacts summary = report_facts(resolved);
             facts.environment_resolution_count = static_cast<int>(initial.resolution_requests.size());
             facts.variable_environment_boundary_preserved =
@@ -6265,19 +6246,19 @@ FixtureFacts run_fixture_checks(double unit_distance) {
             "200;\n");
         {
             MapHandle handle = load_edit_map(station_collision_map, unit_distance);
-            std::vector<StructureEdit> edits = station_put_rows_from_snapshot(handle.value);
+            std::vector<StructureEdit> edits = station_put_rows_from_snapshot(handle.get());
             if (edits.size() != 2) {
                 throw std::runtime_error(
                     "station collision fixture did not yield two station puts");
             }
             StructureEdit target = edits.front();
             std::string error;
-            if (!populate_target_info(handle.value, target, error)) {
+            if (!populate_target_info(handle.get(), target, error)) {
                 throw std::runtime_error(error);
             }
             target.target_distance = 100.0;
             EditReport report = typed_edit_headless::dry_run(
-                handle.value, build_changes({target}));
+                handle.get(), build_changes({target}));
             ReportFacts summary = report_facts(report);
             facts.derived_state_blocking_error_count =
                 static_cast<int>(summary.blocking_error_count);
@@ -6306,14 +6287,14 @@ FixtureFacts run_fixture_checks(double unit_distance) {
             const std::string entry_before = read_fixture_file(transaction_entry_map);
             const std::string child_before = read_fixture_file(transaction_child_map);
             MapHandle handle = load_edit_map(transaction_entry_map, unit_distance);
-            std::vector<StructureEdit> edits = structure_rows_from_snapshot(handle.value);
+            std::vector<StructureEdit> edits = structure_rows_from_snapshot(handle.get());
             if (edits.size() != 2) {
                 throw std::runtime_error(
                     "transaction fixture did not yield two cross-file structures");
             }
             for (StructureEdit& edit : edits) {
                 std::string error;
-                if (!populate_target_info(handle.value, edit, error)) {
+                if (!populate_target_info(handle.get(), edit, error)) {
                     throw std::runtime_error(error);
                 }
             }
@@ -6327,7 +6308,7 @@ FixtureFacts run_fixture_checks(double unit_distance) {
             EditReport report;
             try {
                 report = typed_edit_headless::direct_apply(
-                    handle.value, build_field_updates(edits, "x", {"11", "22"}));
+                    handle.get(), build_field_updates(edits, "x", {"11", "22"}));
             } catch (...) {
                 CloseHandle(locked_child);
                 throw;
@@ -6340,7 +6321,7 @@ FixtureFacts run_fixture_checks(double unit_distance) {
                 read_fixture_file(transaction_child_map) == child_before;
 
             EditReport success_report = typed_edit_headless::direct_apply(
-                handle.value, build_field_updates(edits, "x", {"11", "22"}));
+                handle.get(), build_field_updates(edits, "x", {"11", "22"}));
             ReportFacts success_summary = report_facts(success_report);
             bool transaction_artifacts_remain = false;
             for (const auto& directory_entry :
@@ -6375,7 +6356,7 @@ FixtureFacts run_fixture_checks(double unit_distance) {
             "300;\n");
         {
             MapHandle handle = load_edit_map(staged_variable_map, unit_distance);
-            std::vector<StructureEdit> rows = structure_rows_from_snapshot(handle.value);
+            std::vector<StructureEdit> rows = structure_rows_from_snapshot(handle.get());
             auto selected = std::find_if(rows.begin(), rows.end(), [](const StructureEdit& row) {
                 return std::fabs(row.old_distance - 70.0) < 1e-9;
             });
@@ -6385,13 +6366,13 @@ FixtureFacts run_fixture_checks(double unit_distance) {
             }
             std::vector<StructureEdit> edits{*selected};
             std::string error;
-            if (!populate_target_info(handle.value, edits.front(), error)) {
+            if (!populate_target_info(handle.get(), edits.front(), error)) {
                 throw std::runtime_error(error);
             }
             edits.front().target_distance = 75.0;
 
             EditReport section_request = typed_edit_headless::dry_run(
-                handle.value, build_changes(edits));
+                handle.get(), build_changes(edits));
             if (!report_has_reason(section_request, "ambiguous_Source_Section")) {
                 throw std::runtime_error(
                     "staged variable fixture did not first request a source boundary");
@@ -6405,7 +6386,7 @@ FixtureFacts run_fixture_checks(double unit_distance) {
                     : error);
             }
             EditReport expression_request = typed_edit_headless::dry_run(
-                handle.value, build_changes(edits, resolutions));
+                handle.get(), build_changes(edits, resolutions));
             const bool requested_manual_expression =
                 report_has_reason(expression_request, "variable_Has_Multiple_Context_Values") ||
                 report_has_reason(expression_request, "distance_Expression_Requires_Manual_Edit");
@@ -6425,7 +6406,7 @@ FixtureFacts run_fixture_checks(double unit_distance) {
                     "staged variable fixture did not inject the numeric distance expression");
             }
             EditReport resolved = typed_edit_headless::dry_run(
-                handle.value, build_changes(edits, resolutions));
+                handle.get(), build_changes(edits, resolutions));
             ReportFacts summary = report_facts(resolved);
             facts.staged_variable_resolution_succeeded =
                 summary.ok && summary.full_reparse_ok &&
@@ -6445,22 +6426,22 @@ FixtureFacts run_fixture_checks(double unit_distance) {
             "200;\n");
         {
             MapHandle handle = load_edit_map(direct_state_map, unit_distance);
-            std::vector<StructureEdit> edits = structure_rows_from_snapshot(handle.value);
+            std::vector<StructureEdit> edits = structure_rows_from_snapshot(handle.get());
             if (edits.size() != 1) {
                 throw std::runtime_error(
                     "direct apply fixture did not yield one structure");
             }
             std::string error;
-            if (!populate_target_info(handle.value, edits.front(), error)) {
+            if (!populate_target_info(handle.get(), edits.front(), error)) {
                 throw std::runtime_error(error);
             }
             EditReport first_report = typed_edit_headless::direct_apply(
-                handle.value, build_single_field_update(edits.front(), "x", "12"));
+                handle.get(), build_single_field_update(edits.front(), "x", "12"));
             ReportFacts first_summary = report_facts(first_report);
             if (first_summary.ok && first_summary.full_reparse_ok) {
-                const KvMapSnapshot first_snapshot = current_map_snapshot(handle.value);
+                const KvMapSnapshot first_snapshot = current_map_snapshot(handle.get());
                 std::vector<StructureEdit> first_rows =
-                    structure_rows_from_snapshot(handle.value);
+                    structure_rows_from_snapshot(handle.get());
                 const double first_x = first_snapshot.structure_put_count == 0
                     ? std::numeric_limits<double>::quiet_NaN()
                     : first_snapshot.structure_puts[0].x;
@@ -6468,12 +6449,12 @@ FixtureFacts run_fixture_checks(double unit_distance) {
                     first_rows.size() == 1 && std::fabs(first_x - 12.0) < 1e-9;
 
                 if (first_rows.size() == 1 &&
-                    populate_target_info(handle.value, first_rows.front(), error)) {
+                    populate_target_info(handle.get(), first_rows.front(), error)) {
                     EditReport second_report = typed_edit_headless::direct_apply(
-                        handle.value,
+                        handle.get(),
                         build_single_field_update(first_rows.front(), "x", "13"));
                     ReportFacts second_summary = report_facts(second_report);
-                    const KvMapSnapshot second_snapshot = current_map_snapshot(handle.value);
+                    const KvMapSnapshot second_snapshot = current_map_snapshot(handle.get());
                     const double second_x = second_snapshot.structure_put_count == 0
                         ? std::numeric_limits<double>::quiet_NaN()
                         : second_snapshot.structure_puts[0].x;
@@ -6661,11 +6642,6 @@ int run_debug_headless_include_delete(const HeadlessIncludeDeleteOptions& option
         *out << label << '=' << (value ? 1 : 0) << "\n";
         if (!value) ++failed_cases;
     };
-    auto read_file_bytes = [](const std::filesystem::path& path) {
-        std::ifstream file(path, std::ios::binary);
-        return std::string((std::istreambuf_iterator<char>(file)),
-                           std::istreambuf_iterator<char>());
-    };
 
     *out << "command=debug-headless-include-delete\n"
          << "map_path=\"" << options.path << "\"\n"
@@ -6673,38 +6649,15 @@ int run_debug_headless_include_delete(const HeadlessIncludeDeleteOptions& option
          << "commit_requested=" << (options.commit ? 1 : 0) << "\n";
 
     try {
-        MapHandle handle;
-        handle.value = kv_load_map_ex(options.path.c_str(), options.unit_distance,
-                                      KV_LOAD_EDIT_METADATA);
-        if (!handle.value) {
+        MapHandle handle(kv_load_map_ex(options.path.c_str(), options.unit_distance,
+                                      KV_LOAD_EDIT_METADATA));
+        if (!handle.get()) {
             const char* error = kv_get_last_error();
             throw std::runtime_error(std::string("map load failed") +
                 (error ? ": " + std::string(error) : std::string{}));
         }
         check("load_ok", true);
 
-        auto load_snapshot = [&](void* map_handle) {
-            KvMapSnapshot result{};
-            if (!kv_get_map_snapshot(map_handle, KV_MAP_SNAPSHOT_VERSION,
-                                     &result, sizeof(result)) ||
-                result.version != KV_MAP_SNAPSHOT_VERSION ||
-                result.structure_size < sizeof(KvMapSnapshot)) {
-                const char* error = kv_get_last_error();
-                throw std::runtime_error(std::string("map snapshot failed") +
-                    (error ? ": " + std::string(error) : std::string{}));
-            }
-            return result;
-        };
-        auto snapshot_text = [](const KvMapSnapshot& snap, KvStringRef ref) {
-            if (ref.length == 0) return std::string{};
-            if (!snap.string_data || ref.offset > snap.string_size ||
-                ref.length > snap.string_size - ref.offset) {
-                throw std::runtime_error(
-                    "map snapshot string reference is out of range");
-            }
-            return std::string(snap.string_data + static_cast<size_t>(ref.offset),
-                               static_cast<size_t>(ref.length));
-        };
         struct IncludeTarget {
             std::string edit_id;
             std::string source_hash;
@@ -6737,7 +6690,7 @@ int run_debug_headless_include_delete(const HeadlessIncludeDeleteOptions& option
             return targets;
         };
 
-        const KvMapSnapshot baseline = load_snapshot(handle.value);
+        const KvMapSnapshot baseline = current_map_snapshot(handle.get());
         const std::vector<IncludeTarget> baseline_targets =
             collect_targets(baseline);
         std::vector<std::string> route_source_paths;
@@ -6746,15 +6699,7 @@ int run_debug_headless_include_delete(const HeadlessIncludeDeleteOptions& option
             route_source_paths.push_back(
                 snapshot_text(baseline, baseline.source_files[i].file_path));
         }
-        auto hash_disk_files = [&]() {
-            std::map<std::string, std::string> hashes;
-            for (const std::string& path : route_source_paths) {
-                hashes[path] = hash_text(read_file_bytes(
-                    std::filesystem::path(utf8_to_wide(path))));
-            }
-            return hashes;
-        };
-        const auto disk_hashes_before = hash_disk_files();
+        const auto disk_hashes_before = source_disk_hashes(route_source_paths);
 
         *out << "baseline_statement_count=" << baseline.statement_count << "\n"
              << "baseline_include_count=" << baseline_targets.size() << "\n"
@@ -6789,21 +6734,18 @@ int run_debug_headless_include_delete(const HeadlessIncludeDeleteOptions& option
 
         Change stale = deletion;
         stale.expected_source_hash = "deadbeef00000000";
-        bool stale_blocked = false;
-        try {
-            typed_edit_headless::Report stale_report =
-                typed_edit_headless::dry_run(handle.value, {stale});
-            stale_blocked = !stale_report.ok;
-            for (const std::string& error : stale_report.blocking_errors) {
-                *out << "stale_blocking_error=" << error << "\n";
-            }
-        } catch (const std::exception&) {
-            stale_blocked = true;
+        const auto stale_report = typed_edit_headless::dry_run(handle.get(), {stale});
+        for (const auto& error : stale_report.blocking_errors) {
+            *out << "stale_blocking_error=" << error << "\n";
         }
-        check("stale_hash_blocked", stale_blocked);
+        const std::string conflict = std::string(kme::edit_diagnostics::source_changed) + target.source_file;
+        check("stale_hash_blocked", !stale_report.ok &&
+              std::find(stale_report.blocking_errors.begin(),
+                        stale_report.blocking_errors.end(), conflict) !=
+                  stale_report.blocking_errors.end());
 
         typed_edit_headless::Report dry =
-            typed_edit_headless::dry_run(handle.value, {deletion});
+            typed_edit_headless::dry_run(handle.get(), {deletion});
         for (const std::string& error : dry.blocking_errors) {
             *out << "dry_blocking_error=" << error << "\n";
         }
@@ -6811,7 +6753,7 @@ int run_debug_headless_include_delete(const HeadlessIncludeDeleteOptions& option
                                 dry.full_reparse_ok);
 
         typed_edit_headless::Report applied =
-            typed_edit_headless::apply_to_memory(handle.value, {deletion});
+            typed_edit_headless::apply_to_memory(handle.get(), {deletion});
         for (const std::string& error : applied.blocking_errors) {
             *out << "apply_blocking_error=" << error << "\n";
         }
@@ -6830,7 +6772,7 @@ int run_debug_headless_include_delete(const HeadlessIncludeDeleteOptions& option
             return false;
         };
 
-        const KvMapSnapshot after_apply = load_snapshot(handle.value);
+        const KvMapSnapshot after_apply = current_map_snapshot(handle.get());
         const std::vector<IncludeTarget> after_targets =
             collect_targets(after_apply);
         check("include_removed_from_statements",
@@ -6844,8 +6786,8 @@ int run_debug_headless_include_delete(const HeadlessIncludeDeleteOptions& option
              << "applied_file_structure_count="
              << after_apply.file_structure_count << "\n";
 
-        check("reset_memory_ok", kv_edit_reset_memory(handle.value) != 0);
-        const KvMapSnapshot after_reset = load_snapshot(handle.value);
+        check("reset_memory_ok", kv_edit_reset_memory(handle.get()) != 0);
+        const KvMapSnapshot after_reset = current_map_snapshot(handle.get());
         check("reset_restores_baseline",
               collect_targets(after_reset).size() == baseline_targets.size() &&
                   after_reset.statement_count == baseline.statement_count &&
@@ -6854,13 +6796,13 @@ int run_debug_headless_include_delete(const HeadlessIncludeDeleteOptions& option
 
         if (options.commit) {
             typed_edit_headless::Report reapplied = typed_edit_headless::
-                apply_to_memory(handle.value, {deletion});
+                apply_to_memory(handle.get(), {deletion});
             for (const std::string& error : reapplied.blocking_errors) {
                 *out << "reapply_blocking_error=" << error << "\n";
             }
             check("reapply_ok", reapplied.ok && reapplied.full_reparse_ok);
             typed_edit_headless::Report committed =
-                typed_edit_headless::commit(handle.value);
+                typed_edit_headless::commit(handle.get());
             check("commit_ok",
                   committed.ok && !committed.committed_files.empty());
             for (const typed_edit_headless::CommittedFile& file :
@@ -6868,14 +6810,13 @@ int run_debug_headless_include_delete(const HeadlessIncludeDeleteOptions& option
                 *out << "committed_file=\"" << file.file_path
                      << "\" committed_hash=" << file.source_hash << "\n";
             }
-            MapHandle reloaded;
-            reloaded.value = kv_load_map_ex(options.path.c_str(),
+            MapHandle reloaded(kv_load_map_ex(options.path.c_str(),
                                             options.unit_distance,
-                                            KV_LOAD_EDIT_METADATA);
-            check("reload_ok", reloaded.value != nullptr);
-            if (reloaded.value) {
+                                            KV_LOAD_EDIT_METADATA));
+            check("reload_ok", reloaded.get() != nullptr);
+            if (reloaded.get()) {
                 const KvMapSnapshot reloaded_snapshot =
-                    load_snapshot(reloaded.value);
+                    current_map_snapshot(reloaded.get());
                 const std::vector<IncludeTarget> reloaded_targets =
                     collect_targets(reloaded_snapshot);
                 check("reload_include_removed",
@@ -6890,7 +6831,7 @@ int run_debug_headless_include_delete(const HeadlessIncludeDeleteOptions& option
                      << reloaded_snapshot.file_structure_count << "\n";
             }
         } else {
-            const auto disk_hashes_after = hash_disk_files();
+            const auto disk_hashes_after = source_disk_hashes(route_source_paths);
             check("disk_untouched_without_commit",
                   disk_hashes_after == disk_hashes_before);
         }
@@ -6918,11 +6859,6 @@ int run_debug_headless_include_replace(const HeadlessIncludeReplaceOptions& opti
         *out << label << '=' << (value ? 1 : 0) << "\n";
         if (!value) ++failed_cases;
     };
-    auto read_file_bytes = [](const std::filesystem::path& path) {
-        std::ifstream file(path, std::ios::binary);
-        return std::string((std::istreambuf_iterator<char>(file)),
-                           std::istreambuf_iterator<char>());
-    };
 
     const std::string new_arguments = "'" + options.new_path + "'";
 
@@ -6933,38 +6869,15 @@ int run_debug_headless_include_replace(const HeadlessIncludeReplaceOptions& opti
          << "commit_requested=" << (options.commit ? 1 : 0) << "\n";
 
     try {
-        MapHandle handle;
-        handle.value = kv_load_map_ex(options.path.c_str(), options.unit_distance,
-                                      KV_LOAD_EDIT_METADATA);
-        if (!handle.value) {
+        MapHandle handle(kv_load_map_ex(options.path.c_str(), options.unit_distance,
+                                      KV_LOAD_EDIT_METADATA));
+        if (!handle.get()) {
             const char* error = kv_get_last_error();
             throw std::runtime_error(std::string("map load failed") +
                 (error ? ": " + std::string(error) : std::string{}));
         }
         check("load_ok", true);
 
-        auto load_snapshot = [&](void* map_handle) {
-            KvMapSnapshot result{};
-            if (!kv_get_map_snapshot(map_handle, KV_MAP_SNAPSHOT_VERSION,
-                                     &result, sizeof(result)) ||
-                result.version != KV_MAP_SNAPSHOT_VERSION ||
-                result.structure_size < sizeof(KvMapSnapshot)) {
-                const char* error = kv_get_last_error();
-                throw std::runtime_error(std::string("map snapshot failed") +
-                    (error ? ": " + std::string(error) : std::string{}));
-            }
-            return result;
-        };
-        auto snapshot_text = [](const KvMapSnapshot& snap, KvStringRef ref) {
-            if (ref.length == 0) return std::string{};
-            if (!snap.string_data || ref.offset > snap.string_size ||
-                ref.length > snap.string_size - ref.offset) {
-                throw std::runtime_error(
-                    "map snapshot string reference is out of range");
-            }
-            return std::string(snap.string_data + static_cast<size_t>(ref.offset),
-                               static_cast<size_t>(ref.length));
-        };
         struct IncludeTarget {
             std::string edit_id;
             std::string source_hash;
@@ -7025,7 +6938,7 @@ int run_debug_headless_include_replace(const HeadlessIncludeReplaceOptions& opti
             return nodes;
         };
 
-        const KvMapSnapshot baseline_snapshot = load_snapshot(handle.value);
+        const KvMapSnapshot baseline_snapshot = current_map_snapshot(handle.get());
         const std::vector<IncludeTarget> baseline_targets =
             collect_targets(baseline_snapshot);
         std::vector<std::string> route_source_paths;
@@ -7034,15 +6947,7 @@ int run_debug_headless_include_replace(const HeadlessIncludeReplaceOptions& opti
             route_source_paths.push_back(snapshot_text(
                 baseline_snapshot, baseline_snapshot.source_files[i].file_path));
         }
-        auto hash_disk_files = [&]() {
-            std::map<std::string, std::string> hashes;
-            for (const std::string& path : route_source_paths) {
-                hashes[path] = hash_text(read_file_bytes(
-                    std::filesystem::path(utf8_to_wide(path))));
-            }
-            return hashes;
-        };
-        const auto disk_hashes_before = hash_disk_files();
+        const auto disk_hashes_before = source_disk_hashes(route_source_paths);
 
         *out << "baseline_include_count=" << baseline_targets.size() << "\n";
         for (size_t i = 0; i < baseline_targets.size(); ++i) {
@@ -7096,21 +7001,18 @@ int run_debug_headless_include_replace(const HeadlessIncludeReplaceOptions& opti
 
         Change stale = replacement;
         stale.expected_source_hash = "deadbeef00000000";
-        bool stale_blocked = false;
-        try {
-            typed_edit_headless::Report stale_report =
-                typed_edit_headless::dry_run(handle.value, {stale});
-            stale_blocked = !stale_report.ok;
-            for (const std::string& error : stale_report.blocking_errors) {
-                *out << "stale_blocking_error=" << error << "\n";
-            }
-        } catch (const std::exception&) {
-            stale_blocked = true;
+        const auto stale_report = typed_edit_headless::dry_run(handle.get(), {stale});
+        for (const auto& error : stale_report.blocking_errors) {
+            *out << "stale_blocking_error=" << error << "\n";
         }
-        check("stale_hash_blocked", stale_blocked);
+        const std::string conflict = std::string(kme::edit_diagnostics::source_changed) + target.source_file;
+        check("stale_hash_blocked", !stale_report.ok &&
+              std::find(stale_report.blocking_errors.begin(),
+                        stale_report.blocking_errors.end(), conflict) !=
+                  stale_report.blocking_errors.end());
 
         typed_edit_headless::Report dry =
-            typed_edit_headless::dry_run(handle.value, {replacement});
+            typed_edit_headless::dry_run(handle.get(), {replacement});
         for (const std::string& error : dry.blocking_errors) {
             *out << "dry_blocking_error=" << error << "\n";
         }
@@ -7118,7 +7020,7 @@ int run_debug_headless_include_replace(const HeadlessIncludeReplaceOptions& opti
                                 dry.full_reparse_ok);
 
         typed_edit_headless::Report applied =
-            typed_edit_headless::apply_to_memory(handle.value, {replacement});
+            typed_edit_headless::apply_to_memory(handle.get(), {replacement});
         for (const std::string& error : applied.blocking_errors) {
             *out << "apply_blocking_error=" << error << "\n";
         }
@@ -7126,7 +7028,7 @@ int run_debug_headless_include_replace(const HeadlessIncludeReplaceOptions& opti
                               applied.full_reparse_ok &&
                               applied.non_target_changed_count == 0);
 
-        const KvMapSnapshot after_apply = load_snapshot(handle.value);
+        const KvMapSnapshot after_apply = current_map_snapshot(handle.get());
         const std::vector<IncludeTarget> after_targets =
             collect_targets(after_apply);
         bool statement_replaced = false;
@@ -7158,8 +7060,8 @@ int run_debug_headless_include_replace(const HeadlessIncludeReplaceOptions& opti
         *out << "applied_include_count=" << after_targets.size() << "\n"
              << "expected_absolute=\"" << expected_absolute.u8string() << "\"\n";
 
-        check("reset_memory_ok", kv_edit_reset_memory(handle.value) != 0);
-        const KvMapSnapshot after_reset = load_snapshot(handle.value);
+        check("reset_memory_ok", kv_edit_reset_memory(handle.get()) != 0);
+        const KvMapSnapshot after_reset = current_map_snapshot(handle.get());
         bool reset_restored = false;
         for (const IncludeTarget& item : collect_targets(after_reset)) {
             if (item.source_file == target.source_file &&
@@ -7173,24 +7075,23 @@ int run_debug_headless_include_replace(const HeadlessIncludeReplaceOptions& opti
 
         if (options.commit) {
             typed_edit_headless::Report reapplied = typed_edit_headless::
-                apply_to_memory(handle.value, {replacement});
+                apply_to_memory(handle.get(), {replacement});
             for (const std::string& error : reapplied.blocking_errors) {
                 *out << "reapply_blocking_error=" << error << "\n";
             }
             check("reapply_ok", reapplied.ok && reapplied.full_reparse_ok);
             typed_edit_headless::Report committed =
-                typed_edit_headless::commit(handle.value);
+                typed_edit_headless::commit(handle.get());
             check("commit_ok",
                   committed.ok && !committed.committed_files.empty());
-            MapHandle reloaded;
-            reloaded.value = kv_load_map_ex(options.path.c_str(),
+            MapHandle reloaded(kv_load_map_ex(options.path.c_str(),
                                             options.unit_distance,
-                                            KV_LOAD_EDIT_METADATA);
-            check("reload_ok", reloaded.value != nullptr);
-            if (reloaded.value) {
+                                            KV_LOAD_EDIT_METADATA));
+            check("reload_ok", reloaded.get() != nullptr);
+            if (reloaded.get()) {
                 bool persisted = false;
                 for (const IncludeTarget& item :
-                     collect_targets(load_snapshot(reloaded.value))) {
+                     collect_targets(current_map_snapshot(reloaded.get()))) {
                     if (item.source_file == target.source_file &&
                         item.byte_start == target.byte_start &&
                         item.raw_arguments == new_arguments) {
@@ -7201,7 +7102,7 @@ int run_debug_headless_include_replace(const HeadlessIncludeReplaceOptions& opti
                 check("reload_keeps_new_path", persisted);
             }
         } else {
-            const auto disk_hashes_after = hash_disk_files();
+            const auto disk_hashes_after = source_disk_hashes(route_source_paths);
             check("disk_untouched_without_commit",
                   disk_hashes_after == disk_hashes_before);
         }
@@ -7230,11 +7131,6 @@ int run_debug_headless_include_import_create(
         *out << label << '=' << (value ? 1 : 0) << "\n";
         if (!value) ++failed_cases;
     };
-    auto read_file_bytes = [](const std::filesystem::path& path) {
-        std::ifstream file(path, std::ios::binary);
-        return std::string((std::istreambuf_iterator<char>(file)),
-                           std::istreambuf_iterator<char>());
-    };
     std::vector<std::filesystem::path> created_children;
     auto cleanup_children = [&]() {
         for (const std::filesystem::path& child : created_children) {
@@ -7254,39 +7150,17 @@ int run_debug_headless_include_import_create(
             throw std::runtime_error("failed to resolve the entry map path");
         }
 
-        MapHandle handle;
-        handle.value = kv_load_map_ex(options.path.c_str(), options.unit_distance,
-                                      KV_LOAD_EDIT_METADATA);
-        if (!handle.value) {
+        MapHandle handle(kv_load_map_ex(options.path.c_str(), options.unit_distance,
+                                      KV_LOAD_EDIT_METADATA));
+        if (!handle.get()) {
             const char* error = kv_get_last_error();
             throw std::runtime_error(std::string("map load failed") +
                 (error ? ": " + std::string(error) : std::string{}));
         }
         check("load_ok", true);
 
-        auto load_snapshot = [&](void* map_handle) {
-            KvMapSnapshot result{};
-            if (!kv_get_map_snapshot(map_handle, KV_MAP_SNAPSHOT_VERSION,
-                                     &result, sizeof(result)) ||
-                result.version != KV_MAP_SNAPSHOT_VERSION ||
-                result.structure_size < sizeof(KvMapSnapshot)) {
-                const char* error = kv_get_last_error();
-                throw std::runtime_error(std::string("map snapshot failed") +
-                    (error ? ": " + std::string(error) : std::string{}));
-            }
-            return result;
-        };
-        auto snapshot_text = [](const KvMapSnapshot& snap, KvStringRef ref) {
-            if (ref.length == 0) return std::string{};
-            if (!snap.string_data || ref.offset > snap.string_size ||
-                ref.length > snap.string_size - ref.offset) {
-                throw std::runtime_error("map snapshot string reference is out of range");
-            }
-            return std::string(snap.string_data + static_cast<size_t>(ref.offset),
-                               static_cast<size_t>(ref.length));
-        };
 
-        const KvMapSnapshot baseline = load_snapshot(handle.value);
+        const KvMapSnapshot baseline = current_map_snapshot(handle.get());
         const std::uint64_t baseline_statement_count = baseline.statement_count;
         const std::uint64_t baseline_file_structure_count = baseline.file_structure_count;
         std::string root_source_path;
@@ -7307,16 +7181,8 @@ int run_debug_headless_include_import_create(
         if (root_source_path.empty()) {
             throw std::runtime_error("entry map is not a physical loaded source file");
         }
-        auto hash_disk_files = [&]() {
-            std::map<std::string, std::string> hashes;
-            for (const std::string& source_path : route_source_paths) {
-                hashes[source_path] = hash_text(read_file_bytes(
-                    std::filesystem::path(utf8_to_wide(source_path))));
-            }
-            return hashes;
-        };
         const std::map<std::string, std::string> disk_hashes_before =
-            hash_disk_files();
+            source_disk_hashes(route_source_paths);
 
         auto create_unique_child = [&](const char* prefix) {
             const auto stamp = std::chrono::steady_clock::now()
@@ -7356,7 +7222,7 @@ int run_debug_headless_include_import_create(
                                 {"includePath", include_path.source_path}};
 
             typed_edit_headless::Report dry =
-                typed_edit_headless::dry_run(handle.value, {insertion});
+                typed_edit_headless::dry_run(handle.get(), {insertion});
             for (const std::string& error : dry.blocking_errors) {
                 *out << mode << "_dry_blocking_error=" << error << "\n";
             }
@@ -7364,7 +7230,7 @@ int run_debug_headless_include_import_create(
                   dry.ok && dry.insert_count == 1 && dry.full_reparse_ok);
 
             typed_edit_headless::Report applied =
-                typed_edit_headless::apply_to_memory(handle.value, {insertion});
+                typed_edit_headless::apply_to_memory(handle.get(), {insertion});
             for (const std::string& error : applied.blocking_errors) {
                 *out << mode << "_apply_blocking_error=" << error << "\n";
             }
@@ -7372,7 +7238,7 @@ int run_debug_headless_include_import_create(
                   applied.ok && applied.insert_count == 1 &&
                       applied.full_reparse_ok && applied.non_target_changed_count == 0);
 
-            const KvMapSnapshot after_apply = load_snapshot(handle.value);
+            const KvMapSnapshot after_apply = current_map_snapshot(handle.get());
             bool inserted_statement_found = false;
             std::uint64_t inserted_start = 0;
             std::uint64_t first_distance_start =
@@ -7428,7 +7294,7 @@ int run_debug_headless_include_import_create(
                 has_eligible_include = true;
                 last_eligible_include_start = std::max(last_eligible_include_start, start);
             }
-            const char* source_text = kv_get_source_text(handle.value,
+            const char* source_text = kv_get_source_text(handle.get(),
                                                           root_source_path.c_str());
             std::string patched_source = source_text ? source_text : std::string{};
             kv_free_string(source_text);
@@ -7452,8 +7318,8 @@ int run_debug_headless_include_import_create(
                   placement_ok);
 
             check((std::string(mode) + "_reset_memory_ok").c_str(),
-                  kv_edit_reset_memory(handle.value) != 0);
-            const KvMapSnapshot after_reset = load_snapshot(handle.value);
+                  kv_edit_reset_memory(handle.get()) != 0);
+            const KvMapSnapshot after_reset = current_map_snapshot(handle.get());
             bool reset_removed_insert = true;
             for (std::uint64_t i = 0; i < after_reset.statement_count; ++i) {
                 const KvStatementRow& row = after_reset.statements[i];
@@ -7471,7 +7337,7 @@ int run_debug_headless_include_import_create(
                       after_reset.statement_count == baseline_statement_count &&
                       after_reset.file_structure_count == baseline_file_structure_count);
             check((std::string(mode) + "_parent_disk_untouched").c_str(),
-                  hash_disk_files() == disk_hashes_before);
+                  source_disk_hashes(route_source_paths) == disk_hashes_before);
         };
 
         const std::filesystem::path imported_child =
@@ -7485,11 +7351,11 @@ int run_debug_headless_include_import_create(
         const std::filesystem::path created_child =
             create_unique_child("komapedit-headless-create");
         check("new_child_standard_header",
-              read_file_bytes(created_child) == "BveTs Map 2.02:utf-8\r\n");
+              kme::maploader::read_binary_file(created_child) == "BveTs Map 2.02:utf-8\r\n");
         std::string overwrite_error;
         check("new_child_overwrite_rejected",
               !create_utf8_bve_map_file_exclusive(created_child, overwrite_error) &&
-                  read_file_bytes(created_child) == "BveTs Map 2.02:utf-8\r\n");
+                  kme::maploader::read_binary_file(created_child) == "BveTs Map 2.02:utf-8\r\n");
         const ListAssetSourcePathResult created_path = make_list_asset_source_path(
             options.path, wide_to_utf8(created_child.wstring()));
         check("create_relative_path_ready", !created_path.source_path.empty() &&
@@ -7532,26 +7398,25 @@ int run_debug_headless_distance_edit_batch(const HeadlessDistanceEditBatchOption
             });
     };
     try {
-        MapHandle handle;
-        handle.value = kv_load_map_ex(options.path.c_str(), options.unit_distance,
-                                      KV_LOAD_EDIT_METADATA);
-        if (!handle.value) {
+        MapHandle handle(kv_load_map_ex(options.path.c_str(), options.unit_distance,
+                                      KV_LOAD_EDIT_METADATA));
+        if (!handle.get()) {
             const char* error = kv_get_last_error();
             throw std::runtime_error(error ? error : "real map load failed");
         }
 
-        protected_sources = disk_source_bytes(current_map_snapshot(handle.value));
+        protected_sources = disk_source_bytes(current_map_snapshot(handle.get()));
         facts.protected_source_count = protected_sources.size();
         if (protected_sources.empty()) throw std::runtime_error("map has no physical sources to verify");
-        facts.initial_source_fingerprint = source_snapshot_fingerprint(handle.value);
-        std::vector<StructureEdit> rows = structure_rows_from_snapshot(handle.value);
+        facts.initial_source_fingerprint = source_snapshot_fingerprint(handle.get());
+        std::vector<StructureEdit> rows = structure_rows_from_snapshot(handle.get());
         facts.selected = select_real_map_edits(
-            handle.value, rows, facts.candidate_dry_run_attempts,
+            handle.get(), rows, facts.candidate_dry_run_attempts,
             facts.selected_variable_context_count);
 
         std::map<std::string, ResolutionChoice> resolutions;
         std::vector<EditChange> final_changes = build_changes(facts.selected, resolutions);
-        EditReport final_report = typed_edit_headless::dry_run(handle.value, final_changes);
+        EditReport final_report = typed_edit_headless::dry_run(handle.get(), final_changes);
         facts.initial_resolution_request_count = static_cast<int>(
             final_report.resolution_requests.size());
         for (const EditResolution& request : final_report.resolution_requests) {
@@ -7573,7 +7438,7 @@ int run_debug_headless_distance_edit_batch(const HeadlessDistanceEditBatchOption
             }
             ++facts.resolution_round_count;
             final_changes = build_changes(facts.selected, resolutions);
-            final_report = typed_edit_headless::dry_run(handle.value, final_changes);
+            final_report = typed_edit_headless::dry_run(handle.get(), final_changes);
         }
 
         ReportFacts dry = report_facts(final_report);
@@ -7588,7 +7453,7 @@ int run_debug_headless_distance_edit_batch(const HeadlessDistanceEditBatchOption
         const bool dry_without_wrapper = !preview_has_local_wrapper(final_report, facts.selected);
 
         EditReport apply_report = typed_edit_headless::apply_to_memory(
-            handle.value, final_changes);
+            handle.get(), final_changes);
         ReportFacts applied = report_facts(apply_report);
         facts.apply_to_memory_ok = applied.ok;
         facts.full_reparse_ok = applied.full_reparse_ok;
@@ -7614,7 +7479,7 @@ int run_debug_headless_distance_edit_batch(const HeadlessDistanceEditBatchOption
             std::string metadata_error;
             const std::optional<InspectorTargetMetadata> metadata =
                 resolve_inspector_target_metadata(
-                    handle.value, edit.edit_id, "structure.put", &metadata_error);
+                    handle.get(), edit.edit_id, "structure.put", &metadata_error);
             if (!metadata) {
                 ++facts.post_apply_metadata_fallback_required_count;
                 continue;
@@ -7647,12 +7512,12 @@ int run_debug_headless_distance_edit_batch(const HeadlessDistanceEditBatchOption
                 "post-Apply baseline editId metadata did not remain resolvable");
         }
 
-        facts.reset_ok = kv_edit_reset_memory(handle.value) != 0;
+        facts.reset_ok = kv_edit_reset_memory(handle.get()) != 0;
         if (!facts.reset_ok) {
             const char* error = kv_get_last_error();
             throw std::runtime_error(error ? error : "kv_edit_reset_memory failed");
         }
-        facts.reset_source_fingerprint = source_snapshot_fingerprint(handle.value);
+        facts.reset_source_fingerprint = source_snapshot_fingerprint(handle.get());
         facts.reset_snapshot_fingerprint_restored =
             facts.reset_source_fingerprint == facts.initial_source_fingerprint;
 
@@ -7675,7 +7540,7 @@ int run_debug_headless_distance_edit_batch(const HeadlessDistanceEditBatchOption
         if (options.commit) {
             facts.commit_attempted = true;
             EditReport commit_apply = typed_edit_headless::apply_to_memory(
-                handle.value, final_changes);
+                handle.get(), final_changes);
             ReportFacts reapplied = report_facts(commit_apply);
             if (!reapplied.ok || !reapplied.full_reparse_ok ||
                 reapplied.target_distance_match_count != 5 ||
@@ -7685,7 +7550,7 @@ int run_debug_headless_distance_edit_batch(const HeadlessDistanceEditBatchOption
                     ? "pre-commit apply-to-memory validation failed"
                     : detail);
             }
-            EditReport commit_report = typed_edit_headless::commit(handle.value);
+            EditReport commit_report = typed_edit_headless::commit(handle.get());
             ReportFacts committed = report_facts(commit_report);
             facts.commit_ok = committed.ok && committed.full_reparse_ok &&
                 !commit_report.changed_files.empty();
@@ -7717,7 +7582,6 @@ namespace station_list_edit_headless {
 using EditChange = typed_edit_headless::Change;
 using EditField = typed_edit_headless::Field;
 using EditReport = typed_edit_headless::Report;
-using MapHandle = distance_batch_headless::MapHandle;
 
 struct StationRow {
     std::string edit_id;
@@ -8264,21 +8128,20 @@ int run_debug_headless_station_list_edit(
     facts.map_path = options.path;
     facts.commit_requested = options.commit;
     try {
-        MapHandle handle;
-        handle.value = kv_load_map_ex(options.path.c_str(), options.unit_distance,
-                                      KV_LOAD_EDIT_METADATA);
-        if (!handle.value) {
+        MapHandle handle(kv_load_map_ex(options.path.c_str(), options.unit_distance,
+                                      KV_LOAD_EDIT_METADATA));
+        if (!handle.get()) {
             const char* error = kv_get_last_error();
             throw std::runtime_error(error ? error : "real map load failed");
         }
         const KvMapSnapshot baseline_snapshot =
-            distance_batch_headless::current_map_snapshot(handle.value);
+            distance_batch_headless::current_map_snapshot(handle.get());
         facts.baseline_station_count =
             static_cast<size_t>(baseline_snapshot.station_list_count);
         facts.original_snapshot_fingerprint =
-            distance_batch_headless::source_snapshot_fingerprint(handle.value);
+            distance_batch_headless::source_snapshot_fingerprint(handle.get());
 
-        const std::vector<StationRow> all_rows = collect_station_rows(handle.value);
+        const std::vector<StationRow> all_rows = collect_station_rows(handle.get());
         std::map<std::string, std::vector<StationRow>> rows_by_file;
         for (const StationRow& row : all_rows) rows_by_file[row.source_file].push_back(row);
         auto selected_file = rows_by_file.end();
@@ -8310,7 +8173,7 @@ int run_debug_headless_station_list_edit(
             facts.selected_edit_ids[index] = baseline[run + index].edit_id;
         }
 
-        const SourceFacts original_source = source_facts(handle.value, facts.target_file);
+        const SourceFacts original_source = source_facts(handle.get(), facts.target_file);
         facts.original_source_hash = original_source.source_hash;
         facts.encoding = original_source.encoding;
         facts.newline = original_source.newline;
@@ -8380,7 +8243,7 @@ int run_debug_headless_station_list_edit(
 
         const auto pending = build_pending(drafts);
         const std::vector<EditChange> changes = typed_changes(pending);
-        const EditReport dry = typed_edit_headless::dry_run(handle.value, changes);
+        const EditReport dry = typed_edit_headless::dry_run(handle.get(), changes);
         facts.dry_run_ok = apply_report_ok(dry);
         facts.dry_run_disk_unchanged =
             distance_batch_headless::read_fixture_file(target_path) == baseline_bytes &&
@@ -8392,11 +8255,11 @@ int run_debug_headless_station_list_edit(
         }
 
         const EditReport applied =
-            typed_edit_headless::apply_to_memory(handle.value, changes);
+            typed_edit_headless::apply_to_memory(handle.get(), changes);
         facts.apply_memory_ok = apply_report_ok(applied);
         bool applied_stable_ids = false;
         facts.apply_memory_snapshot_ok = snapshot_matches_edits(
-            handle.value, facts.target_file, baseline, run,
+            handle.get(), facts.target_file, baseline, run,
             facts.baseline_station_count, has_sentinel,
             facts.empty_key_row_persisted,
             facts.empty_key_not_registered, applied_stable_ids);
@@ -8408,10 +8271,10 @@ int run_debug_headless_station_list_edit(
             throw std::runtime_error("Station.List Apply-to-memory assertions failed");
         }
 
-        facts.reset_ok = kv_edit_reset_memory(handle.value) != 0;
+        facts.reset_ok = kv_edit_reset_memory(handle.get()) != 0;
         facts.reset_snapshot_fingerprint =
-            distance_batch_headless::source_snapshot_fingerprint(handle.value);
-        const std::vector<StationRow> reset_all = collect_station_rows(handle.value);
+            distance_batch_headless::source_snapshot_fingerprint(handle.get());
+        const std::vector<StationRow> reset_all = collect_station_rows(handle.get());
         bool reset_rows_match = true;
         for (size_t index = 0; index < facts.selected_row_count; ++index) {
             const StationRow* row =
@@ -8432,11 +8295,11 @@ int run_debug_headless_station_list_edit(
         if (options.commit) {
             facts.commit_attempted = true;
             const EditReport reapplied =
-                typed_edit_headless::apply_to_memory(handle.value, changes);
+                typed_edit_headless::apply_to_memory(handle.get(), changes);
             if (!apply_report_ok(reapplied)) {
                 throw std::runtime_error("pre-commit Station.List Apply failed");
             }
-            const EditReport committed = typed_edit_headless::commit(handle.value);
+            const EditReport committed = typed_edit_headless::commit(handle.get());
             facts.commit_ok = commit_report_ok(committed);
             facts.committed_non_target_semantics_ok =
                 committed.non_target_changed_count == 0;
@@ -8472,21 +8335,20 @@ int run_debug_headless_station_list_edit(
                 physical_lines(committed_bytes);
             facts.committed_physical_line_count = committed_lines.size();
 
-            MapHandle reopened;
-            reopened.value = kv_load_map_ex(options.path.c_str(), options.unit_distance,
-                                            KV_LOAD_EDIT_METADATA);
-            if (!reopened.value) {
+            MapHandle reopened(kv_load_map_ex(options.path.c_str(), options.unit_distance,
+                                            KV_LOAD_EDIT_METADATA));
+            if (!reopened.get()) {
                 const char* error = kv_get_last_error();
                 throw std::runtime_error(error
                     ? error : "committed entry map reopen failed");
             }
             const SourceFacts committed_source =
-                source_facts(reopened.value, facts.target_file);
+                source_facts(reopened.get(), facts.target_file);
             facts.committed_source_hash = committed_source.source_hash;
             bool reopened_empty_row = false;
             bool reopened_empty_lookup = false;
             facts.committed_snapshot_ok = persisted_snapshot_matches(
-                reopened.value, facts.target_file, baseline, run,
+                reopened.get(), facts.target_file, baseline, run,
                 facts.baseline_station_count, has_sentinel, reopened_empty_row,
                 reopened_empty_lookup);
             facts.committed_snapshot_ok = facts.committed_snapshot_ok &&
@@ -8562,7 +8424,6 @@ namespace repeater_batch_headless {
 
 using EditChange = typed_edit_headless::Change;
 using EditReport = typed_edit_headless::Report;
-using MapHandle = distance_batch_headless::MapHandle;
 
 struct RepeaterSegmentEdit {
     std::string repeater_key;
@@ -8739,14 +8600,10 @@ std::vector<RepeaterSegmentEdit> select_real_map_repeater_edits(
             if (selected.size() == 5) break;
             if (!has_minimum_spacing(selected, candidate.begin_distance, minimum_spacing)) continue;
             selected.push_back(candidate);
-            try {
-                const EditReport report = typed_edit_headless::dry_run(
-                    handle, build_changes(selected));
-                if (report_matches_selection(report, selected.size())) continue;
-                if (!report.blocking_errors.empty()) last_error = report.blocking_errors.front();
-            } catch (const std::exception& e) {
-                last_error = e.what();
-            }
+            const EditReport report = typed_edit_headless::dry_run(
+                handle, build_changes(selected));
+            if (report_matches_selection(report, selected.size())) continue;
+            if (!report.blocking_errors.empty()) last_error = report.blocking_errors.front();
             selected.pop_back();
         }
         if (selected.size() == 5) break;
@@ -8854,18 +8711,17 @@ int run_debug_headless_repeater_edit_batch(const HeadlessRepeaterEditBatchOption
     facts.path = options.path;
     facts.commit_requested = options.commit;
     try {
-        MapHandle handle;
-        handle.value = kv_load_map_ex(options.path.c_str(), options.unit_distance,
-                                      KV_LOAD_EDIT_METADATA);
-        if (!handle.value) {
+        MapHandle handle(kv_load_map_ex(options.path.c_str(), options.unit_distance,
+                                      KV_LOAD_EDIT_METADATA));
+        if (!handle.get()) {
             const char* error = kv_get_last_error();
             throw std::runtime_error(error ? error : "real map load failed");
         }
 
         facts.selected = select_real_map_repeater_edits(
-            handle.value, collect_repeater_segments(handle.value));
+            handle.get(), collect_repeater_segments(handle.get()));
         const std::vector<EditChange> changes = build_changes(facts.selected);
-        const EditReport dry_report = typed_edit_headless::dry_run(handle.value, changes);
+        const EditReport dry_report = typed_edit_headless::dry_run(handle.get(), changes);
         facts.dry_run_ok = report_matches_selection(dry_report, facts.selected.size());
         if (!facts.dry_run_ok) {
             throw std::runtime_error(dry_report.blocking_errors.empty()
@@ -8873,13 +8729,13 @@ int run_debug_headless_repeater_edit_batch(const HeadlessRepeaterEditBatchOption
                 : dry_report.blocking_errors.front());
         }
 
-        const EditReport apply_report = typed_edit_headless::apply_to_memory(handle.value, changes);
+        const EditReport apply_report = typed_edit_headless::apply_to_memory(handle.get(), changes);
         facts.apply_to_memory_ok = apply_report.ok;
         facts.full_reparse_ok = apply_report.full_reparse_ok;
         facts.target_distance_match_count = apply_report.target_distance_match_count;
         facts.non_target_changed_count = apply_report.non_target_changed_count;
-        facts.snapshot_after_apply_ok = snapshot_matches_selected(handle.value, facts.selected);
-        facts.metadata_after_apply_count = metadata_matches_selected(handle.value, facts.selected);
+        facts.snapshot_after_apply_ok = snapshot_matches_selected(handle.get(), facts.selected);
+        facts.metadata_after_apply_count = metadata_matches_selected(handle.get(), facts.selected);
         if (!facts.apply_to_memory_ok || !facts.full_reparse_ok ||
             facts.target_distance_match_count != 10 || facts.non_target_changed_count != 0 ||
             !facts.snapshot_after_apply_ok || facts.metadata_after_apply_count != 10) {
@@ -8888,7 +8744,7 @@ int run_debug_headless_repeater_edit_batch(const HeadlessRepeaterEditBatchOption
                 : apply_report.blocking_errors.front());
         }
 
-        facts.reset_ok = kv_edit_reset_memory(handle.value) != 0;
+        facts.reset_ok = kv_edit_reset_memory(handle.get()) != 0;
         if (!facts.reset_ok) {
             const char* error = kv_get_last_error();
             throw std::runtime_error(error ? error : "kv_edit_reset_memory failed");
@@ -8897,13 +8753,13 @@ int run_debug_headless_repeater_edit_batch(const HeadlessRepeaterEditBatchOption
         if (options.commit) {
             facts.commit_attempted = true;
             const EditReport commit_apply = typed_edit_headless::apply_to_memory(
-                handle.value, changes);
+                handle.get(), changes);
             if (!report_matches_selection(commit_apply, facts.selected.size())) {
                 throw std::runtime_error(commit_apply.blocking_errors.empty()
                     ? "Repeater pre-commit apply-to-memory assertions did not match"
                     : commit_apply.blocking_errors.front());
             }
-            const EditReport commit_report = typed_edit_headless::commit(handle.value);
+            const EditReport commit_report = typed_edit_headless::commit(handle.get());
             facts.commit_ok = commit_report.ok && commit_report.full_reparse_ok;
             facts.commit_changed_file_count = commit_report.changed_files.size();
             if (!facts.commit_ok) {
@@ -8921,11 +8777,81 @@ int run_debug_headless_repeater_edit_batch(const HeadlessRepeaterEditBatchOption
     return facts.passed() ? 0 : 20;
 }
 
+namespace key_edit_headless {
+
+template <typename Targets>
+std::vector<typed_edit_headless::Change> key_changes(
+    const Targets& targets, std::string_view prefix,
+    const char* field, const std::string& key) {
+    std::vector<typed_edit_headless::Change> changes;
+    changes.reserve(targets.size());
+    for (size_t index = 0; index < targets.size(); ++index) {
+        const auto& target = targets[index];
+        changes.push_back(typed_edit_headless::update(
+            std::string(prefix) + std::to_string(index), target.edit_id,
+            target.expected_source_hash, {{field, key}}));
+    }
+    return changes;
+}
+
+bool has_error_prefix(const typed_edit_headless::Report& report, std::string_view prefix) {
+    return std::any_of(report.blocking_errors.begin(), report.blocking_errors.end(),
+        [&](const auto& error) { return error.rfind(prefix, 0) == 0; });
+}
+
+template <typename Facts, typename Matches, typename VerifyDerived>
+void verify_key_edit_lifecycle(void* handle, const std::vector<typed_edit_headless::Change>& changes,
+                               Facts& facts, std::string_view label, Matches&& matches,
+                               VerifyDerived&& verify_derived) {
+    const auto require = [&](bool passed, const typed_edit_headless::Report& report,
+                              const char* stage) {
+        if (!passed) {
+            throw std::runtime_error(report.blocking_errors.empty()
+                ? std::string(label) + " " + stage + " assertions did not match"
+                : report.blocking_errors.front());
+        }
+    };
+    const auto dry = typed_edit_headless::dry_run(handle, changes);
+    facts.dry_run_ok = dry.ok && dry.full_reparse_ok && dry.non_target_changed_count == 0;
+    facts.dry_run_update_count = dry.update_count;
+    require(facts.dry_run_ok, dry, "dry-run");
+
+    const auto applied = typed_edit_headless::apply_to_memory(handle, changes);
+    facts.apply_ok = applied.ok && applied.full_reparse_ok;
+    facts.non_target_changed_count = applied.non_target_changed_count;
+    facts.apply_snapshot_ok = matches(false);
+    const bool derived_ok = verify_derived();
+    require(facts.apply_ok && facts.apply_snapshot_ok &&
+            facts.non_target_changed_count == 0 && derived_ok, applied, "memory Apply");
+
+    facts.reset_ok = kv_edit_reset_memory(handle) != 0;
+    facts.reset_snapshot_ok = facts.reset_ok && matches(true);
+    if (!facts.reset_snapshot_ok) {
+        const char* error = kv_get_last_error();
+        throw std::runtime_error(error ? error : std::string(label) + " Reset assertions failed");
+    }
+
+    const auto second = typed_edit_headless::apply_to_memory(handle, changes);
+    facts.second_apply_ok = second.ok && second.full_reparse_ok &&
+        second.non_target_changed_count == 0 && matches(false);
+    require(facts.second_apply_ok, second, "second Apply");
+
+    if (facts.commit_requested) {
+        facts.commit_attempted = true;
+        const auto committed = typed_edit_headless::commit(handle);
+        facts.commit_ok = committed.ok && committed.full_reparse_ok &&
+            committed.non_target_changed_count == 0;
+        facts.changed_files = committed.changed_files;
+        require(facts.commit_ok, committed, "commit");
+    }
+}
+
+} // namespace key_edit_headless
+
 namespace repeater_key_edit_headless {
 
 using EditChange = typed_edit_headless::Change;
 using EditReport = typed_edit_headless::Report;
-using MapHandle = distance_batch_headless::MapHandle;
 
 struct Target {
     std::string edit_id;
@@ -9096,24 +9022,10 @@ std::string unused_key(const repeater_linkage::Linkage& linkage,
     throw std::runtime_error("could not generate a globally unused Repeater key");
 }
 
-std::vector<EditChange> build_changes(const Selection& selection,
-                                      const std::string& key) {
-    std::vector<EditChange> changes;
-    changes.reserve(selection.targets.size());
-    for (size_t index = 0; index < selection.targets.size(); ++index) {
-        const Target& target = selection.targets[index];
-        changes.push_back(typed_edit_headless::update(
-            "headless-repeater-key-" + std::to_string(index), target.edit_id,
-            target.expected_source_hash, {{"repeaterKey", key}}));
-    }
-    return changes;
-}
+using key_edit_headless::has_error_prefix;
 
-bool has_error_prefix(const EditReport& report, const std::string& prefix) {
-    return std::any_of(report.blocking_errors.begin(), report.blocking_errors.end(),
-                       [&](const std::string& error) {
-                           return error.rfind(prefix, 0) == 0;
-                       });
+std::vector<EditChange> build_changes(const Selection& selection, const std::string& key) {
+    return key_edit_headless::key_changes(selection.targets, "headless-repeater-key-", "repeaterKey", key);
 }
 
 bool snapshot_matches(void* handle, const Selection& selection,
@@ -9248,16 +9160,15 @@ int run_debug_headless_repeater_key_edit(const HeadlessRepeaterKeyEditOptions& o
     facts.path = options.path;
     facts.commit_requested = options.commit;
     try {
-        MapHandle handle;
-        handle.value = kv_load_map_ex(options.path.c_str(), options.unit_distance,
-                                      KV_LOAD_EDIT_METADATA);
-        if (!handle.value) {
+        MapHandle handle(kv_load_map_ex(options.path.c_str(), options.unit_distance,
+                                      KV_LOAD_EDIT_METADATA));
+        if (!handle.get()) {
             const char* error = kv_get_last_error();
             throw std::runtime_error(error ? error : "map load failed");
         }
 
         const KvMapSnapshot baseline =
-            distance_batch_headless::current_map_snapshot(handle.value);
+            distance_batch_headless::current_map_snapshot(handle.get());
         const repeater_linkage::Linkage linkage = linkage_from_snapshot(baseline);
         facts.selection = select_chain(baseline, linkage);
         facts.baseline_hashes = source_hashes(baseline, facts.selection);
@@ -9274,7 +9185,7 @@ int run_debug_headless_repeater_key_edit(const HeadlessRepeaterKeyEditOptions& o
         const std::vector<EditChange> changes =
             build_changes(facts.selection, facts.new_key);
         const EditReport incomplete = typed_edit_headless::dry_run(
-            handle.value, {changes.front()});
+            handle.get(), {changes.front()});
         facts.atomic_guard_ok = !incomplete.ok && has_error_prefix(
             incomplete, "Repeater key rename must update every statement in the chain");
         if (!facts.atomic_guard_ok) {
@@ -9284,80 +9195,31 @@ int run_debug_headless_repeater_key_edit(const HeadlessRepeaterKeyEditOptions& o
         facts.overlap_candidate_found = !facts.selection.overlapping_key.empty();
         if (facts.overlap_candidate_found) {
             const EditReport overlap = typed_edit_headless::dry_run(
-                handle.value, build_changes(facts.selection,
+                handle.get(), build_changes(facts.selection,
                                             facts.selection.overlapping_key));
             facts.overlap_guard_ok = !overlap.ok && has_error_prefix(
-                overlap, "Repeater key overlaps another Repeater interval");
+                overlap, kme::edit_diagnostics::repeater_overlap);
             if (!facts.overlap_guard_ok) {
                 throw std::runtime_error("Repeater key overlap guard assertion failed");
             }
         }
 
-        const EditReport dry = typed_edit_headless::dry_run(handle.value, changes);
-        facts.dry_run_ok = dry.ok && dry.full_reparse_ok &&
-            dry.non_target_changed_count == 0;
-        facts.dry_run_update_count = dry.update_count;
-        if (!facts.dry_run_ok) {
-            throw std::runtime_error(dry.blocking_errors.empty()
-                ? "Repeater key dry-run assertions did not match"
-                : dry.blocking_errors.front());
-        }
+        key_edit_headless::verify_key_edit_lifecycle(
+            handle.get(), changes, facts, "Repeater key",
+            [&](bool baseline_keys) {
+                return snapshot_matches(handle.get(), facts.selection, facts.new_key, baseline_keys);
+            }, [] { return true; });
 
-        const EditReport apply = typed_edit_headless::apply_to_memory(handle.value, changes);
-        facts.apply_ok = apply.ok && apply.full_reparse_ok;
-        facts.non_target_changed_count = apply.non_target_changed_count;
-        facts.apply_snapshot_ok = snapshot_matches(
-            handle.value, facts.selection, facts.new_key, false);
-        if (!facts.apply_ok || !facts.apply_snapshot_ok ||
-            facts.non_target_changed_count != 0) {
-            throw std::runtime_error(apply.blocking_errors.empty()
-                ? "Repeater key memory Apply assertions did not match"
-                : apply.blocking_errors.front());
-        }
-
-        facts.reset_ok = kv_edit_reset_memory(handle.value) != 0;
-        facts.reset_snapshot_ok = facts.reset_ok && snapshot_matches(
-            handle.value, facts.selection, std::string{}, true);
-        if (!facts.reset_snapshot_ok) {
-            const char* error = kv_get_last_error();
-            throw std::runtime_error(error ? error : "Repeater key Reset assertions failed");
-        }
-
-        const EditReport second_apply =
-            typed_edit_headless::apply_to_memory(handle.value, changes);
-        facts.second_apply_ok = second_apply.ok && second_apply.full_reparse_ok &&
-            second_apply.non_target_changed_count == 0 && snapshot_matches(
-                handle.value, facts.selection, facts.new_key, false);
-        if (!facts.second_apply_ok) {
-            throw std::runtime_error(second_apply.blocking_errors.empty()
-                ? "Repeater key second Apply assertions did not match"
-                : second_apply.blocking_errors.front());
-        }
-
-        if (options.commit) {
-            facts.commit_attempted = true;
-            const EditReport committed = typed_edit_headless::commit(handle.value);
-            facts.commit_ok = committed.ok && committed.full_reparse_ok &&
-                committed.non_target_changed_count == 0;
-            facts.changed_files = committed.changed_files;
-            if (!facts.commit_ok) {
-                throw std::runtime_error(committed.blocking_errors.empty()
-                    ? "Repeater key commit assertions did not match"
-                    : committed.blocking_errors.front());
-            }
-        }
-
-        MapHandle reload;
-        reload.value = kv_load_map_ex(options.path.c_str(), options.unit_distance,
-                                      KV_LOAD_EDIT_METADATA);
-        if (!reload.value) {
+        MapHandle reload(kv_load_map_ex(options.path.c_str(), options.unit_distance,
+                                      KV_LOAD_EDIT_METADATA));
+        if (!reload.get()) {
             const char* error = kv_get_last_error();
             throw std::runtime_error(error ? error : "Repeater key reload failed");
         }
         facts.reload_ok = reloaded_anchors_match(
-            reload.value, facts.selection, facts.new_key, !options.commit);
+            reload.get(), facts.selection, facts.new_key, !options.commit);
         const KvMapSnapshot reloaded =
-            distance_batch_headless::current_map_snapshot(reload.value);
+            distance_batch_headless::current_map_snapshot(reload.get());
         facts.reload_hashes = source_hashes(reloaded, facts.selection);
         if (!facts.reload_ok) {
             throw std::runtime_error("Reloaded Repeater source anchors did not match");
@@ -9375,7 +9237,6 @@ namespace other_track_key_edit_headless {
 
 using EditChange = typed_edit_headless::Change;
 using EditReport = typed_edit_headless::Report;
-using MapHandle = distance_batch_headless::MapHandle;
 
 struct Target {
     std::string edit_id;
@@ -9518,24 +9379,10 @@ void select_track(const KvMapSnapshot& snapshot, Facts& facts) {
     }
 }
 
-std::vector<EditChange> build_changes(const Facts& facts,
-                                      const std::string& key) {
-    std::vector<EditChange> changes;
-    changes.reserve(facts.targets.size());
-    for (size_t index = 0; index < facts.targets.size(); ++index) {
-        const Target& target = facts.targets[index];
-        changes.push_back(typed_edit_headless::update(
-            "headless-other-track-key-" + std::to_string(index),
-            target.edit_id, target.expected_source_hash,
-            {{"trackKey", key}}));
-    }
-    return changes;
-}
+using key_edit_headless::has_error_prefix;
 
-bool has_error_prefix(const EditReport& report, std::string_view prefix) {
-    return std::any_of(
-        report.blocking_errors.begin(), report.blocking_errors.end(),
-        [&](const std::string& error) { return error.rfind(prefix, 0) == 0; });
+std::vector<EditChange> build_changes(const Facts& facts, const std::string& key) {
+    return key_edit_headless::key_changes(facts.targets, "headless-other-track-key-", "trackKey", key);
 }
 
 bool snapshot_matches(void* handle, const Facts& facts,
@@ -9678,15 +9525,14 @@ int App::run_debug_headless_other_track_key_edit(
     facts.path = options.path;
     facts.commit_requested = options.commit;
     try {
-        MapHandle handle;
-        handle.value = kv_load_map_ex(options.path.c_str(), options.unit_distance,
-                                      KV_LOAD_EDIT_METADATA);
-        if (!handle.value) {
+        MapHandle handle(kv_load_map_ex(options.path.c_str(), options.unit_distance,
+                                      KV_LOAD_EDIT_METADATA));
+        if (!handle.get()) {
             const char* error = kv_get_last_error();
             throw std::runtime_error(error ? error : "map load failed");
         }
         const KvMapSnapshot baseline =
-            distance_batch_headless::current_map_snapshot(handle.value);
+            distance_batch_headless::current_map_snapshot(handle.get());
         select_track(baseline, facts);
         facts.baseline_hashes = source_hashes(baseline, facts);
         facts.baseline_dependency_count =
@@ -9696,7 +9542,6 @@ int App::run_debug_headless_other_track_key_edit(
             options.path, options.unit_distance, false, 0.0, 0.0,
             options.unit_distance, LoadModelOptions{true});
         if (!production_load.ok) {
-            if (production_load.handle) kv_free(production_load.handle);
             throw std::runtime_error(production_load.error.empty()
                 ? "production GUI-path map load failed"
                 : production_load.error);
@@ -9708,17 +9553,7 @@ int App::run_debug_headless_other_track_key_edit(
             UserSettings settings;
             settings.language = Language::En;
             App app(nullptr, settings, 1.0f, false, false);
-            app.handle_ = production_load.handle;
-            production_load.handle = nullptr;
-            app.model_ = std::move(production_load.model);
-            app.file_path_ = options.path;
-            app.has_model_ = true;
-            app.edit_mode_enabled_ = true;
-            app.edit_registry_loaded_ = true;
-            app.edit_memory_matches_pending_ledger_ = true;
-            app.dmin_ = app.model_.default_min;
-            app.dmax_ = app.model_.default_max;
-            app.unit_distance_ = options.unit_distance;
+            app.adopt_headless_map(production_load, options.unit_distance);
 
             const auto source_row = std::find_if(
                 app.model_.other_track_changes.begin(),
@@ -9777,7 +9612,6 @@ int App::run_debug_headless_other_track_key_edit(
         } catch (...) {
             ImPlot::DestroyContext();
             ImGui::DestroyContext();
-            if (production_load.handle) kv_free(production_load.handle);
             throw;
         }
         ImPlot::DestroyContext();
@@ -9786,7 +9620,7 @@ int App::run_debug_headless_other_track_key_edit(
         const std::vector<EditChange> changes =
             build_changes(facts, facts.new_key);
         const EditReport incomplete = typed_edit_headless::dry_run(
-            handle.value, {changes.front()});
+            handle.get(), {changes.front()});
         facts.atomic_guard_ok = !incomplete.ok && has_error_prefix(
             incomplete,
             "Other-track key rename must update every statement in the track");
@@ -9796,93 +9630,39 @@ int App::run_debug_headless_other_track_key_edit(
         }
 
         const EditReport duplicate = typed_edit_headless::dry_run(
-            handle.value, build_changes(
+            handle.get(), build_changes(
                 facts, "'" + facts.duplicate_key + "'"));
         facts.duplicate_guard_ok = !duplicate.ok && has_error_prefix(
-            duplicate, "Other-track key already exists in map");
+            duplicate, kme::edit_diagnostics::other_track_collision);
         if (!facts.duplicate_guard_ok) {
             throw std::runtime_error(
                 "other-track duplicate-key guard assertion failed");
         }
 
-        const EditReport dry =
-            typed_edit_headless::dry_run(handle.value, changes);
-        facts.dry_run_ok = dry.ok && dry.full_reparse_ok &&
-            dry.non_target_changed_count == 0;
-        facts.dry_run_update_count = dry.update_count;
-        if (!facts.dry_run_ok) {
-            throw std::runtime_error(dry.blocking_errors.empty()
-                ? "other-track key dry-run assertions did not match"
-                : dry.blocking_errors.front());
-        }
+        key_edit_headless::verify_key_edit_lifecycle(
+            handle.get(), changes, facts, "other-track key",
+            [&](bool baseline_keys) {
+                return snapshot_matches(handle.get(), facts,
+                    baseline_keys ? facts.original_key : facts.new_key);
+            }, [&] {
+                const auto applied = distance_batch_headless::current_map_snapshot(handle.get());
+                facts.dependencies_unchanged = dependency_count(applied, facts.original_key) ==
+                    facts.baseline_dependency_count;
+                return facts.dependencies_unchanged;
+            });
 
-        const EditReport applied =
-            typed_edit_headless::apply_to_memory(handle.value, changes);
-        facts.apply_ok = applied.ok && applied.full_reparse_ok;
-        facts.non_target_changed_count = applied.non_target_changed_count;
-        facts.apply_snapshot_ok = snapshot_matches(
-            handle.value, facts, facts.new_key);
-        const KvMapSnapshot applied_snapshot =
-            distance_batch_headless::current_map_snapshot(handle.value);
-        facts.dependencies_unchanged =
-            dependency_count(applied_snapshot, facts.original_key) ==
-            facts.baseline_dependency_count;
-        if (!facts.apply_ok || !facts.apply_snapshot_ok ||
-            facts.non_target_changed_count != 0 ||
-            !facts.dependencies_unchanged) {
-            throw std::runtime_error(applied.blocking_errors.empty()
-                ? "other-track key memory Apply assertions did not match"
-                : applied.blocking_errors.front());
-        }
-
-        facts.reset_ok = kv_edit_reset_memory(handle.value) != 0;
-        facts.reset_snapshot_ok = facts.reset_ok && snapshot_matches(
-            handle.value, facts, facts.original_key);
-        if (!facts.reset_snapshot_ok) {
-            const char* error = kv_get_last_error();
-            throw std::runtime_error(error
-                ? error : "other-track key Reset assertions failed");
-        }
-
-        const EditReport second_apply =
-            typed_edit_headless::apply_to_memory(handle.value, changes);
-        facts.second_apply_ok = second_apply.ok &&
-            second_apply.full_reparse_ok &&
-            second_apply.non_target_changed_count == 0 &&
-            snapshot_matches(handle.value, facts, facts.new_key);
-        if (!facts.second_apply_ok) {
-            throw std::runtime_error(second_apply.blocking_errors.empty()
-                ? "other-track key second Apply assertions did not match"
-                : second_apply.blocking_errors.front());
-        }
-
-        if (options.commit) {
-            facts.commit_attempted = true;
-            const EditReport committed =
-                typed_edit_headless::commit(handle.value);
-            facts.commit_ok = committed.ok && committed.full_reparse_ok &&
-                committed.non_target_changed_count == 0;
-            facts.changed_files = committed.changed_files;
-            if (!facts.commit_ok) {
-                throw std::runtime_error(committed.blocking_errors.empty()
-                    ? "other-track key commit assertions did not match"
-                    : committed.blocking_errors.front());
-            }
-        }
-
-        MapHandle reload;
-        reload.value = kv_load_map_ex(options.path.c_str(), options.unit_distance,
-                                      KV_LOAD_EDIT_METADATA);
-        if (!reload.value) {
+        MapHandle reload(kv_load_map_ex(options.path.c_str(), options.unit_distance,
+                                      KV_LOAD_EDIT_METADATA));
+        if (!reload.get()) {
             const char* error = kv_get_last_error();
             throw std::runtime_error(error
                 ? error : "other-track key reload failed");
         }
         facts.reload_ok = snapshot_matches(
-            reload.value, facts,
+            reload.get(), facts,
             options.commit ? facts.new_key : facts.original_key);
         const KvMapSnapshot reload_snapshot =
-            distance_batch_headless::current_map_snapshot(reload.value);
+            distance_batch_headless::current_map_snapshot(reload.get());
         facts.reload_hashes = source_hashes(reload_snapshot, facts);
         if (!facts.reload_ok) {
             throw std::runtime_error(
@@ -9902,7 +9682,6 @@ namespace section_edit_batch_headless {
 using EditChange = typed_edit_headless::Change;
 using EditField = typed_edit_headless::Field;
 using EditReport = typed_edit_headless::Report;
-using MapHandle = distance_batch_headless::MapHandle;
 
 struct SectionRowEdit {
     std::string edit_id;
@@ -10166,22 +9945,21 @@ int run_debug_headless_section_edit_batch(const HeadlessSectionEditBatchOptions&
     facts.path = options.path;
     facts.commit_requested = options.commit;
     try {
-        MapHandle handle;
-        handle.value = kv_load_map_ex(options.path.c_str(), options.unit_distance,
-                                      KV_LOAD_EDIT_METADATA);
-        if (!handle.value) {
+        MapHandle handle(kv_load_map_ex(options.path.c_str(), options.unit_distance,
+                                      KV_LOAD_EDIT_METADATA));
+        if (!handle.get()) {
             const char* error = kv_get_last_error();
             throw std::runtime_error(error ? error : "real map load failed");
         }
 
-        const std::vector<SectionRowEdit> rows = collect_section_rows(handle.value);
+        const std::vector<SectionRowEdit> rows = collect_section_rows(handle.get());
         if (rows.empty()) {
             throw std::runtime_error(
                 "real map has no editable Section statements");
         }
         facts.section_row_count = rows.size();
         const std::string original_fingerprint =
-            distance_batch_headless::source_snapshot_fingerprint(handle.value);
+            distance_batch_headless::source_snapshot_fingerprint(handle.get());
         const SectionRowEdit& edit = rows.front();
         facts.selected_edit_id = edit.edit_id;
         facts.selected_row_kind = edit.row_kind;
@@ -10207,7 +9985,7 @@ int run_debug_headless_section_edit_batch(const HeadlessSectionEditBatchOptions&
         const std::vector<EditChange> single_change = {
             single_value_change(edit, 0, edited_first,
                                 "headless-section-single-value")};
-        const EditReport single_dry = typed_edit_headless::dry_run(handle.value, single_change);
+        const EditReport single_dry = typed_edit_headless::dry_run(handle.get(), single_change);
         facts.single_value_edit_ok = update_report_ok(single_dry, 1);
         if (!facts.single_value_edit_ok) {
             throw std::runtime_error(single_dry.blocking_errors.empty()
@@ -10220,7 +9998,7 @@ int run_debug_headless_section_edit_batch(const HeadlessSectionEditBatchOptions&
                             return preview.find(expression_argument) != std::string::npos;
                         });
         const EditReport single_applied =
-            typed_edit_headless::apply_to_memory(handle.value, single_change);
+            typed_edit_headless::apply_to_memory(handle.get(), single_change);
         if (!update_report_ok(single_applied, 1)) {
             throw std::runtime_error(single_applied.blocking_errors.empty()
                 ? "Section single-value apply-to-memory assertions failed"
@@ -10228,7 +10006,7 @@ int run_debug_headless_section_edit_batch(const HeadlessSectionEditBatchOptions&
         }
         {
             const SnapshotSectionValues current =
-                snapshot_section_row(handle.value, edit.edit_id);
+                snapshot_section_row(handle.get(), edit.edit_id);
             std::vector<double> expected = edit.values;
             expected[0] = edited_first;
             if (!current.found || current.value_count != edit.values.size() ||
@@ -10237,7 +10015,7 @@ int run_debug_headless_section_edit_batch(const HeadlessSectionEditBatchOptions&
                     "Section single-value snapshot assertion failed");
             }
         }
-        if (!kv_edit_reset_memory(handle.value)) {
+        if (!kv_edit_reset_memory(handle.get())) {
             const char* error = kv_get_last_error();
             throw std::runtime_error(error ? error : "kv_edit_reset_memory failed");
         }
@@ -10246,7 +10024,7 @@ int run_debug_headless_section_edit_batch(const HeadlessSectionEditBatchOptions&
                                           edit.values.end() - 1);
         const std::vector<EditChange> reduce_change = {
             count_change(edit, reduced, "headless-section-count-reduce")};
-        const EditReport reduce_dry = typed_edit_headless::dry_run(handle.value, reduce_change);
+        const EditReport reduce_dry = typed_edit_headless::dry_run(handle.get(), reduce_change);
         facts.count_reduction_ok = update_report_ok(reduce_dry, 1);
         if (!facts.count_reduction_ok) {
             throw std::runtime_error(reduce_dry.blocking_errors.empty()
@@ -10254,7 +10032,7 @@ int run_debug_headless_section_edit_batch(const HeadlessSectionEditBatchOptions&
                 : reduce_dry.blocking_errors.front());
         }
         const EditReport reduce_applied =
-            typed_edit_headless::apply_to_memory(handle.value, reduce_change);
+            typed_edit_headless::apply_to_memory(handle.get(), reduce_change);
         if (!update_report_ok(reduce_applied, 1)) {
             throw std::runtime_error(reduce_applied.blocking_errors.empty()
                 ? "Section count-reduction apply-to-memory assertions failed"
@@ -10262,14 +10040,14 @@ int run_debug_headless_section_edit_batch(const HeadlessSectionEditBatchOptions&
         }
         {
             const SnapshotSectionValues current =
-                snapshot_section_row(handle.value, edit.edit_id);
+                snapshot_section_row(handle.get(), edit.edit_id);
             if (!current.found || current.value_count != reduced.size() ||
                 !values_match(reduced, current.values)) {
                 throw std::runtime_error(
                     "Section count-reduction snapshot assertion failed");
             }
         }
-        if (!kv_edit_reset_memory(handle.value)) {
+        if (!kv_edit_reset_memory(handle.get())) {
             const char* error = kv_get_last_error();
             throw std::runtime_error(error ? error : "kv_edit_reset_memory failed");
         }
@@ -10278,7 +10056,7 @@ int run_debug_headless_section_edit_batch(const HeadlessSectionEditBatchOptions&
         increased.push_back(30.0);
         const std::vector<EditChange> increase_change = {
             count_change(edit, increased, "headless-section-count-increase")};
-        const EditReport increase_dry = typed_edit_headless::dry_run(handle.value, increase_change);
+        const EditReport increase_dry = typed_edit_headless::dry_run(handle.get(), increase_change);
         facts.count_increase_ok = update_report_ok(increase_dry, 1);
         if (!facts.count_increase_ok) {
             throw std::runtime_error(increase_dry.blocking_errors.empty()
@@ -10286,7 +10064,7 @@ int run_debug_headless_section_edit_batch(const HeadlessSectionEditBatchOptions&
                 : increase_dry.blocking_errors.front());
         }
         const EditReport increase_applied =
-            typed_edit_headless::apply_to_memory(handle.value, increase_change);
+            typed_edit_headless::apply_to_memory(handle.get(), increase_change);
         if (!update_report_ok(increase_applied, 1)) {
             throw std::runtime_error(increase_applied.blocking_errors.empty()
                 ? "Section count-increase apply-to-memory assertions failed"
@@ -10294,21 +10072,21 @@ int run_debug_headless_section_edit_batch(const HeadlessSectionEditBatchOptions&
         }
         {
             const SnapshotSectionValues current =
-                snapshot_section_row(handle.value, edit.edit_id);
+                snapshot_section_row(handle.get(), edit.edit_id);
             if (!current.found || current.value_count != increased.size() ||
                 !values_match(increased, current.values)) {
                 throw std::runtime_error(
                     "Section count-increase snapshot assertion failed");
             }
         }
-        if (!kv_edit_reset_memory(handle.value)) {
+        if (!kv_edit_reset_memory(handle.get())) {
             const char* error = kv_get_last_error();
             throw std::runtime_error(error ? error : "kv_edit_reset_memory failed");
         }
 
         const std::vector<EditChange> delete_changes = {
             delete_change(edit, "headless-section-delete")};
-        const EditReport delete_dry = typed_edit_headless::dry_run(handle.value, delete_changes);
+        const EditReport delete_dry = typed_edit_headless::dry_run(handle.get(), delete_changes);
         facts.delete_ok = delete_report_ok(delete_dry);
         if (!facts.delete_ok) {
             throw std::runtime_error(delete_dry.blocking_errors.empty()
@@ -10316,26 +10094,26 @@ int run_debug_headless_section_edit_batch(const HeadlessSectionEditBatchOptions&
                 : delete_dry.blocking_errors.front());
         }
         const EditReport delete_applied =
-            typed_edit_headless::apply_to_memory(handle.value, delete_changes);
+            typed_edit_headless::apply_to_memory(handle.get(), delete_changes);
         if (!delete_report_ok(delete_applied)) {
             throw std::runtime_error(delete_applied.blocking_errors.empty()
                 ? "Section delete apply-to-memory assertions failed"
                 : delete_applied.blocking_errors.front());
         }
-        if (snapshot_section_row(handle.value, edit.edit_id).found) {
+        if (snapshot_section_row(handle.get(), edit.edit_id).found) {
             throw std::runtime_error(
                 "Section delete snapshot still contains the deleted row");
         }
 
         const std::string initial_fingerprint =
-            distance_batch_headless::source_snapshot_fingerprint(handle.value);
-        facts.reset_ok = kv_edit_reset_memory(handle.value) != 0;
+            distance_batch_headless::source_snapshot_fingerprint(handle.get());
+        facts.reset_ok = kv_edit_reset_memory(handle.get()) != 0;
         if (!facts.reset_ok) {
             const char* error = kv_get_last_error();
             throw std::runtime_error(error ? error : "kv_edit_reset_memory failed");
         }
         facts.snapshot_restored =
-            distance_batch_headless::source_snapshot_fingerprint(handle.value) ==
+            distance_batch_headless::source_snapshot_fingerprint(handle.get()) ==
             original_fingerprint && initial_fingerprint != original_fingerprint;
         if (!facts.snapshot_restored) {
             throw std::runtime_error(
@@ -10345,13 +10123,13 @@ int run_debug_headless_section_edit_batch(const HeadlessSectionEditBatchOptions&
         if (options.commit) {
             facts.commit_attempted = true;
             const EditReport commit_apply =
-                typed_edit_headless::apply_to_memory(handle.value, single_change);
+                typed_edit_headless::apply_to_memory(handle.get(), single_change);
             if (!update_report_ok(commit_apply, 1)) {
                 throw std::runtime_error(commit_apply.blocking_errors.empty()
                     ? "Section pre-commit apply-to-memory assertions failed"
                     : commit_apply.blocking_errors.front());
             }
-            const EditReport commit_report = typed_edit_headless::commit(handle.value);
+            const EditReport commit_report = typed_edit_headless::commit(handle.get());
             facts.commit_ok = commit_report.ok && commit_report.full_reparse_ok;
             facts.commit_changed_file_count = commit_report.changed_files.size();
             if (!facts.commit_ok) {
@@ -10360,7 +10138,7 @@ int run_debug_headless_section_edit_batch(const HeadlessSectionEditBatchOptions&
                     : commit_report.blocking_errors.front());
             }
             const SnapshotSectionValues committed =
-                snapshot_section_row(handle.value, edit.edit_id);
+                snapshot_section_row(handle.get(), edit.edit_id);
             std::vector<double> expected = edit.values;
             expected[0] = edited_first;
             const std::string committed_bytes = distance_batch_headless::read_fixture_file(
@@ -10385,6 +10163,7 @@ int run_debug_headless_section_edit_batch(const HeadlessSectionEditBatchOptions&
 }
 
 int run_debug_headless_insert_edit(const HeadlessInsertEditOptions& options) {
+    using distance_batch_headless::snapshot_text;
     using typed_edit_headless::Change;
     using typed_edit_headless::Field;
     using typed_edit_headless::Report;
@@ -10420,18 +10199,9 @@ int run_debug_headless_insert_edit(const HeadlessInsertEditOptions& options) {
             }
             return result;
         };
-        auto snapshot_text = [](const KvMapSnapshot& snap, KvStringRef ref) {
-            if (ref.length == 0) return std::string{};
-            if (!snap.string_data || ref.offset > snap.string_size ||
-                ref.length > snap.string_size - ref.offset) {
-                throw std::runtime_error("map snapshot string reference is out of range");
-            }
-            return std::string(snap.string_data + static_cast<size_t>(ref.offset),
-                               static_cast<size_t>(ref.length));
-        };
         auto source_file_path = [&](const KvMapSnapshot& snap, std::uint64_t file_index) {
             if (file_index >= snap.source_file_count || !snap.source_files) return std::string{};
-            return snapshot_text(snap, snap.source_files[file_index].file_path);
+            return distance_batch_headless::snapshot_text(snap, snap.source_files[file_index].file_path);
         };
 
         // Select only files with parsed Distance.Set statements. Prefer a file
@@ -11251,8 +11021,8 @@ int App::run_debug_headless_open_benchmark(const HeadlessOpenBenchmarkOptions& o
 
     UserSettings settings;
     App app(nullptr, settings, 1.0f, false, false);
-    app.show_profile_graph_ = true;
-    app.show_radius_graph_ = true;
+    app.view_2d_.show_profile_graph = true;
+    app.view_2d_.show_radius_graph = true;
 
     auto overlay_hash = [](const App& source) {
         DebugHash64 hash;
@@ -11426,7 +11196,6 @@ int App::run_debug_headless_open_benchmark(const HeadlessOpenBenchmarkOptions& o
         sample.geometry_hash = model_geometry_hash(app.model_);
         sample.overlay_hash = overlay_hash(app);
 
-        if (result.handle) kv_free(result.handle);
 
         *out << std::fixed << std::setprecision(6)
              << "open_bench_run run=" << run
@@ -11469,7 +11238,7 @@ int App::run_debug_headless_open_benchmark(const HeadlessOpenBenchmarkOptions& o
         keyed_state_pass &= require_miss(key().has_model, !app.has_model_);
         keyed_state_pass &= require_miss(key().distance_min, NAN);
         keyed_state_pass &= require_miss(key().distance_max, NAN);
-        keyed_state_pass &= require_miss(key().show_other, !app.show_profile_other_);
+        keyed_state_pass &= require_miss(key().show_other, !app.view_2d_.show_profile_other);
         keyed_state_pass &= require_miss(key().language,
             app.lang_ == Language::En ? Language::Zh : Language::En);
         if (!key().other_tracks.empty()) {
@@ -11752,6 +11521,26 @@ int App::run_debug_headless_open_benchmark(const HeadlessOpenBenchmarkOptions& o
         colliding_alias_track.points.data[8] = 300.0;
         colliding_alias_track.points.data[9] = 100.0;
         alias_fallback_model.other_tracks.push_back(std::move(colliding_alias_track));
+        const auto add_track = [&](const char* key, double begin, double y) {
+            OtherTrack track;
+            track.key = key;
+            track.range_min = begin;
+            track.range_max = begin + 100.0;
+            track.points = Matrix{{
+                begin, begin, y, 0, 0, 0, 0, 0,
+                begin + 100, begin + 100, y, 0, 0, 0, 0, 0
+            }, 2, 8};
+            alias_fallback_model.other_tracks.push_back(std::move(track));
+        };
+        add_track("main", 0.0, 123.0);
+        add_track("own", 200.0, 234.0);
+        add_track("1", 0.0, 345.0);
+        add_track("", 0.0, 456.0);
+        for (const char* key : {"main", "own", "1", "\\", ""}) {
+            TableRow placement;
+            placement.cells = {{"distance", "10"}, {"trackKey", key}, {"structureKey", "probe"}};
+            alias_fallback_model.structures.push_back(std::move(placement));
+        }
         TableRow repeater_begin;
         repeater_begin.cells = {{"distance", "10"}, {"method", "Begin"},
                                 {"repeaterKey", "fallback"}, {"trackKey", "0"},
@@ -11772,9 +11561,16 @@ int App::run_debug_headless_open_benchmark(const HeadlessOpenBenchmarkOptions& o
             repeater_markers.front().segment.endpoints_valid &&
             std::abs(repeater_markers.front().segment.first_point.x - 10.0) < 1e-9 &&
             std::abs(repeater_markers.front().segment.last_point.x - 20.0) < 1e-9;
+        const auto marker_y_is = [&](size_t index, double expected) {
+            const auto& marker = app.structure_marker_cache_[index];
+            return marker && marker->y == expected;
+        };
+        const bool placement_track_resolution_ok = app.structure_marker_cache_.size() == 5 &&
+            marker_y_is(0, 123.0) && !app.structure_marker_cache_[1] &&
+            marker_y_is(2, 345.0) && marker_y_is(3, 0.0) && marker_y_is(4, 0.0);
 
     workflow_ok = workflow_ok && repeated_load_hash_ok && station_jump_ok && measure_ok && csv_export_ok &&
-        repeater_alias_fallback_ok;
+        repeater_alias_fallback_ok && placement_track_resolution_ok;
     *out << "headless_ui_workflow repeated_load_hash="
          << (repeated_load_hash_ok ? "PASS" : "FAIL")
          << " station_jump=" << (station_jump_ok ? "PASS" : "FAIL")
@@ -11783,6 +11579,7 @@ int App::run_debug_headless_open_benchmark(const HeadlessOpenBenchmarkOptions& o
          << " csv_temp_cleanup=" << (csv_cleanup_ok ? "PASS" : "FAIL")
          << " repeater_alias_fallback="
          << (repeater_alias_fallback_ok ? "PASS" : "FAIL")
+         << " placement_track_resolution=" << (placement_track_resolution_ok ? "PASS" : "FAIL")
          << " result=" << (workflow_ok ? "PASS" : "FAIL") << "\n";
 
     if (!samples.empty()) {
@@ -12070,8 +11867,7 @@ int App::run_debug_headless_plan_benchmark(const std::string& path, int frames,
         g_debug_plan_benchmark_log = profile_stages ? out : nullptr;
         UserSettings settings;
         App app(nullptr, settings, 1.0f, false, false);
-        app.handle_ = result.handle;
-        result.handle = nullptr;
+        app.handle_ = result.handle.release();
         app.model_ = std::move(result.model);
         app.file_path_ = path;
         app.has_model_ = true;
@@ -12325,53 +12121,53 @@ int App::run_debug_headless_plan_benchmark(const std::string& path, int frames,
 
         bool marker_toggles_pass = true;
         marker_toggles_pass &= validate_marker_toggle(
-            app.show_beacon_markers_, 0,
+            app.view_2d_.show_beacon_markers, 0,
             [](const PlanData& data) -> const auto& { return data.beacon_markers; });
         marker_toggles_pass &= validate_marker_toggle(
-            app.show_pretrain_markers_, 1,
+            app.view_2d_.show_pretrain_markers, 1,
             [](const PlanData& data) -> const auto& { return data.pretrain_markers; });
         marker_toggles_pass &= validate_marker_toggle(
-            app.show_irregularity_markers_, 2,
+            app.view_2d_.show_irregularity_markers, 2,
             [](const PlanData& data) -> const auto& { return data.irregularity_markers; });
         marker_toggles_pass &= validate_marker_toggle(
-            app.show_map_sound_markers_, 3,
+            app.view_2d_.show_map_sound_markers, 3,
             [](const PlanData& data) -> const auto& { return data.map_sound_markers; });
         marker_toggles_pass &= validate_marker_toggle(
-            app.show_map_sound_3d_markers_, 4,
+            app.view_2d_.show_map_sound_3d_markers, 4,
             [](const PlanData& data) -> const auto& { return data.map_sound_3d_markers; });
         marker_toggles_pass &= validate_marker_toggle(
-            app.show_rolling_noise_markers_, 5,
+            app.view_2d_.show_rolling_noise_markers, 5,
             [](const PlanData& data) -> const auto& { return data.rolling_noise_markers; });
         marker_toggles_pass &= validate_marker_toggle(
-            app.show_flange_noise_markers_, 6,
+            app.view_2d_.show_flange_noise_markers, 6,
             [](const PlanData& data) -> const auto& { return data.flange_noise_markers; });
         marker_toggles_pass &= validate_marker_toggle(
-            app.show_joint_noise_markers_, 7,
+            app.view_2d_.show_joint_noise_markers, 7,
             [](const PlanData& data) -> const auto& { return data.joint_noise_markers; });
         marker_toggles_pass &= validate_marker_toggle(
-            app.show_background_markers_, 8,
+            app.view_2d_.show_background_markers, 8,
             [](const PlanData& data) -> const auto& { return data.background_markers; });
         marker_toggles_pass &= validate_marker_toggle(
-            app.show_adhesion_markers_, 9,
+            app.view_2d_.show_adhesion_markers, 9,
             [](const PlanData& data) -> const auto& { return data.adhesion_markers; });
         marker_toggles_pass &= validate_marker_toggle(
-            app.show_cab_illuminance_markers_, 10,
+            app.view_2d_.show_cab_illuminance_markers, 10,
             [](const PlanData& data) -> const auto& { return data.cab_illuminance_markers; });
         marker_toggles_pass &= validate_marker_toggle(
-            app.show_fog_markers_, 11,
+            app.view_2d_.show_fog_markers, 11,
             [](const PlanData& data) -> const auto& { return data.fog_markers; });
         marker_toggles_pass &= validate_marker_toggle(
-            app.show_draw_distance_markers_, 12,
+            app.view_2d_.show_draw_distance_markers, 12,
             [](const PlanData& data) -> const auto& { return data.draw_distance_markers; });
         marker_toggles_pass &= validate_marker_toggle(
-            app.show_section_markers_, 13,
+            app.view_2d_.show_section_markers, 13,
             [](const PlanData& data) -> const auto& { return data.section_markers; });
 
-        const bool original_curve_visibility = app.show_curve_values_;
-        app.show_curve_values_ = false;
+        const bool original_curve_visibility = app.view_2d_.show_curve_values;
+        app.view_2d_.show_curve_values = false;
         app.current_plan_data();
         const std::uint64_t curve_count_before = app.plan_data_cache_.rebuild_count;
-        app.show_curve_values_ = true;
+        app.view_2d_.show_curve_values = true;
         const PlanData& visible_curves = app.current_plan_data();
         const PlanData visible_curves_uncached = app.build_plan_data();
         bool curve_toggle_pass = app.plan_data_cache_.rebuild_count == curve_count_before + 1 &&
@@ -12473,18 +12269,18 @@ int App::run_debug_headless_plan_benchmark(const std::string& path, int frames,
              << (expected_interpolate_markers == 0 ? "SKIP_NO_INTERPOLATE" :
                  interpolate_source_hint_pass ? "PASS" : "FAIL")
              << "\n";
-        app.show_curve_values_ = false;
+        app.view_2d_.show_curve_values = false;
         const PlanData& hidden_curves = app.current_plan_data();
         const PlanData hidden_curves_uncached = app.build_plan_data();
         curve_toggle_pass = curve_toggle_pass && !app.plan_data_cache_.show_curve_values &&
             hidden_curves.curve_sections.empty() && hidden_curves.transition_sections.empty() &&
             hidden_curves.curve_interpolate_markers.empty() &&
             plan_data_summary_matches(hidden_curves, hidden_curves_uncached);
-        app.show_curve_values_ = original_curve_visibility;
+        app.view_2d_.show_curve_values = original_curve_visibility;
         app.current_plan_data();
 
         const bool original_edit_mode = app.edit_mode_enabled_;
-        const bool original_gradient_visibility = app.show_gradient_pos_;
+        const bool original_gradient_visibility = app.view_2d_.show_gradient_pos;
         std::vector<OwnTrackEditMarker> original_edit_markers =
             std::move(app.own_track_edit_marker_cache_);
         OwnTrackEditMarker curve_edit_marker;
@@ -12495,15 +12291,15 @@ int App::run_debug_headless_plan_benchmark(const std::string& path, int frames,
         gradient_edit_marker.edit_id = "headless-gradient-edit-marker";
         app.own_track_edit_marker_cache_ = {curve_edit_marker, gradient_edit_marker};
         app.edit_mode_enabled_ = true;
-        app.show_curve_values_ = true;
-        app.show_gradient_pos_ = true;
+        app.view_2d_.show_curve_values = true;
+        app.view_2d_.show_gradient_pos = true;
         app.plan_data_cache_.valid = false;
         const PlanData& visible_edit_markers = app.current_plan_data();
         const PlanData visible_edit_markers_uncached = app.build_plan_data();
         bool edit_marker_toggle_pass = visible_edit_markers.curve_edit_markers.size() == 1 &&
             visible_edit_markers.gradient_edit_markers.size() == 1 &&
             plan_data_summary_matches(visible_edit_markers, visible_edit_markers_uncached);
-        app.show_curve_values_ = false;
+        app.view_2d_.show_curve_values = false;
         const PlanData& hidden_curve_edit_markers = app.current_plan_data();
         const PlanData hidden_curve_edit_markers_uncached = app.build_plan_data();
         edit_marker_toggle_pass = edit_marker_toggle_pass &&
@@ -12511,7 +12307,7 @@ int App::run_debug_headless_plan_benchmark(const std::string& path, int frames,
             hidden_curve_edit_markers.gradient_edit_markers.size() == 1 &&
             plan_data_summary_matches(hidden_curve_edit_markers,
                                       hidden_curve_edit_markers_uncached);
-        app.show_gradient_pos_ = false;
+        app.view_2d_.show_gradient_pos = false;
         const PlanData& hidden_edit_markers = app.current_plan_data();
         const PlanData hidden_edit_markers_uncached = app.build_plan_data();
         edit_marker_toggle_pass = edit_marker_toggle_pass &&
@@ -12520,8 +12316,8 @@ int App::run_debug_headless_plan_benchmark(const std::string& path, int frames,
             plan_data_summary_matches(hidden_edit_markers, hidden_edit_markers_uncached);
         app.own_track_edit_marker_cache_ = std::move(original_edit_markers);
         app.edit_mode_enabled_ = original_edit_mode;
-        app.show_curve_values_ = original_curve_visibility;
-        app.show_gradient_pos_ = original_gradient_visibility;
+        app.view_2d_.show_curve_values = original_curve_visibility;
+        app.view_2d_.show_gradient_pos = original_gradient_visibility;
         app.plan_data_cache_.valid = false;
         app.current_plan_data();
 
@@ -12615,8 +12411,8 @@ int App::run_debug_headless_plan_benchmark(const std::string& path, int frames,
         if (alignment_interaction) {
             app.edit_mode_enabled_ = true;
             app.edit_registry_loaded_ = true;
-            app.show_curve_values_ = true;
-            app.show_gradient_pos_ = true;
+            app.view_2d_.show_curve_values = true;
+            app.view_2d_.show_gradient_pos = true;
             app.rebuild_marker_overlay_cache();
             app.set_2d_mode(Mode::Edit);
             alignment.measure_preview();
@@ -12813,7 +12609,6 @@ int App::run_debug_headless_plan_benchmark(const std::string& path, int frames,
     }
 
     g_debug_plan_benchmark_log = nullptr;
-    if (result.handle) kv_free(result.handle);
     ImPlot::DestroyContext();
     ImGui::DestroyContext();
     return exit_code;
@@ -12877,7 +12672,7 @@ int App::run_debug_headless_scene3d_benchmark(const std::string& path, int frame
 
     Canvas3DSceneBuildOptions marker_contract_options;
     marker_contract_options.model = &result.model;
-    marker_contract_options.map_handle = result.handle;
+    marker_contract_options.map_handle = result.handle.get();
     marker_contract_options.unit_distance = unit_distance;
     marker_contract_options.control_point_interval = unit_distance;
     const Canvas3DSceneBuildResult marker_contract_scene =
@@ -12973,8 +12768,7 @@ int App::run_debug_headless_scene3d_benchmark(const std::string& path, int frame
         const bool interpolate_fixture_pass = debug_curve_interpolate_contract(unit_distance, *out);
         UserSettings settings;
         App app(device, settings, 1.0f, false, false);
-        app.handle_ = result.handle;
-        result.handle = nullptr;
+        app.handle_ = result.handle.release();
         app.model_ = std::move(result.model);
         app.file_path_ = path;
         app.has_model_ = true;
@@ -13302,7 +13096,6 @@ int App::run_debug_headless_scene3d_benchmark(const std::string& path, int frame
         exit_code = 5;
     }
 
-    if (result.handle) kv_free(result.handle);
     ImPlot::DestroyContext();
     ImGui::DestroyContext();
     context->ClearState();
@@ -13364,7 +13157,7 @@ int App::run_debug_headless_scene_camera_transfer(const std::string& path, doubl
     try {
         Canvas3DSceneBuildOptions options;
         options.model = &load_result.model;
-        options.map_handle = load_result.handle;
+        options.map_handle = load_result.handle.get();
         options.unit_distance = unit_distance;
         options.control_point_interval = load_result.model.cp_arb[2];
         options.show_own_track_markers = true;
@@ -13428,7 +13221,6 @@ int App::run_debug_headless_scene_camera_transfer(const std::string& path, doubl
         exit_code = 7;
     }
 
-    if (load_result.handle) kv_free(load_result.handle);
     ImGui::EndFrame();
     ImGui::DestroyContext();
     context->ClearState();

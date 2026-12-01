@@ -39,9 +39,9 @@ struct ParsedMapElement {
 class Parser {
 public:
     Parser(MapContext& context, LoadedText loaded)
-        : ctx_(context), loaded_(std::move(loaded)), src_(loaded_.body), file_path_(loaded_.path) {
+        : ctx_(context), loaded_(std::move(loaded)), src_(loaded_.body) {
         if (loaded_.line_starts.empty()) loaded_.line_starts = build_line_starts(src_);
-        register_source_file(ctx_, loaded_);
+        register_source_file_index(ctx_, loaded_);
         ctx_.current_file_path = loaded_.normalized_path;
         if (ctx_.include_stack.empty()) {
             ctx_.include_stack.push_back(ctx_.current_file_path);
@@ -117,7 +117,6 @@ private:
     MapContext& ctx_;
     LoadedText loaded_;
     const std::string& src_;
-    std::filesystem::path file_path_;
     size_t pos_ = 0;
     size_t current_statement_start_ = 0;
     std::vector<PendingInclude> pending_includes_;
@@ -159,24 +158,7 @@ private:
     }
 
     void skip() {
-        while (!eof()) {
-            unsigned char c = static_cast<unsigned char>(src_[pos_]);
-            if (std::isspace(c) || c == '\\' || c == '"') {
-                ++pos_;
-            } else if (c == '#') {
-                pos_ = text_line_span(src_, pos_).next_begin;
-            } else if (starts_with(pos_, "//")) {
-                collect_creator_message(pos_);
-                pos_ += 2;
-                pos_ = text_line_span(src_, pos_).next_begin;
-            } else if (starts_with(pos_, "\xC2\xA0")) {
-                pos_ += 2;
-            } else if (starts_with(pos_, "\xE3\x80\x80")) {
-                pos_ += 3;
-            } else {
-                break;
-            }
-        }
+        scan_skipped_tokens(pos_, [this](size_t offset) { collect_creator_message(offset); });
     }
 
     bool accept(char ch) {
@@ -255,14 +237,27 @@ private:
         return std::isalnum(c) || c == '_' || c >= 0x80;
     }
 
+    size_t wide_space_size(size_t cursor) const {
+        if (starts_with(cursor, "\xC2\xA0")) return 2;
+        if (starts_with(cursor, "\xE3\x80\x80")) return 3;
+        return 0;
+    }
+
+    void skip_identifier_at(size_t& cursor) const {
+        while (cursor < src_.size()) {
+            const auto ch = static_cast<unsigned char>(src_[cursor]);
+            if (!is_ident_part(ch) || (ch >= 0x80 && wide_space_size(cursor) != 0)) return;
+            ++cursor;
+        }
+    }
+
     std::string parse_label() {
         skip();
         if (eof() || !is_ident_start(static_cast<unsigned char>(peek()))) {
             throw std::runtime_error("Expected label at byte " + std::to_string(pos_));
         }
         size_t start = pos_;
-        ++pos_;
-        while (!eof() && is_ident_part(static_cast<unsigned char>(peek()))) ++pos_;
+        skip_identifier_at(pos_);
         return src_.substr(start, pos_ - start);
     }
 
@@ -272,8 +267,7 @@ private:
             throw std::runtime_error("Expected variable name at byte " + std::to_string(pos_));
         }
         size_t start = pos_;
-        ++pos_;
-        while (!eof() && is_ident_part(static_cast<unsigned char>(peek()))) ++pos_;
+        skip_identifier_at(pos_);
         return src_.substr(start, pos_ - start);
     }
 
@@ -281,7 +275,7 @@ private:
         size_t p = pos_;
         skip_at(p);
         if (p >= src_.size() || !is_ident_start(static_cast<unsigned char>(src_[p]))) return false;
-        skip_label_at(p);
+        skip_identifier_at(p);
         skip_at(p);
         if (p < src_.size() && src_[p] == '[') {
             int depth = 1;
@@ -302,26 +296,27 @@ private:
         return p < src_.size() && src_[p] == '.';
     }
 
-    void skip_at(size_t& p) const {
-        while (p < src_.size()) {
-            unsigned char c = static_cast<unsigned char>(src_[p]);
-            if (std::isspace(c) || c == '\\' || c == '"') {
-                ++p;
-            } else if (c == '#') {
-                p = text_line_span(src_, p).next_begin;
-            } else if (src_.compare(p, 2, "//") == 0) {
-                p += 2;
-                p = text_line_span(src_, p).next_begin;
-            } else {
-                break;
-            }
-        }
+    void skip_at(size_t& cursor) const {
+        scan_skipped_tokens(cursor, [](size_t) {});
     }
 
-    void skip_label_at(size_t& p) const {
-        if (p < src_.size() && is_ident_start(static_cast<unsigned char>(src_[p]))) {
-            ++p;
-            while (p < src_.size() && is_ident_part(static_cast<unsigned char>(src_[p]))) ++p;
+    template <typename OnComment>
+    void scan_skipped_tokens(size_t& cursor, OnComment on_comment) const {
+        while (cursor < src_.size()) {
+            unsigned char c = static_cast<unsigned char>(src_[cursor]);
+            if (std::isspace(c) || c == '\\' || c == '"') {
+                ++cursor;
+            } else if (c == '#') {
+                cursor = text_line_span(src_, cursor).next_begin;
+            } else if (starts_with(cursor, "//")) {
+                on_comment(cursor);
+                cursor += 2;
+                cursor = text_line_span(src_, cursor).next_begin;
+            } else {
+                const size_t wide_space = wide_space_size(cursor);
+                if (wide_space == 0) return;
+                cursor += wide_space;
+            }
         }
     }
 
@@ -432,7 +427,7 @@ private:
 
     bool include_path_is_simple_string(size_t include_pos) const {
         size_t p = include_pos;
-        skip_label_at(p);
+        skip_identifier_at(p);
         skip_at(p);
         if (p >= src_.size() || src_[p] != '\'') return false;
         ++p;
@@ -480,7 +475,7 @@ private:
             ActiveTimingScope active(result.context.timing);
             LoadedText loaded = load_header_text(result.context, child, "BveTs Map ", 2.0);
             child_header_loaded = true;
-            register_source_file(result.context, loaded);
+            register_source_file_index(result.context, loaded);
             result.context.current_file_path = loaded.normalized_path;
             if (!result.context.file_structure.empty()) {
                 result.context.file_structure.front().absolute_path = loaded.normalized_path;
@@ -772,7 +767,7 @@ private:
         size_t p = pos_;
         skip_at(p);
         if (p >= src_.size() || !is_ident_start(static_cast<unsigned char>(src_[p]))) return false;
-        skip_label_at(p);
+        skip_identifier_at(p);
         skip_at(p);
         return p < src_.size() && src_[p] == '(';
     }
@@ -902,8 +897,7 @@ private:
         ++p;
         skip_at(p);
         if (p >= src_.size() || !is_ident_part(static_cast<unsigned char>(src_[p]))) return false;
-        ++p;
-        while (p < src_.size() && is_ident_part(static_cast<unsigned char>(src_[p]))) ++p;
+        skip_identifier_at(p);
         skip_at(p);
         return p < src_.size() && src_[p] == '=';
     }
@@ -1560,7 +1554,7 @@ private:
     }
 
     void parse_station_list(const LoadedText& loaded) {
-        register_source_file(ctx_, loaded);
+        register_source_file_index(ctx_, loaded);
         std::vector<std::string> stack = include_stack_for_file(ctx_, loaded.path);
         for_each_loaded_body_line(loaded, [&](const std::string& line, size_t line_start,
                                               size_t line_end, int line_number) {
@@ -1606,7 +1600,7 @@ private:
     }
 
     void parse_signal_aspect_list(const LoadedText& loaded) {
-        register_source_file(ctx_, loaded);
+        register_source_file_index(ctx_, loaded);
         std::vector<std::string> stack = include_stack_for_file(ctx_, loaded.path);
         SignalAspect* current_aspect = nullptr;
         for_each_loaded_body_line(loaded, [&](const std::string& line, size_t line_start,
@@ -1696,7 +1690,7 @@ private:
         if (!ctx_.parsed_other_train_files.insert(path_key).second) return;
 
         LoadedText loaded = load_header_text(ctx_, abs, "BveTs Train ", 0.0);
-        register_source_file(ctx_, loaded);
+        register_source_file_index(ctx_, loaded);
         std::vector<std::string> stack = include_stack_for_file(ctx_, loaded.path);
         std::string section;
         for_each_loaded_body_line(loaded, [&](const std::string& line, size_t line_start,
@@ -2577,7 +2571,7 @@ std::unique_ptr<MapContext> parse_map_context(std::filesystem::path map_path,
     ActiveTimingScope active(ctx->timing);
     KME_MAPLOADER_LOG_INFO("loading map " + path_to_utf8(map_path));
     LoadedText loaded = load_header_text(*ctx, map_path, "BveTs Map ", 2.0);
-    register_source_file(*ctx, loaded);
+    register_source_file_index(*ctx, loaded);
     ctx->rootpath = loaded.root;
     ctx->rootpath_utf8 = path_to_utf8(loaded.root);
     ctx->entry_file_path = loaded.normalized_path;

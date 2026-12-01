@@ -271,21 +271,8 @@ bool App::export_csv_to_directory(const std::filesystem::path& dir, std::string&
 
 #ifndef NDEBUG
 bool App::debug_csv_write_failure_contract() {
-    class FailingBuffer : public std::streambuf {
-    public:
-        explicit FailingBuffer(bool fail_on_flush) : fail_on_flush_(fail_on_flush) {}
-    private:
-        bool fail_on_flush_;
-        std::streamsize xsputn(const char*, std::streamsize count) override {
-            return fail_on_flush_ ? count : 0;
-        }
-        int_type overflow(int_type value) override {
-            return fail_on_flush_ ? traits_type::not_eof(value) : traits_type::eof();
-        }
-        int sync() override { return -1; }
-    };
     for (bool fail_on_flush : {false, true}) {
-        FailingBuffer buffer(fail_on_flush);
+        HeadlessFailingOutputBuffer buffer(fail_on_flush);
         std::ostream out(&buffer);
         if (write_csv_matrix(out, Matrix{{1.0}, 1, 1}, "distance")) return false;
     }
@@ -362,93 +349,16 @@ void App::setup_initial_dockspace(ImGuiID dockspace_id) {
     ImGui::DockBuilderFinish(dockspace_id);
 }
 
-const auto& App::window_visibility_bindings() {
-    static constexpr std::array bindings{
-        std::pair{&WindowVisibilitySettings::show_othertracks_window, &App::show_othertracks_window_},
-        std::pair{&WindowVisibilitySettings::show_station_list_window, &App::show_station_list_window_},
-        std::pair{&WindowVisibilitySettings::show_structures_window, &App::show_structures_window_},
-        std::pair{&WindowVisibilitySettings::show_structures_between_window, &App::show_structures_between_window_},
-        std::pair{&WindowVisibilitySettings::show_structure_models_window, &App::show_structure_models_window_},
-        std::pair{&WindowVisibilitySettings::show_other_trains_window, &App::show_other_trains_window_},
-        std::pair{&WindowVisibilitySettings::show_sound_list_window, &App::show_sound_list_window_},
-        std::pair{&WindowVisibilitySettings::show_sound_3d_list_window, &App::show_sound_3d_list_window_},
-        std::pair{&WindowVisibilitySettings::show_repeaters_window, &App::show_repeaters_window_},
-        std::pair{&WindowVisibilitySettings::show_signal_aspects_window, &App::show_signal_aspects_window_},
-        std::pair{&WindowVisibilitySettings::show_signals_window, &App::show_signals_window_},
-        std::pair{&WindowVisibilitySettings::show_sections_window, &App::show_sections_window_},
-        std::pair{&WindowVisibilitySettings::show_variables_window, &App::show_variables_window_},
-        std::pair{&WindowVisibilitySettings::show_creator_messages_window, &App::show_creator_messages_window_},
-        std::pair{&WindowVisibilitySettings::show_beacons_window, &App::show_beacons_window_},
-        std::pair{&WindowVisibilitySettings::show_irregularities_window, &App::show_irregularities_window_},
-        std::pair{&WindowVisibilitySettings::show_map_sounds_window, &App::show_map_sounds_window_},
-        std::pair{&WindowVisibilitySettings::show_map_sound_3d_window, &App::show_map_sound_3d_window_},
-        std::pair{&WindowVisibilitySettings::show_rolling_noises_window, &App::show_rolling_noises_window_},
-        std::pair{&WindowVisibilitySettings::show_flange_noises_window, &App::show_flange_noises_window_},
-        std::pair{&WindowVisibilitySettings::show_joint_noises_window, &App::show_joint_noises_window_},
-        std::pair{&WindowVisibilitySettings::show_backgrounds_window, &App::show_backgrounds_window_},
-        std::pair{&WindowVisibilitySettings::show_adhesions_window, &App::show_adhesions_window_},
-        std::pair{&WindowVisibilitySettings::show_cab_illuminance_window, &App::show_cab_illuminance_window_},
-        std::pair{&WindowVisibilitySettings::show_fogs_window, &App::show_fogs_window_},
-        std::pair{&WindowVisibilitySettings::show_legacy_fogs_window, &App::show_legacy_fogs_window_},
-        std::pair{&WindowVisibilitySettings::show_lighting_window, &App::show_lighting_window_},
-        std::pair{&WindowVisibilitySettings::show_draw_distances_window, &App::show_draw_distances_window_},
-        std::pair{&WindowVisibilitySettings::show_speed_limits_window, &App::show_speed_limits_window_},
-        std::pair{&WindowVisibilitySettings::show_file_structure_window, &App::show_file_structure_window_},
-        std::pair{&WindowVisibilitySettings::show_console_window, &App::show_console_window_},
-        std::pair{&WindowVisibilitySettings::show_plots_window, &App::show_plots_window_},
-        std::pair{&WindowVisibilitySettings::show_model_preview_window, &App::show_model_preview_window_},
-        std::pair{&WindowVisibilitySettings::show_scene_preview_window, &App::show_scene_preview_window_},
-    };
-    return bindings;
-}
-
-WindowVisibilitySettings App::current_window_visibility() const {
-    WindowVisibilitySettings visibility;
-    for (const auto& [stored, live] : window_visibility_bindings()) visibility.*stored = this->*live;
-    return visibility;
+const WindowVisibilitySettings& App::current_window_visibility() const {
+    return window_visibility_;
 }
 
 void App::apply_window_visibility_settings(const WindowVisibilitySettings& visibility) {
-    for (const auto& [stored, live] : window_visibility_bindings()) this->*live = visibility.*stored;
-}
-
-const auto& App::view_2d_bindings() {
-    static constexpr std::array bindings{
-        std::pair{&View2DSettings::show_stations, &App::show_stations_},
-        std::pair{&View2DSettings::show_station_names, &App::show_station_names_},
-        std::pair{&View2DSettings::show_station_mileage, &App::show_station_mileage_},
-        std::pair{&View2DSettings::show_gradient_pos, &App::show_gradient_pos_},
-        std::pair{&View2DSettings::show_gradient_values, &App::show_gradient_values_},
-        std::pair{&View2DSettings::show_curve_values, &App::show_curve_values_},
-        std::pair{&View2DSettings::show_curve_gauge_markers, &App::show_curve_gauge_markers_},
-        std::pair{&View2DSettings::show_curve_center_markers, &App::show_curve_center_markers_},
-        std::pair{&View2DSettings::show_curve_function_markers, &App::show_curve_function_markers_},
-        std::pair{&View2DSettings::show_profile_other, &App::show_profile_other_},
-        std::pair{&View2DSettings::show_speedlimits, &App::show_speedlimits_},
-        std::pair{&View2DSettings::show_section_markers, &App::show_section_markers_},
-        std::pair{&View2DSettings::show_irregularity_markers, &App::show_irregularity_markers_},
-        std::pair{&View2DSettings::show_beacon_markers, &App::show_beacon_markers_},
-        std::pair{&View2DSettings::show_pretrain_markers, &App::show_pretrain_markers_},
-        std::pair{&View2DSettings::show_map_sound_markers, &App::show_map_sound_markers_},
-        std::pair{&View2DSettings::show_map_sound_3d_markers, &App::show_map_sound_3d_markers_},
-        std::pair{&View2DSettings::show_rolling_noise_markers, &App::show_rolling_noise_markers_},
-        std::pair{&View2DSettings::show_flange_noise_markers, &App::show_flange_noise_markers_},
-        std::pair{&View2DSettings::show_joint_noise_markers, &App::show_joint_noise_markers_},
-        std::pair{&View2DSettings::show_background_markers, &App::show_background_markers_},
-        std::pair{&View2DSettings::show_adhesion_markers, &App::show_adhesion_markers_},
-        std::pair{&View2DSettings::show_cab_illuminance_markers, &App::show_cab_illuminance_markers_},
-        std::pair{&View2DSettings::show_fog_markers, &App::show_fog_markers_},
-        std::pair{&View2DSettings::show_draw_distance_markers, &App::show_draw_distance_markers_},
-        std::pair{&View2DSettings::show_profile_graph, &App::show_profile_graph_},
-        std::pair{&View2DSettings::show_radius_graph, &App::show_radius_graph_},
-        std::pair{&View2DSettings::show_background_image, &App::bg_show_},
-    };
-    return bindings;
+    window_visibility_ = visibility;
 }
 
 View2DSettings App::current_view_2d_settings() const {
-    View2DSettings view;
-    for (const auto& [stored, live] : view_2d_bindings()) view.*stored = this->*live;
+    View2DSettings view = view_2d_;
     const Mode navigation_mode = mode_ == Mode::Edit || mode_ == Mode::NewAtMileage
         ? previous_navigation_mode_ : mode_;
     view.mode = navigation_mode == Mode::Measure ? 1 : 0;
@@ -457,7 +367,7 @@ View2DSettings App::current_view_2d_settings() const {
 }
 
 void App::apply_view_2d_settings(const View2DSettings& settings) {
-    for (const auto& [stored, live] : view_2d_bindings()) this->*live = settings.*stored;
+    view_2d_ = settings;
     mode_ = normalize_view_2d_mode(settings.mode) == 1 ? Mode::Measure : Mode::Pan;
     switch (normalize_grid_mode(settings.grid_mode)) {
         case 1:
@@ -472,51 +382,28 @@ void App::apply_view_2d_settings(const View2DSettings& settings) {
     }
 }
 
-const auto& App::view_3d_bindings() {
-    static constexpr auto bindings = std::tuple{
-        std::pair{&View3DSettings::show_scene_owntrack_markers, &App::show_scene_owntrack_markers_},
-        std::pair{&View3DSettings::show_scene_current_position_on_plan, &App::show_scene_current_position_on_plan_},
-        std::pair{&View3DSettings::scene_fog_enabled, &App::scene_fog_enabled_},
-        std::pair{&View3DSettings::scene_map_draw_distance_enabled, &App::scene_map_draw_distance_enabled_},
-        std::pair{&View3DSettings::scene_auto_load_on_map_open, &App::scene_auto_load_on_map_open_},
-        std::pair{&View3DSettings::scene_draw_distance_m, &App::scene_draw_distance_m_},
-        std::pair{&View3DSettings::scene_edit_component_size_percent, &App::scene_edit_component_size_percent_},
-        std::pair{&View3DSettings::scene_camera_speed_percent, &App::scene_camera_speed_percent_},
-        std::pair{&View3DSettings::scene_performance_warning_enabled, &App::scene_performance_warning_enabled_},
-        std::pair{&View3DSettings::scene_instance_warning_threshold, &App::scene_instance_warning_threshold_},
-        std::pair{&View3DSettings::scene_instance_critical_warning_threshold, &App::scene_instance_critical_warning_threshold_},
-    };
-    return bindings;
-}
-
-View3DSettings App::current_view_3d_settings() const {
-    View3DSettings view;
-    std::apply([&](const auto&... binding) {
-        ((view.*binding.first = this->*binding.second), ...);
-    }, view_3d_bindings());
-    return view;
+const View3DSettings& App::current_view_3d_settings() const {
+    return view_3d_;
 }
 
 void App::apply_view_3d_settings(const View3DSettings& settings) {
-    std::apply([&](const auto&... binding) {
-        ((this->*binding.second = settings.*binding.first), ...);
-    }, view_3d_bindings());
-    scene_draw_distance_m_ = clamp_scene_draw_distance(scene_draw_distance_m_);
-    scene_edit_component_size_percent_ =
-        clamp_scene_edit_component_size_percent(scene_edit_component_size_percent_);
-    scene_camera_speed_percent_ = std::clamp(scene_camera_speed_percent_,
+    view_3d_ = settings;
+    view_3d_.scene_draw_distance_m = clamp_scene_draw_distance(view_3d_.scene_draw_distance_m);
+    view_3d_.scene_edit_component_size_percent =
+        clamp_scene_edit_component_size_percent(view_3d_.scene_edit_component_size_percent);
+    view_3d_.scene_camera_speed_percent = std::clamp(view_3d_.scene_camera_speed_percent,
         k_min_scene_camera_speed_percent, k_max_scene_camera_speed_percent);
     normalize_scene_instance_warning_thresholds(
-        scene_instance_warning_threshold_, scene_instance_critical_warning_threshold_);
-    apply_scene_draw_distance_to_canvas(scene_draw_distance_m_);
-    apply_scene_edit_component_size_to_canvas(scene_edit_component_size_percent_);
-    apply_scene_fog_effect_to_canvas(scene_fog_enabled_);
-    apply_scene_map_draw_distance_to_canvas(scene_map_draw_distance_enabled_);
-    apply_scene_camera_speed_to_canvas(scene_camera_speed_percent_);
+        view_3d_.scene_instance_warning_threshold, view_3d_.scene_instance_critical_warning_threshold);
+    apply_scene_draw_distance_to_canvas(view_3d_.scene_draw_distance_m);
+    apply_scene_edit_component_size_to_canvas(view_3d_.scene_edit_component_size_percent);
+    apply_scene_fog_effect_to_canvas(view_3d_.scene_fog_enabled);
+    apply_scene_map_draw_distance_to_canvas(view_3d_.scene_map_draw_distance_enabled);
+    apply_scene_camera_speed_to_canvas(view_3d_.scene_camera_speed_percent);
     apply_scene_performance_warning_to_canvas(
-        scene_performance_warning_enabled_,
-        scene_instance_warning_threshold_,
-        scene_instance_critical_warning_threshold_);
+        view_3d_.scene_performance_warning_enabled,
+        view_3d_.scene_instance_warning_threshold,
+        view_3d_.scene_instance_critical_warning_threshold);
 }
 
 void App::apply_scene_draw_distance_to_canvas(int distance_m) {
@@ -558,26 +445,26 @@ void App::apply_scene_performance_warning_to_canvas(bool enabled,
 }
 
 void App::sync_scene_settings_dialog_state_from_current() {
-    pending_scene_draw_distance_m_ = scene_draw_distance_m_;
-    scene_draw_distance_before_dialog_m_ = scene_draw_distance_m_;
-    pending_scene_edit_component_size_percent_ = scene_edit_component_size_percent_;
-    scene_edit_component_size_before_dialog_percent_ = scene_edit_component_size_percent_;
-    pending_scene_camera_speed_percent_ = scene_camera_speed_percent_;
-    scene_camera_speed_percent_before_dialog_ = scene_camera_speed_percent_;
-    pending_scene_fog_enabled_ = scene_fog_enabled_;
-    scene_fog_enabled_before_dialog_ = scene_fog_enabled_;
-    pending_scene_map_draw_distance_enabled_ = scene_map_draw_distance_enabled_;
-    scene_map_draw_distance_enabled_before_dialog_ = scene_map_draw_distance_enabled_;
-    pending_scene_auto_load_on_map_open_ = scene_auto_load_on_map_open_;
-    scene_auto_load_on_map_open_before_dialog_ = scene_auto_load_on_map_open_;
-    pending_scene_performance_warning_enabled_ = scene_performance_warning_enabled_;
-    scene_performance_warning_enabled_before_dialog_ = scene_performance_warning_enabled_;
-    pending_scene_instance_warning_threshold_ = scene_instance_warning_threshold_;
-    scene_instance_warning_threshold_before_dialog_ = scene_instance_warning_threshold_;
+    pending_scene_draw_distance_m_ = view_3d_.scene_draw_distance_m;
+    scene_draw_distance_before_dialog_m_ = view_3d_.scene_draw_distance_m;
+    pending_scene_edit_component_size_percent_ = view_3d_.scene_edit_component_size_percent;
+    scene_edit_component_size_before_dialog_percent_ = view_3d_.scene_edit_component_size_percent;
+    pending_scene_camera_speed_percent_ = view_3d_.scene_camera_speed_percent;
+    scene_camera_speed_percent_before_dialog_ = view_3d_.scene_camera_speed_percent;
+    pending_scene_fog_enabled_ = view_3d_.scene_fog_enabled;
+    scene_fog_enabled_before_dialog_ = view_3d_.scene_fog_enabled;
+    pending_scene_map_draw_distance_enabled_ = view_3d_.scene_map_draw_distance_enabled;
+    scene_map_draw_distance_enabled_before_dialog_ = view_3d_.scene_map_draw_distance_enabled;
+    pending_scene_auto_load_on_map_open_ = view_3d_.scene_auto_load_on_map_open;
+    scene_auto_load_on_map_open_before_dialog_ = view_3d_.scene_auto_load_on_map_open;
+    pending_scene_performance_warning_enabled_ = view_3d_.scene_performance_warning_enabled;
+    scene_performance_warning_enabled_before_dialog_ = view_3d_.scene_performance_warning_enabled;
+    pending_scene_instance_warning_threshold_ = view_3d_.scene_instance_warning_threshold;
+    scene_instance_warning_threshold_before_dialog_ = view_3d_.scene_instance_warning_threshold;
     pending_scene_instance_critical_warning_threshold_ =
-        scene_instance_critical_warning_threshold_;
+        view_3d_.scene_instance_critical_warning_threshold;
     scene_instance_critical_warning_threshold_before_dialog_ =
-        scene_instance_critical_warning_threshold_;
+        view_3d_.scene_instance_critical_warning_threshold;
 }
 
 bool App::scene_settings_preview_differs_from_dialog_baseline() const {
@@ -613,15 +500,15 @@ void App::restore_scene_settings_preview() {
         scene_instance_warning_threshold_before_dialog_;
     pending_scene_instance_critical_warning_threshold_ =
         scene_instance_critical_warning_threshold_before_dialog_;
-    apply_scene_draw_distance_to_canvas(scene_draw_distance_m_);
-    apply_scene_edit_component_size_to_canvas(scene_edit_component_size_percent_);
-    apply_scene_camera_speed_to_canvas(scene_camera_speed_percent_);
-    apply_scene_fog_effect_to_canvas(scene_fog_enabled_);
-    apply_scene_map_draw_distance_to_canvas(scene_map_draw_distance_enabled_);
+    apply_scene_draw_distance_to_canvas(view_3d_.scene_draw_distance_m);
+    apply_scene_edit_component_size_to_canvas(view_3d_.scene_edit_component_size_percent);
+    apply_scene_camera_speed_to_canvas(view_3d_.scene_camera_speed_percent);
+    apply_scene_fog_effect_to_canvas(view_3d_.scene_fog_enabled);
+    apply_scene_map_draw_distance_to_canvas(view_3d_.scene_map_draw_distance_enabled);
     apply_scene_performance_warning_to_canvas(
-        scene_performance_warning_enabled_,
-        scene_instance_warning_threshold_,
-        scene_instance_critical_warning_threshold_);
+        view_3d_.scene_performance_warning_enabled,
+        view_3d_.scene_instance_warning_threshold,
+        view_3d_.scene_instance_critical_warning_threshold);
 }
 
 void App::capture_runtime_settings() {
@@ -782,44 +669,44 @@ void App::render_menu() {
     if (ImGui::BeginMenu(tr("menu.map_info").c_str())) {
         struct MapInfoMenuEntry {
             const char* label_key;
-            bool App::*window_visible;
+            bool WindowVisibilitySettings::*window_visible;
         };
         static constexpr std::array<MapInfoMenuEntry, 35> k_map_info_menu_entries = {{
             {"aux.station", nullptr},
-            {"menu.map_info.station", &App::show_station_list_window_},
+            {"menu.map_info.station", &WindowVisibilitySettings::show_station_list_window},
             {"aux.scenery", nullptr},
-            {"menu.map_info.structures", &App::show_structures_window_},
-            {"menu.map_info.structures_put_between", &App::show_structures_between_window_},
-            {"menu.map_info.structure_models", &App::show_structure_models_window_},
-            {"menu.map_info.repeaters", &App::show_repeaters_window_},
-            {"menu.map_info.other_trains", &App::show_other_trains_window_},
+            {"menu.map_info.structures", &WindowVisibilitySettings::show_structures_window},
+            {"menu.map_info.structures_put_between", &WindowVisibilitySettings::show_structures_between_window},
+            {"menu.map_info.structure_models", &WindowVisibilitySettings::show_structure_models_window},
+            {"menu.map_info.repeaters", &WindowVisibilitySettings::show_repeaters_window},
+            {"menu.map_info.other_trains", &WindowVisibilitySettings::show_other_trains_window},
             {"aux.track_geometry", nullptr},
-            {"menu.map_info.othertracks", &App::show_othertracks_window_},
-            {"menu.map_info.irregularities", &App::show_irregularities_window_},
-            {"menu.map_info.adhesions", &App::show_adhesions_window_},
+            {"menu.map_info.othertracks", &WindowVisibilitySettings::show_othertracks_window},
+            {"menu.map_info.irregularities", &WindowVisibilitySettings::show_irregularities_window},
+            {"menu.map_info.adhesions", &WindowVisibilitySettings::show_adhesions_window},
             {"aux.signal", nullptr},
-            {"menu.map_info.signal_aspects", &App::show_signal_aspects_window_},
-            {"menu.map_info.signals", &App::show_signals_window_},
-            {"menu.map_info.sections", &App::show_sections_window_},
-            {"menu.map_info.beacons", &App::show_beacons_window_},
-            {"menu.map_info.speed_limits", &App::show_speed_limits_window_},
+            {"menu.map_info.signal_aspects", &WindowVisibilitySettings::show_signal_aspects_window},
+            {"menu.map_info.signals", &WindowVisibilitySettings::show_signals_window},
+            {"menu.map_info.sections", &WindowVisibilitySettings::show_sections_window},
+            {"menu.map_info.beacons", &WindowVisibilitySettings::show_beacons_window},
+            {"menu.map_info.speed_limits", &WindowVisibilitySettings::show_speed_limits_window},
             {"aux.sound", nullptr},
-            {"menu.map_info.sound_files", &App::show_sound_list_window_},
-            {"menu.map_info.sound_3d_files", &App::show_sound_3d_list_window_},
-            {"menu.map_info.map_sounds", &App::show_map_sounds_window_},
-            {"menu.map_info.map_sound_3d", &App::show_map_sound_3d_window_},
-            {"menu.map_info.rolling_noises", &App::show_rolling_noises_window_},
-            {"menu.map_info.flange_noises", &App::show_flange_noises_window_},
-            {"menu.map_info.joint_noises", &App::show_joint_noises_window_},
+            {"menu.map_info.sound_files", &WindowVisibilitySettings::show_sound_list_window},
+            {"menu.map_info.sound_3d_files", &WindowVisibilitySettings::show_sound_3d_list_window},
+            {"menu.map_info.map_sounds", &WindowVisibilitySettings::show_map_sounds_window},
+            {"menu.map_info.map_sound_3d", &WindowVisibilitySettings::show_map_sound_3d_window},
+            {"menu.map_info.rolling_noises", &WindowVisibilitySettings::show_rolling_noises_window},
+            {"menu.map_info.flange_noises", &WindowVisibilitySettings::show_flange_noises_window},
+            {"menu.map_info.joint_noises", &WindowVisibilitySettings::show_joint_noises_window},
             {"aux.effects", nullptr},
-            {"menu.map_info.backgrounds", &App::show_backgrounds_window_},
-            {"menu.map_info.cab_illuminance", &App::show_cab_illuminance_window_},
-            {"menu.map_info.fogs", &App::show_fogs_window_},
-            {"menu.map_info.legacy_fogs", &App::show_legacy_fogs_window_},
-            {"menu.map_info.lighting", &App::show_lighting_window_},
-            {"menu.map_info.draw_distances", &App::show_draw_distances_window_},
+            {"menu.map_info.backgrounds", &WindowVisibilitySettings::show_backgrounds_window},
+            {"menu.map_info.cab_illuminance", &WindowVisibilitySettings::show_cab_illuminance_window},
+            {"menu.map_info.fogs", &WindowVisibilitySettings::show_fogs_window},
+            {"menu.map_info.legacy_fogs", &WindowVisibilitySettings::show_legacy_fogs_window},
+            {"menu.map_info.lighting", &WindowVisibilitySettings::show_lighting_window},
+            {"menu.map_info.draw_distances", &WindowVisibilitySettings::show_draw_distances_window},
             {"aux.other", nullptr},
-            {"menu.map_info.variables", &App::show_variables_window_},
+            {"menu.map_info.variables", &WindowVisibilitySettings::show_variables_window},
         }};
         bool has_category = false;
         for (const MapInfoMenuEntry& entry : k_map_info_menu_entries) {
@@ -837,62 +724,62 @@ void App::render_menu() {
                     focus_scenario_file_next_ = true;
                 }
             }
-            bool& window_visible = this->*entry.window_visible;
+            bool& window_visible = window_visibility_.*entry.window_visible;
             ImGui::MenuItem(tr(entry.label_key).c_str(), nullptr, &window_visible);
         }
         ImGui::EndMenu();
     }
     auto render_aux_info_menu_items = [&]() {
         ImGui::MenuItem(tr("aux.station").c_str(), nullptr, false, false);
-        ImGui::MenuItem(tr("chk.station_pos").c_str(), nullptr, &show_stations_);
-        ImGui::MenuItem(tr("chk.station_name").c_str(), nullptr, &show_station_names_);
-        ImGui::MenuItem(tr("chk.station_mileage").c_str(), nullptr, &show_station_mileage_);
+        ImGui::MenuItem(tr("chk.station_pos").c_str(), nullptr, &view_2d_.show_stations);
+        ImGui::MenuItem(tr("chk.station_name").c_str(), nullptr, &view_2d_.show_station_names);
+        ImGui::MenuItem(tr("chk.station_mileage").c_str(), nullptr, &view_2d_.show_station_mileage);
         ImGui::Separator();
         ImGui::MenuItem(tr("aux.track_geometry").c_str(), nullptr, false, false);
-        ImGui::MenuItem(tr("chk.gradient_pos").c_str(), nullptr, &show_gradient_pos_);
-        ImGui::MenuItem(tr("chk.gradient_val").c_str(), nullptr, &show_gradient_values_);
-        ImGui::MenuItem(tr("chk.curve_val").c_str(), nullptr, &show_curve_values_);
+        ImGui::MenuItem(tr("chk.gradient_pos").c_str(), nullptr, &view_2d_.show_gradient_pos);
+        ImGui::MenuItem(tr("chk.gradient_val").c_str(), nullptr, &view_2d_.show_gradient_values);
+        ImGui::MenuItem(tr("chk.curve_val").c_str(), nullptr, &view_2d_.show_curve_values);
         ImGui::MenuItem(tr("chk.curve_gauge_markers").c_str(), nullptr,
-                        &show_curve_gauge_markers_);
+                        &view_2d_.show_curve_gauge_markers);
         ImGui::MenuItem(tr("chk.curve_center_markers").c_str(), nullptr,
-                        &show_curve_center_markers_);
+                        &view_2d_.show_curve_center_markers);
         ImGui::MenuItem(tr("chk.curve_function_markers").c_str(), nullptr,
-                        &show_curve_function_markers_);
-        ImGui::MenuItem(tr("chk.irregularity_markers").c_str(), nullptr, &show_irregularity_markers_);
-        ImGui::MenuItem(tr("chk.adhesion_markers").c_str(), nullptr, &show_adhesion_markers_);
+                        &view_2d_.show_curve_function_markers);
+        ImGui::MenuItem(tr("chk.irregularity_markers").c_str(), nullptr, &view_2d_.show_irregularity_markers);
+        ImGui::MenuItem(tr("chk.adhesion_markers").c_str(), nullptr, &view_2d_.show_adhesion_markers);
         ImGui::Separator();
         ImGui::MenuItem(tr("aux.signal").c_str(), nullptr, false, false);
-        ImGui::MenuItem(tr("chk.speedlimit").c_str(), nullptr, &show_speedlimits_);
+        ImGui::MenuItem(tr("chk.speedlimit").c_str(), nullptr, &view_2d_.show_speedlimits);
         ImGui::MenuItem(tr("chk.section_markers").c_str(), nullptr,
-                        &show_section_markers_);
-        ImGui::MenuItem(tr("chk.beacon_markers").c_str(), nullptr, &show_beacon_markers_);
-        ImGui::MenuItem(tr("chk.pretrain_markers").c_str(), nullptr, &show_pretrain_markers_);
+                        &view_2d_.show_section_markers);
+        ImGui::MenuItem(tr("chk.beacon_markers").c_str(), nullptr, &view_2d_.show_beacon_markers);
+        ImGui::MenuItem(tr("chk.pretrain_markers").c_str(), nullptr, &view_2d_.show_pretrain_markers);
         ImGui::Separator();
         ImGui::MenuItem(tr("aux.sound").c_str(), nullptr, false, false);
-        ImGui::MenuItem(tr("chk.map_sound_markers").c_str(), nullptr, &show_map_sound_markers_);
-        ImGui::MenuItem(tr("chk.map_sound_3d_markers").c_str(), nullptr, &show_map_sound_3d_markers_);
-        ImGui::MenuItem(tr("chk.rolling_noise_markers").c_str(), nullptr, &show_rolling_noise_markers_);
-        ImGui::MenuItem(tr("chk.flange_noise_markers").c_str(), nullptr, &show_flange_noise_markers_);
-        ImGui::MenuItem(tr("chk.joint_noise_markers").c_str(), nullptr, &show_joint_noise_markers_);
+        ImGui::MenuItem(tr("chk.map_sound_markers").c_str(), nullptr, &view_2d_.show_map_sound_markers);
+        ImGui::MenuItem(tr("chk.map_sound_3d_markers").c_str(), nullptr, &view_2d_.show_map_sound_3d_markers);
+        ImGui::MenuItem(tr("chk.rolling_noise_markers").c_str(), nullptr, &view_2d_.show_rolling_noise_markers);
+        ImGui::MenuItem(tr("chk.flange_noise_markers").c_str(), nullptr, &view_2d_.show_flange_noise_markers);
+        ImGui::MenuItem(tr("chk.joint_noise_markers").c_str(), nullptr, &view_2d_.show_joint_noise_markers);
         ImGui::Separator();
         ImGui::MenuItem(tr("aux.effects").c_str(), nullptr, false, false);
-        ImGui::MenuItem(tr("chk.background_markers").c_str(), nullptr, &show_background_markers_);
-        ImGui::MenuItem(tr("chk.cab_illuminance_markers").c_str(), nullptr, &show_cab_illuminance_markers_);
-        ImGui::MenuItem(tr("chk.fog_markers").c_str(), nullptr, &show_fog_markers_);
-        ImGui::MenuItem(tr("chk.draw_distance_markers").c_str(), nullptr, &show_draw_distance_markers_);
+        ImGui::MenuItem(tr("chk.background_markers").c_str(), nullptr, &view_2d_.show_background_markers);
+        ImGui::MenuItem(tr("chk.cab_illuminance_markers").c_str(), nullptr, &view_2d_.show_cab_illuminance_markers);
+        ImGui::MenuItem(tr("chk.fog_markers").c_str(), nullptr, &view_2d_.show_fog_markers);
+        ImGui::MenuItem(tr("chk.draw_distance_markers").c_str(), nullptr, &view_2d_.show_draw_distance_markers);
         ImGui::Separator();
         ImGui::MenuItem(tr("aux.scene_3d").c_str(), nullptr, false, false);
-        if (ImGui::MenuItem(tr("chk.scene_owntrack_markers").c_str(), nullptr, &show_scene_owntrack_markers_)) {
+        if (ImGui::MenuItem(tr("chk.scene_owntrack_markers").c_str(), nullptr, &view_3d_.show_scene_owntrack_markers)) {
             sync_scene_preview_track_visibility();
         }
         ImGui::MenuItem(tr("chk.scene_current_position_on_plan").c_str(), nullptr,
-                        &show_scene_current_position_on_plan_, scene_preview_started_);
+                        &view_3d_.show_scene_current_position_on_plan, scene_preview_started_);
         ImGui::Separator();
         ImGui::MenuItem(tr("aux.other").c_str(), nullptr, false, false);
         ImGui::MenuItem(tr("frame.creator_messages").c_str(), nullptr,
-                        &show_creator_messages_window_);
+                        &window_visibility_.show_creator_messages_window);
         if (ImGui::MenuItem(tr("frame.file_structure_diagram").c_str(), nullptr,
-                            &show_file_structure_window_) && show_file_structure_window_) {
+                            &window_visibility_.show_file_structure_window) && window_visibility_.show_file_structure_window) {
             focus_file_structure_next_ = true;
         }
         const bool can_preview_root = has_model_ && !model_.file_structure.empty() &&
@@ -902,31 +789,31 @@ void App::render_menu() {
             open_text_preview(model_.file_structure.front().absolute_path, true);
         }
         ImGui::EndDisabled();
-        ImGui::MenuItem(tr("chk.console_window").c_str(), nullptr, &show_console_window_);
+        ImGui::MenuItem(tr("chk.console_window").c_str(), nullptr, &window_visibility_.show_console_window);
     };
 
     if (ImGui::BeginMenu(tr("menu.view_2d").c_str())) {
-        if (ImGui::MenuItem(tr("chk.view_2d_window").c_str(), nullptr, &show_plots_window_) && show_plots_window_) {
+        if (ImGui::MenuItem(tr("chk.view_2d_window").c_str(), nullptr, &window_visibility_.show_plots_window) && window_visibility_.show_plots_window) {
             focus_plots_next_ = true;
         }
         ImGui::Separator();
         ImGui::MenuItem(tr("frame.chart_visibility").c_str(), nullptr, false, false);
-        if (ImGui::MenuItem(tr("chk.gradient_graph").c_str(), nullptr, &show_profile_graph_) && show_profile_graph_) reset_profile_axes_next_ = true;
-        if (ImGui::MenuItem(tr("chk.curve_graph").c_str(), nullptr, &show_radius_graph_) && show_radius_graph_) reset_radius_axes_next_ = true;
-        ImGui::MenuItem(tr("chk.gradient_pos").c_str(), nullptr, &show_gradient_pos_);
-        ImGui::MenuItem(tr("chk.gradient_val").c_str(), nullptr, &show_gradient_values_);
-        ImGui::MenuItem(tr("chk.prof_othert").c_str(), nullptr, &show_profile_other_);
+        if (ImGui::MenuItem(tr("chk.gradient_graph").c_str(), nullptr, &view_2d_.show_profile_graph) && view_2d_.show_profile_graph) reset_profile_axes_next_ = true;
+        if (ImGui::MenuItem(tr("chk.curve_graph").c_str(), nullptr, &view_2d_.show_radius_graph) && view_2d_.show_radius_graph) reset_radius_axes_next_ = true;
+        ImGui::MenuItem(tr("chk.gradient_pos").c_str(), nullptr, &view_2d_.show_gradient_pos);
+        ImGui::MenuItem(tr("chk.gradient_val").c_str(), nullptr, &view_2d_.show_gradient_values);
+        ImGui::MenuItem(tr("chk.prof_othert").c_str(), nullptr, &view_2d_.show_profile_other);
         ImGui::Separator();
         ImGui::MenuItem(tr("frame.bgimage").c_str(), nullptr, false, false);
         if (ImGui::MenuItem(tr("button.import_bg").c_str())) {
             std::string p = open_image_dialog();
             if (!p.empty() && load_background_image(p)) {
-                bg_show_ = true;
+                view_2d_.show_background_image = true;
                 sync_pending_background_values();
                 save_current_background_to_history();
             }
         }
-        ImGui::MenuItem(tr("chk.bgimg_show").c_str(), nullptr, &bg_show_);
+        ImGui::MenuItem(tr("chk.bgimg_show").c_str(), nullptr, &view_2d_.show_background_image);
         if (ImGui::MenuItem(tr("button.adjust_bg").c_str())) {
             if (!show_background_adjust_) sync_pending_background_values();
             show_background_adjust_ = true;
@@ -943,9 +830,9 @@ void App::render_menu() {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu(tr("menu.view_3d").c_str())) {
-        ImGui::MenuItem(tr("menu.structure_model_preview").c_str(), nullptr, &show_model_preview_window_);
-        if (ImGui::MenuItem(tr("menu.scene_preview").c_str(), nullptr, &show_scene_preview_window_) &&
-            show_scene_preview_window_) {
+        ImGui::MenuItem(tr("menu.structure_model_preview").c_str(), nullptr, &window_visibility_.show_model_preview_window);
+        if (ImGui::MenuItem(tr("menu.scene_preview").c_str(), nullptr, &window_visibility_.show_scene_preview_window) &&
+            window_visibility_.show_scene_preview_window) {
             focus_scene_preview_next_ = true;
         }
         ImGui::EndMenu();
@@ -1309,9 +1196,9 @@ void App::render_distance_jump_control() {
 }
 
 void App::render_console() {
-    if (!show_console_window_) return;
+    if (!window_visibility_.show_console_window) return;
     std::string title = tr("frame.console") + "###Console";
-    if (!ImGui::Begin(title.c_str(), &show_console_window_)) {
+    if (!ImGui::Begin(title.c_str(), &window_visibility_.show_console_window)) {
         ImGui::End();
         return;
     }

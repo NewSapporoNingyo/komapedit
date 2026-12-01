@@ -356,9 +356,6 @@ void App::rebuild_marker_overlay_cache() {
 
     std::map<std::string, TrackSource> track_sources;
     TrackSource own_source{&model_.own, true};
-    for (const char* key : k_own_track_lookup_aliases) {
-        track_sources.emplace(key, own_source);
-    }
 
     auto append_own_track_edit_markers = [&](const std::vector<TableRow>& rows,
                                              bool gradient) {
@@ -461,29 +458,18 @@ void App::rebuild_marker_overlay_cache() {
     }
 
     auto find_track_source = [&](const std::string& normalized_key) -> const TrackSource* {
+        if (is_own_track_placement_key(normalized_key)) return &own_source;
         const auto it = track_sources.find(normalized_key);
-        return it == track_sources.end() ? nullptr : &it->second;
-    };
-
-    auto sample_registered_track = [&](const TrackSource& source, double distance, bool own_alias)
-        -> std::optional<TrackPoint> {
-        auto sampled = sample_matrix_track_point(
-            *source.points, distance, source.has_theta_column);
-        if (!sampled && source.points != own_source.points && own_alias) {
-            return sample_matrix_track_point(model_.own, distance, true);
-        }
-        return sampled;
+        if (it != track_sources.end()) return &it->second;
+        return is_own_track_lookup_alias(normalized_key) ? &own_source : nullptr;
     };
 
     auto sample_placement_track = [&](const std::string& key, double distance,
                                       double lateral, double forward)
         -> std::optional<TrackPoint> {
-        const std::string normalized_key = normalize_track_lookup_key(key);
-        const TrackSource* source = is_own_track_placement_key(normalized_key)
-            ? &own_source
-            : find_track_source(normalized_key);
-        if (!source) source = &own_source;
-        auto sampled = sample_matrix_track_point(
+        const auto* source = find_track_source(normalize_track_lookup_key(key));
+        if (!source) return std::nullopt;
+        const auto sampled = sample_matrix_track_point(
             *source->points, distance, source->has_theta_column);
         if (!sampled) return std::nullopt;
         return offset_track_point(*sampled, lateral, forward);
@@ -539,7 +525,6 @@ void App::rebuild_marker_overlay_cache() {
             structure_marker_cache_.size()));
     }
 
-    const TrackSource& standard_marker_track = track_sources.at("");
     auto build_standard_markers = [&](const std::vector<TableRow>& rows,
                                       auto& cache,
                                       const std::string& label_key,
@@ -551,7 +536,7 @@ void App::rebuild_marker_overlay_cache() {
                 ? sample_placement_track(
                       table_cell(row, "trackKey"), distance,
                       table_cell_number(row, "x"), table_cell_number(row, "z"))
-                : sample_registered_track(standard_marker_track, distance, true);
+                : sample_matrix_track_point(model_.own, distance, true);
             if (!point) {
                 cache.push_back(std::nullopt);
                 continue;
@@ -709,7 +694,7 @@ void App::rebuild_marker_overlay_cache() {
             const auto normalized_key = normalize_track_lookup_key(definition.track_key);
             const auto* source = find_track_source(normalized_key);
             if (!source) continue;
-            auto point = sample_registered_track(*source, distance, is_own_track_lookup_alias(normalized_key));
+            auto point = sample_matrix_track_point(*source->points, distance, source->has_theta_column);
             if (!point) continue;
 
             PlanOtherTrainStopMarker marker;
@@ -811,8 +796,7 @@ void App::rebuild_marker_overlay_cache() {
         double distance = 0.0;
         std::string track_key;
         std::string edit_id;
-        const TrackSource* track_source;
-        bool own_track_alias = false;
+        const TrackSource* track_source = nullptr;
         double lateral = 0.0;
         double forward = 0.0;
     };
@@ -834,22 +818,11 @@ void App::rebuild_marker_overlay_cache() {
                                double end_distance, const std::string& label) {
         RepeaterOverlayRow& overlay = (*repeaters)[begin.row_index];
 
-        TrackSource segment_source = *begin.track_source;
-        auto source_begin = sample_matrix_track_point(
-            *segment_source.points, begin.distance, segment_source.has_theta_column);
-        auto source_end = sample_matrix_track_point(
-            *segment_source.points, end_distance, segment_source.has_theta_column);
-        if (begin.own_track_alias && !source_begin && !source_end) {
-            segment_source = own_source;
-        }
+        if (!begin.track_source) return;
+        const auto& track = *begin.track_source;
         overlay.segment = build_repeater_segment(
-            segment_source, begin.distance, end_distance,
-            begin.lateral, begin.forward);
-        auto base = std::move(source_end);
-        if (!base && begin.own_track_alias) {
-            base = sample_matrix_track_point(
-                *own_source.points, end_distance, own_source.has_theta_column);
-        }
+            track, begin.distance, end_distance, begin.lateral, begin.forward);
+        const auto base = sample_matrix_track_point(*track.points, end_distance, track.has_theta_column);
         if (base) {
             const TrackPoint point =
                 offset_track_point(*base, begin.lateral, begin.forward);
@@ -873,22 +846,13 @@ void App::rebuild_marker_overlay_cache() {
         begin.forward = table_cell_number(row, "z");
         const std::string normalized_track_key =
             normalize_track_lookup_key(begin.track_key);
-        const bool own_placement_key =
-            is_own_track_placement_key(normalized_track_key);
-        begin.own_track_alias = own_placement_key ||
-            is_own_track_lookup_alias(normalized_track_key);
-        begin.track_source = own_placement_key ? &own_source : find_track_source(normalized_track_key);
-        if (!begin.track_source) {
-            begin.track_source = &own_source;
-        }
-        begin.own_track_alias = begin.own_track_alias && begin.track_source->points != own_source.points;
+        begin.track_source = find_track_source(normalized_track_key);
 
         RepeaterOverlayRow overlay;
-        auto base = sample_matrix_track_point(
-            *begin.track_source->points, begin.distance, begin.track_source->has_theta_column);
-        if (!base && begin.own_track_alias) {
-            base = sample_matrix_track_point(model_.own, begin.distance, true);
-        }
+        const auto base = begin.track_source
+            ? sample_matrix_track_point(*begin.track_source->points, begin.distance,
+                                        begin.track_source->has_theta_column)
+            : std::nullopt;
         if (base) {
             const TrackPoint point = offset_track_point(*base, begin.lateral, begin.forward);
             overlay.begin_marker = make_repeater_marker(

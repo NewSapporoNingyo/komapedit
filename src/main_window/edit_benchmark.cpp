@@ -37,11 +37,6 @@ bool benchmark_contains(const fs::path& root, const fs::path& path) {
 void require_benchmark(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
 }
-struct BenchmarkHandleGuard {
-    void*& handle;
-    ~BenchmarkHandleGuard() { if (handle) kv_free(handle); }
-};
-
 // Independent regular-file copies preserve every relative reference, including
 // model textures. Never create links to the protected originals.
 class BenchmarkCopy {
@@ -106,19 +101,11 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &device, &level, &context)),
                 "hardware Direct3D device creation failed");
         }
-        ImGui::CreateContext();
-        ImPlot::CreateContext();
-        ImGuiIO& io = ImGui::GetIO();
-        if (options.ui_frames) io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
-        io.IniFilename = nullptr;
-        io.DisplaySize = ImVec2(1280, 720);
-        io.DeltaTime = 1.0f / 60.0f;
-        io.Fonts->AddFontDefault();
-        io.Fonts->Build();
+        HeadlessGuiContext gui;
+        if (options.ui_frames) ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_DockingEnable;
 
         LoadResult initial = load_map_worker(options.path, options.unit_distance,
             false, 0, 0, options.unit_distance, LoadModelOptions{true});
-        BenchmarkHandleGuard initial_guard{initial.handle};
         require_benchmark(initial.ok, "input load failed: " + initial.error);
         fs::path source_root = benchmark_path(options.path).parent_path().lexically_normal();
         auto include_path = [&](const std::string& text) {
@@ -136,31 +123,19 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
         for (const auto& row : initial.model.structure_models) include_path(table_cell(row, "resolvedFilePath"));
         for (const auto& row : initial.model.sound_list) include_path(table_cell(row, "resolvedFilePath"));
         protected_sources.emplace(options.path, benchmark_bytes(benchmark_path(options.path)));
-        kv_free(initial.handle);
-        initial.handle = nullptr;
+        initial.handle.reset();
         *out << "copy_source_root=" << wide_to_utf8(source_root.wstring()) << "\n";
         out->flush();
 
         auto run = [&](const std::string& map_path, const fs::path* writable_root, int iteration) {
             LoadResult loaded = load_map_worker(map_path, options.unit_distance,
                 false, 0, 0, options.unit_distance, LoadModelOptions{true});
-            BenchmarkHandleGuard loaded_guard{loaded.handle};
             require_benchmark(loaded.ok, "benchmark load failed: " + loaded.error);
             UserSettings settings;
             settings.language = Language::En;
             App app(device, settings, 1.0f, false, false);
-            app.handle_ = loaded.handle;
-            loaded.handle = nullptr;
-            app.model_ = std::move(loaded.model);
-            app.file_path_ = map_path;
-            app.has_model_ = true;
-            app.edit_mode_enabled_ = true;
-            app.edit_registry_loaded_ = true;
-            app.edit_memory_matches_pending_ledger_ = true;
-            app.unit_distance_ = options.unit_distance;
+            app.adopt_headless_map(loaded, options.unit_distance);
             app.cp_interval_ = options.unit_distance;
-            app.dmin_ = app.model_.default_min;
-            app.dmax_ = app.model_.default_max;
             app.rebuild_marker_overlay_cache();
             app.reset_marker_visibility();
             std::map<std::string, std::string> disk_before;
@@ -172,7 +147,7 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
             auto render = [&]() {
                 ImGui::NewFrame();
                 ImGui::SetNextWindowPos(ImVec2(0, 0));
-                ImGui::SetNextWindowSize(io.DisplaySize);
+                ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
                 ImGui::Begin("EditBenchmark", nullptr, ImGuiWindowFlags_NoSavedSettings);
                 app.scene_preview_canvas_->render_scene_preview(ImVec2(1260, 680));
                 ImGui::End();
@@ -189,7 +164,7 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
             };
             if (options.scene) {
                 app.scene_preview_started_ = true;
-                app.show_scene_preview_window_ = true;
+                app.window_visibility_.show_scene_preview_window = true;
                 app.scene_preview_canvas_->set_scene_window(100, 1200);
                 ImGui::NewFrame();
                 app.rebuild_scene_preview(false, false);
@@ -411,7 +386,6 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
             require_benchmark(app.pending_edit_changes_.empty(), "Revert retained ledger");
             LoadResult reloaded = load_map_worker(map_path, options.unit_distance, false, 0, 0,
                 options.unit_distance, LoadModelOptions{true});
-            BenchmarkHandleGuard reloaded_guard{reloaded.handle};
             require_benchmark(reloaded.ok, "fresh reload failed");
             require_benchmark(reloaded.model.structures.size() == app.model_.structures.size(), "reload row count mismatch");
             for (const char* kind : {"structure.put", "repeater", "curve", "gradient", "otherTrack.change"}) {
@@ -468,16 +442,10 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
         const std::string fixture_name = wide_to_utf8(fixture_path.wstring());
         LoadResult fixture_load = load_map_worker(fixture_name, options.unit_distance,
             false, 0, 0, options.unit_distance, LoadModelOptions{true});
-        BenchmarkHandleGuard fixture_guard{fixture_load.handle};
         require_benchmark(fixture_load.ok, "refresh fixture load failed");
         UserSettings fixture_settings;
         App fixture_app(nullptr, fixture_settings, 1.0f, false, false);
-        fixture_app.handle_ = fixture_load.handle;
-        fixture_load.handle = nullptr;
-        fixture_app.model_ = std::move(fixture_load.model);
-        fixture_app.file_path_ = fixture_name;
-        fixture_app.has_model_ = fixture_app.edit_mode_enabled_ = fixture_app.edit_registry_loaded_ = true;
-        fixture_app.edit_memory_matches_pending_ledger_ = true;
+        fixture_app.adopt_headless_map(fixture_load, options.unit_distance);
         const auto fixture_check = [&](bool condition, const char* message) {
             if (!condition) {
                 std::lock_guard<std::mutex> lock(fixture_app.log_mutex_);
@@ -660,7 +628,26 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
         drain_queue();
         fixture_check(radius_is(440.0) && fixture_app.map_edit_history_.empty() &&
             benchmark_bytes(fixture_path) == saved_source, "obsolete candidate reached publication");
-        *out << "hot_edit_queue_contract=PASS debounce history branch validation mileage save_wait save_failure generation\n";
+        submit_radius("460");
+        drain_queue();
+        void* const working_handle = fixture_app.handle_;
+        const auto history_cursor = fixture_app.map_edit_history_cursor_;
+        fixture_app.debug_fail_map_commit_start_ = true;
+        fixture_app.queued_document_save_ = PendingEditUiOperation::Save;
+        drain_queue();
+        fixture_check(working_handle && fixture_app.handle_ == working_handle &&
+            radius_is(460.0) && fixture_app.has_pending_edits() &&
+            fixture_app.map_edit_history_cursor_ == history_cursor &&
+            !fixture_app.active_map_edit_ && !fixture_app.queued_document_save_ &&
+            benchmark_bytes(fixture_path) == saved_source,
+            "Save launch failure lost the working copy or edit history");
+        fixture_app.queued_document_save_ = PendingEditUiOperation::Save;
+        drain_queue();
+        fixture_check(radius_is(460.0) && !fixture_app.has_pending_edits() &&
+            fixture_app.map_edit_history_.empty() &&
+            benchmark_bytes(fixture_path).find("Curve.Begin(460)") != std::string::npos,
+            "Save retry after launch failure failed");
+        *out << "hot_edit_queue_contract=PASS debounce history branch validation mileage save_wait save_failure generation launch_retry\n";
         };
         if (options.ui_frames) {
             for (int iteration = 0; iteration < options.repeat; ++iteration) run(options.path, nullptr, iteration);
@@ -692,8 +679,6 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
              << " median_ms=" << values[values.size() / 2] << " p95_ms=" << values[p95]
              << " max_ms=" << values.back() << "\n";
     }
-    if (ImPlot::GetCurrentContext()) ImPlot::DestroyContext();
-    if (ImGui::GetCurrentContext()) ImGui::DestroyContext();
     release_com(context);
     release_com(device);
     if (SUCCEEDED(apartment)) CoUninitialize();

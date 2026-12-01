@@ -113,7 +113,7 @@ ctest --test-dir build --output-on-failure
 | 地圖狀態 | `maploader_internal.h`：`MapContext`、剖析列、原始碼範圍、Include 堆疊、編輯引用、報告與計時 |
 | 剖析 | `maploader_core.cpp`、`maploader_parser.cpp`、`text_decoder.cpp/.h`：陳述式、值、Include、變數、編碼、原始碼錨點、唯一性檢查 |
 | 場景剖析與直接儲存 | `scenario_route.cpp/.h`：BVE 檔案類型探測、完整官方 Scenario 快照剖析、原始碼安全的直接儲存與 `Route` 候選剖析，支撐「從場景檔案開啟地圖」 |
-| 幾何 | `maploader_geometry.cpp`：自/其他軌道幾何、重定位、曲線、坡度、放置緩衝區與場景控制點 |
+| 幾何 | `maploader_geometry.cpp`, `src/shared/own_track_geometry.cpp/.h`, `src/shared/track_event_cursor.h` |
 | 識別資訊與快照 | `maploader_identity.cpp`、`maploader_snapshot.cpp`、`maploader_semantic.cpp`：穩定 ID、強型別快照、修訂、比較與指紋 |
 | 編輯 | `maploader_edits.cpp`：試跑、記憶體套用、直接套用、提交、重設、原始碼修補、編碼感知寫回與距離調整；Include 陳述式支援受限的路徑參數更新，經新舊子樹遮罩的完整重新剖析驗證 |
 | 共用關聯 | `include/repeater_linkage.h`、`include/own_track_transition_linkage.h`：Repeater 鏈與曲線/坡度過渡配對 |
@@ -123,7 +123,8 @@ ctest --test-dir build --output-on-failure
 | 主視窗 | `gui_kme.cpp`、`kme.h` 及職責明確的 `src/main_window/` 模組：App 狀態協調、Win32/D3D11 啟動、通用工具/背景圖、快照資料填入/載入、編輯/距離/Inspector/清單草稿/新增檔案/新增元素工作流程、對話方塊/UI、場景預覽與無頭入口。新增檔案算繪位於 `new_element_wizard.cpp`，本文/對話方塊輔助位於 `app_dialogs.cpp`，延遲建立位於 `element_inspector_data.cpp`，工作流程契約位於 `headless_entrypoints.cpp` |
 | 執行階段/設定 | `app_settings.cpp/.h`、`runtime_paths.cpp/.h`、`maploader_runtime.cpp`：INI、相對執行檔路徑、DLL 載入、精確 API 檢查 |
 | 原始碼工具 | `file_structure_diagram.cpp`、`text_preview.cpp`：Include 圖、工作副本預覽、原始碼操作（更換 Include 檔案、解除引用）與距離邊界選擇 |
-| Debug 驗證 | `debug_headless.cpp/.h`、`headless_entrypoints.cpp`、`edit_benchmark.cpp`、`src/table/datatable_benchmark.cpp`、`touch_input.cpp/.h`：參數剖析、無介面契約、正式工作流程、編輯與表格快取基準、攝影機傳遞、查詢、觸控、編輯與檔案建立檢查 |
+| 觸控輸入 | `touch_input.cpp/.h` · Win32 觸控訊息與 ImGui 手勢 |
+| Debug 驗證 | `debug_headless.cpp/.h`、`headless_entrypoints.cpp`、`edit_benchmark.cpp`、`src/table/datatable_benchmark.cpp`：參數剖析、無介面契約、正式工作流程、編輯與表格快取基準、攝影機傳遞、查詢、觸控、編輯與檔案建立檢查 |
 | 二維檢視 | `src/canvas2d/canvas2D.cpp`：平面/profile 資料、快取化的 `Curve.Interpolate` 端點標記資料填入與平面繪製編排；`canvas2d_view_state.cpp/.h`：平移/縮放/旋轉和座標轉換；`canvas2d_marker_cache.cpp/.h`：軌道取樣與 marker/Repeater 疊加快取；`canvas2d_interaction.cpp/.h`：測量/marker 命中、上下文目標/動作和原始碼對應；`canvas2d_background.cpp/.h`：圖片座標、繪製和兩點對齊；`canvas2d_primitives.cpp/.h`：螢幕變換、裁剪折線、網格、比例尺和標記繪製；`profile_plots.cpp`：縱斷面與半徑圖表 |
 | 三維檢視 | `include/canvas3D.h` 與 `src/canvas3d/canvas3D.cpp`：公開預覽介面和薄委託；私有 `canvas3d_impl.h` 狀態及按職責劃分的 `canvas3d_*.cpp` 實作，詳見下文三維模組表；`scene_track_sampling.cpp/.h` 與 `scene_route_overlay.cpp/.h`：CPU 取樣和純路線資訊格式化 |
 | 表格/導覽 | 按功能劃分的 `src/table/datatable*.cpp`、`datatable_internal.h` 與 `table_navigation.cpp`：共用儲存格/欄、單一快取資料填入、查詢、資源清單列內編輯、路線/效果/Scenario 視窗、Debug 基準及列/平面/場景導覽 |
@@ -224,18 +225,22 @@ ctest --test-dir build --output-on-failure
 #### `src/maploader/text_decoder.h`
 
 - 宣告 UTF-8 與 `std::filesystem::path` 的雙向轉換、二進位讀取、UTF-16/字碼頁解碼、BOM/首行檢測和編碼感知寫回。
-- `FileOpenFailureKind` 區分不存在、權限、目錄和一般開啟失敗，使剖析器與模型載入器可產生一致診斷。寫回函式接收目標編碼與 BOM 資訊，並在字元不可表示時失敗。
+- `FileOpenFailureKind` 區分檔案缺失、檔案存在但無法開啟及檔案狀態未知。寫回接收目標編碼與 BOM，遇到無法表示的字元時回報錯誤。
 
 #### `src/maploader/text_decoder.cpp`
 
 - `classify_file_open_failure()`、`file_open_failure_message()` 和 `read_binary_file()` 負責可靠讀取及 Windows 錯誤分類；`path_to_utf8()`、`utf8_to_wide()`、`wide_to_utf8()`、`path_from_utf8()`、`join_utf8_path()` 隔離 Win32 寬字元路徑細節。
-- `decode_codepage()` 在 Windows 使用嚴格/寬鬆字碼頁轉換；非 Windows 分支給出受限備援。`append_utf8_codepoint()` 與 `decode_utf16()` 手動處理端序、代理字元組和無效序列。
+- `decode_codepage()` 使用 Windows 字碼頁。UTF-8 解碼執行嚴格檢查，路線載入保留 CP932 相容重試與警告。`utf8_path_to_wide()` 拒絕無效的 UTF-8 路徑。`decode_utf16()` 處理位元組順序及代理對。
 - `decode_text_bytes()` 按宣告編碼/BOM 選擇 UTF-8、UTF-16 或 CP932 路徑；`first_line_ascii()` 和 `has_utf8_bom()` 支援在完整解碼前識別地圖頭。
 - `append_utf16_bytes()` 與 `encode_text_for_writeback()` 將 UTF-8 工作副本轉回原編碼並保留 BOM；字元無法表示時擲出錯誤。
 
+#### `src/maploader/maploader_tasks.h`
+
+`maploader_tasks.h` 限制解析與幾何任務的並行數。槽位用完時延後執行。任務啟動失敗會歸還槽位並回報錯誤。
+
 #### `src/maploader/maploader_core.cpp`
 
-- **任務、時間和純量輔助函式**：`try_acquire_maploader_task_slot()`/`release_maploader_task_slot()` 控制載入並行；`ActiveTimingScope` 記錄總活動時間；`ascii_lower()`、trim、`parse_finite_number()`、`canonical_number()`、版本/編碼頭剖析提供統一純量規則。
+- **時間和純量輔助函式**：`ActiveTimingScope` 記錄總活動時間；`ascii_lower()`、trim、`parse_finite_number()`、`canonical_number()`、版本/編碼頭剖析提供統一純量規則。
 - **文字載入**：`build_line_starts()`、`detect_newline()`、`make_loaded_header_text()`、兩個 `load_header_text()` 多載把原始位元組變成帶編碼、換行和本文位置資訊的 `LoadedText`，並優先讀取記憶體覆蓋。
 - **Value/key 轉換**：`as_number()`、`as_text()`、`key_text()`、`track_key_display_text()`、`track_key_from_display_text()` 和 CSV/INI 欄位輔助函式統一剖析器、表格語意和編輯文字表示。
 - **原始碼註冊與定位**：`normalized_source_path/key()`、`current_source_text()`、`register_source_file_index()`、Include 堆疊和 invocation key intern 函式去除重複原始碼識別資訊；`line_column_for_body_pos()`、`make_source_span()` 把本文偏移轉換為穩定實體錨點。
@@ -243,29 +248,34 @@ ctest --test-dir build --output-on-failure
 - **清單列原始碼區塊**：`add_loaded_line_statement()`、`extend_loaded_line_statement()` 為 CSV/list 實體列建立可編輯陳述式；`parse_signal_aspect_source_values()` 和欄位名輔助函式保留可變佈景 key 欄及 glare 列形狀。
 - **相依項與狀態更新**：`value_equal()`、變數讀寫記錄、`log_load_timing()` 支援語意驗證和效能記錄；`add_controlpoint()`、`set_distance()`、`put_own()`、`ensure_othertrack()`、`put_other()` 是 parser dispatch 寫入軌道事件狀態的統一入口。
 
+Map 運算式透過 `as_number()` 轉換運算元。數字編輯欄位使用 `parse_finite_number()` 驗證完整欄位的有限數值。
+
 #### `src/maploader/maploader_parser.cpp`
 
 - **詞法/陳述式迴圈**：`Parser::parse()` 驅動整檔案；`eof()`、`peek()`、`skip()`、`accept()`、`expect()` 處理空白、註解和標點；診斷函式記錄位置並在 `finish_statement()`/`synchronize_statement()` 中恢復到下一條陳述式。
 - **物件、函式與運算式**：`parse_label()`、`parse_variable_name()`、`parse_map_object()`、`parse_map_function()`、`parse_map_args()` 建構 `MapObject`/`MapFunction`；`parse_expression()`、`parse_prefix()`、`parse_primary()`、`apply_binary()`、`call_function()` 實作優先順序、變數、字串、數值和受支援數學函式。
 - **Include 流程**：`include_path_is_simple_string()` 檢查預覽路徑；`make_child_seed()` 繼承普通變數和 Include 識別資訊，並以零里程、空距離運算式建立子上下文。`parse_include_context()` 支援平行剖析；`queue_include()`、`flush_pending_includes()` 按原順序合併原始碼、診斷、事件和變數寫入，保留父檔案里程，並在變數相依項過期時重剖析。隨機引擎由處理程序工作階段種子、原始碼路徑和 Include 詞法順序派生，重剖析沿用排隊時的種子，使 Preview/Edit 載入及工作副本重剖析能夠重現未修改的 `rand()` 呼叫。
 - **語法驗證與總分派**：`method_rules()` 是方法參數個數/空值規則表；`object_path()`、`validate_statement()` 形成一般語法門；`dispatch()` 再按頂層物件路由到專用函式。`record_deferred_semantics()` 記錄需要等資源清單全部讀完後才可驗證的 key。
-- **自軌道與其他軌道**：`dispatch_curve()`、`dispatch_gradient()`、`dispatch_legacy()` 記錄曲線、坡度和舊式事件；`dispatch_track()`、`setposition_interpolate()`、`track_position()` 記錄其他軌道位置、內插、軌距、中心和超高事件。
+- **自軌道與其他軌道**：`dispatch_curve()`、`dispatch_gradient()`、`dispatch_legacy()` 記錄曲線、坡度和舊式事件；`dispatch_track()`、`put_track_position()`、`track_position()` 記錄其他軌道位置、內插、軌距、中心和超高事件。
 - **資源清單**：`load_resource_list()` 與 `record_resource_list_load()` 儲存 Load 的原運算式、求值路徑和原始碼識別資訊；`parse_station_list()`、`parse_structure_list()`、`parse_signal_aspect_list()`、`parse_sound_list()` 把實體清單列轉成強型別且可回寫的記錄；`parse_other_train_file()` 讀取其他列車檔案。
 - **地圖元素分派**：`dispatch_station/speedlimit/section/signal/beacon/pretrain/structure/sound/train/repeater/irregularity/background/adhesion/cab_illuminance/fog/draw_distance()` 及三個 noise 分派函式，檢查方法形狀、讀取參數並追加對應列；`add_other_train_definition()` 統一 Train 定義登記。
 - **剖析後診斷**：`validate_unique_preview_statements()` 檢查重複 Load/Enable；`append_transition_diagnostics()` 檢查過渡配對；`append_deferred_key_diagnostics()` 檢查資源 key。車站使用到達/出發音效時，`append_station_sound_load_order_diagnostic()` 檢查 `Sound.Load` 是否早於 `Station.Load`，異常順序作為英文 `[WARN]` 輸出：同檔案比較行／欄位置，跨檔案比較 Include 深度，同深度再比較全域剖析順序。`emit_diagnostics()` 輸出診斷，並將錯誤升級為載入失敗。
 - **模組入口**：`parse_map_context()` 建立 `MapContext`、載入主檔案、執行 Parser、重新整理環境/診斷並傳回完整上下文，是所有載入和編輯後重新剖析的共同入口。
 
-#### `src/maploader/maploader_geometry.cpp`
+#### `src/shared/own_track_geometry.cpp`, `src/shared/track_event_cursor.h`
 
-- **軌道狀態機**：`LastPos` 儲存上一取樣點，`TrackPointer` 按距離推進 own-track 事件並給出目前 radius、gradient、cant、方向與座標；它是常規取樣和事件邊界取樣的基礎。
+- **軌道狀態機**：`Checkpoint` 儲存上一取樣點，`TrackPointer` 按距離推進 own-track 事件並給出目前 radius、gradient、cant、方向與座標；它是常規取樣和事件邊界取樣的基礎。
 - **曲線數學**：`rotate_xy()`、Gauss 積分、Fresnel 級數/漸近式實作區域座標積分；`circular_curve*()` 計算圓曲線，`halfsin_intermediate()`、`linear_transition_curve_local()`、`transition_curve*()` 計算半正弦/線性緩和曲線。key/hash 結構快取重複參數的曲線結果。
 - **坡度投影**：`constant_gradient_projection()`、`sinc()`、`gradient_transition()` 計算路線長度對應的平面投影和高程；`build_gradient_projection_samples()`、`build_event_projected_distances()` 將事件里程對應到平面位置。
+
+#### `src/maploader/maploader_geometry.cpp`
+
+`generate_geometry()` 建立一般軌道與放置緩衝，並使場景快取失效。`generate_scene_geometry()` 建立場景控制點。
+
 - **自軌道產生**：`sort_unique()`、`append_arange()` 匯合事件點和等間距點；`generate_owntrack()` 逐取樣寫出距離、XYZ、朝向、radius、gradient、cant 等欄；`generate_curveradius()` 形成曲率圖資料。
 - **其他軌道產生**：`relative_position()` 計算曲線上的相對偏移；`CantProcessor` 處理超高 Begin/End/Interpolate；`build_othertrack_buffer()` 合併位置、X/Y 內插、軌距、中心和 cant，輸出與 own-track 對齊的矩陣及有效性。
 - **重定位與放置**：`relocate()` 統一平移幾何到穩定區域座標；`build_structure_put_buffer()` 為佈景放置提供按里程取樣的變換基礎。
 - **場景自適應控制點**：角度/矩陣輔助函式與 `build_scene_adaptive_controlpoints()` 把事件、模型跨度、曲率、坡度和請求範圍組合成密度自適應控制點。
-- **入口**：`generate_geometry()` 依次產生 own track、曲率、other tracks、放置緩衝與場景控制點，更新耗時、能力位元和相應快照 revision。
-
 #### `src/maploader/maploader_identity.cpp`
 
 - `stable_hash64()` 實作確定性 64 位元雜湊，`hex64()` 輸出固定十六進位文字，`edit_kind_token()` 規範 row kind。
@@ -289,7 +299,7 @@ ctest --test-dir build --output-on-failure
 
 #### `src/maploader/maploader_edits.cpp`
 
-- **ABI 輸入複製**：`copy_utf8_view()` 和 `copy_edit_batch()` 驗證結構尺寸、指標/長度、operation、flags、欄位重複與 UTF-8 view 生命週期，把呼叫期間 POD 複製為內部 `MapEditChange`。
+- `copy_utf8_view()` 和 `copy_edit_batch()` 檢查指標與長度、操作及重複欄位，讀取已識別的選項位元，將呼叫期間的資料複製到 `MapEditChange`。
 - **修補定位**：`load_source_patch()` 讀取工作副本；`source_range_in_text()`、`safe_statement_removal_range()` 和預覽函式將 `SourceSpan` 轉為 UTF-8 文字範圍，並保留相鄰註解與陳述式。
 - **距離運算式調整**：運算式掃描函式識別 predefined `distance`、頂層加減號和安全數值加數；`find_safe_numeric_distance_addend()`、`apply_delta_to_distance_addend()`、`adjust_distance_expression_by_delta()` 優先保留變數運算式，只在安全時修改常數項，否則產生距離消歧建議。
 - **參數與 CSV 建構**：BVE 參數分割/引用、數值/optional/value/key 輔助函式保留未改 raw arg；CSV 剖析、等價比較和 `build_editable_csv_list_statement()` 保持分隔、尾部欄位與編碼可寫性。
@@ -304,7 +314,9 @@ ctest --test-dir build --output-on-failure
 
 #### `src/maploader/maploader.cpp`
 
-- `parse_options_from_load_flags()` 把公開 flags 轉為內部 profile，並拒絕未知組合。
+正式 GUI 在建立 `App` 後啟用背景編輯佇列。Replay 在背景建立獨立的候選與報告，App 確認文件及工作副本版本後發佈候選。
+
+- `parse_options_from_load_flags()` 讀取 `KV_LOAD_PREVIEW` 和 `KV_LOAD_EDIT_METADATA`。只設定預覽位元時略過編輯中繼資料。有編輯位元或缺少預覽位元時收集中繼資料，包含 flags 為 0 的情形。
 - `kv_*` 匯出函式驗證控制代碼、版本、結構尺寸和參數後呼叫內部實作；在 C ABI 邊界捕捉例外，寫入 last error 並傳回失敗值。
 - `kv_load_map_ex()` 建立 `MapContext`；兩個 geometry 入口更新矩陣和修訂；兩個 snapshot 入口傳回快取檢視；edit target/source text 入口傳回工作副本資訊。
 - Scenario 相關匯出呼叫 `probe_bve_file_kind()`、`load_scenario_document()` 或 `resolve_scenario_route_candidates()`，把獨立配置的快照/候選區塊及對應的釋放函式保持在同一 DLL 所有權邊界內。
@@ -350,19 +362,19 @@ ctest --test-dir build --output-on-failure
 #### `src/main_window/maploader_runtime.cpp`
 
 - `KME_MAPLOADER_FUNCTIONS` 巨集是唯一符號清單；`MaploaderRuntime` 建構時從 `runtime_paths::dll_path()` 載入 `maploader.dll`，剖析包括唯一載入入口 `kv_load_map_ex()` 在內的全部函式指標，並檢查 `kv_api_version()==KV_MAPLOADER_API_VERSION`。失敗資訊包含 Win32 錯誤文字。
-- 全域 `kv_*` 函式透過 `ensure_loaded()` 呼叫快取的 DLL 函式指標；失敗時傳回錯誤值並提供 GUI 可查詢的診斷。GUI 使用公開標頭檔中的函式名，執行階段動態載入 DLL。
+- 全域 `kv_*` 函式在 `MaploaderRuntime::available()` 確認 DLL 可用後呼叫已繫結的函式。失敗由既有的 last-error 介面回報。
 
 #### `src/main_window/runtime_paths.h` 與 `src/main_window/runtime_paths.cpp`
 
 - `executable_directory()` 首次呼叫 `GetModuleFileNameW()` 並快取 exe 目錄；`dll_directory()` 固定為其 `bin` 子目錄；`settings_directory()` 建立並傳回 `settings` 子目錄。
-- `dll_path()` 組合 DLL 路徑；`load_dll()` 以受限搜尋旗標從 `bin` 載入相依項，並可傳回 Win32 錯誤碼。
+- `dll_path()` 組合 DLL 路徑；`load_dll()` 以`LOAD_WITH_ALTERED_SEARCH_PATH`從 `bin` 載入相依項，並可傳回 Win32 錯誤碼。
 
 #### `src/main_window/app_settings.h` 與 `src/main_window/app_settings.cpp`
 
 - 標頭檔提供預設 INI 路徑、內部顯式路徑設定載入入口、使用者設定/歷史讀寫、ImGui layout 延遲儲存和執行階段樣式套用函式。
 - 實作前段正規化儲存路徑、最近地圖 key/顯示名，clamp 字型、控制項、marker、線寬、場景距離/操縱器/執行個體警告門檻值；顏色函式負責 hex 序列化、palette、透明度和混色。
 - 語言、bool、2D mode 和 grid mode 的轉換函式定義 INI 值語法。`save_user_settings()` 寫入 `General`、`WindowVisibility`、`View2D`、`View3D` 的規範鍵；`load_user_settings()` 按精確節名、鍵名和值語法讀取，未知或無效項採用預設值。已有檔案的重寫由儲存操作負責。
-- `load_imgui_layout()`、`save_imgui_layout()`、`save_imgui_layout_if_requested()` 和 pending flag 管理 `imgui.ini` 的顯式/延遲持久化。
+- `load_imgui_layout()` 和 `save_imgui_layout()` 負責直接讀寫佈局。`imgui_layout_save_pending()` 與 `App::service_pending_persistence()` 協調延後儲存與重試。
 - `load_history_state()` 讀取 `[Recent]`、`[MapN]` 的最近地圖與八個路徑/背景欄位，以及 `[CreatorMessages]`、`[CreatorMessageN]` 的作者訊息偏好。最近地圖經過路徑正規化、去除重複後最多保留十項；`save_history_entries()` 和 `save_history_state()` 寫回規範格式，數值使用固定區域設定。
 - `apply_ui_font_size()`、`apply_ui_theme_color()`、`apply_ui_component_size()`、`apply_ui_settings()` 把持久設定投影到 ImGui style，並按 DPI/viewports 修正圓角和尺寸。
 
@@ -374,7 +386,7 @@ ctest --test-dir build --output-on-failure
 - `map_snapshot_hydration.cpp` 從 typed snapshot 建置 `MapModel`、列後設資料、Station edit id、限速快取與過渡關聯，並為載入與儲存提供共用的 Scenario 快照複製處理；`map_load_pipeline.cpp` 處理 Map/Scenario 探測、Scenario 草稿基線與 Route 候選、非同步地圖載入、入口歷史、結果套用、後設資料合併、載入計時和幾何重新產生。
 - `map_edit_queue.cpp` 排定型別化編輯、復原、重做、全部還原和儲存的順序。`edit_ledger.cpp` 準備候選結果並更新工作副本與檢視。`distance_resolution_workflow.cpp` 處理編輯的里程位置選擇。
 - `edit_benchmark.cpp` 承載獨立的 Debug 編輯效能入口：真實輸入只做記憶體 Apply/Delete/Revert 與位元組保護，Save 僅在保持相對相依項配置的排他臨時普通檔案副本中執行，同時檢查重新整理合併、還原和階段計時契約。
-- `element_inspector_data.cpp` 管理 Inspector 開啟、定位、欄位/場景編輯資料與 Apply；`element_inspector_render.cpp` 只算繪 Inspector 欄位、可選插入參數和可變 Repeater/Section UI。
+- `element_inspector_data.cpp` 管理 Inspector 開啟、定位、欄位/場景編輯資料與 Apply；`element_inspector_render.cpp` 算繪 Inspector 欄位與 Repeater、Section 的變長輸入，並正規化可選插入參數的啟用狀態。
 - `editable_list_drafts.cpp` 管理資源清單草稿；`new_element_wizard.cpp` 擁有新元素範本/精靈、結構化插入以及新增檔案精靈的狀態與算繪；`headless_entrypoints.cpp` 承載重用正式 App 工作流程的新元素、資源清單替換/插入、新增檔案精靈和 Scenario 建立契約。
 - `app_dialogs.cpp` 擁有檔案對話方塊、Scenario Route 候選選擇、Scenario 新檔案本文建置和其他模態彈出視窗；佈景模型清單的模型檔案對話方塊也複用於 3D 模型預覽視窗直接開啟任意模型；`element_inspector_data.cpp` 處理新檔案請求的延遲、排他建立與建立後開啟；`ui_elements.cpp` 擁有 dockspace、選單、工具列、狀態列、主控台、快速鍵和設定投影；`scene_preview_lifecycle.cpp` 擁有場景/模型預覽的啟停、重建、可見性和視窗算繪。
 
@@ -382,7 +394,7 @@ ctest --test-dir build --output-on-failure
 
 - 配置按 Include depth 分組，快取節點尺寸、連線、範圍和 revision；`file_structure_layout_is_current()` 檢查快取，`rebuild_file_structure_layout()` 在原始碼結構或字型/尺寸變化時重建。
 - `open_parent_directory_in_explorer()` 透過 ShellExecute 開啟實體目錄。`render_source_file_context_menu()` 是結構圖和屬性檢查器共用的「開啟目錄/原始碼預覽」動作；Include 節點在編輯模式下還提供「更換檔案...」與「解除引用」兩個延遲請求入口。
-- `App::render_file_structure_window()` 繪製可平移畫布、層級連線、主檔案/Include 節點、hover tooltip 和右鍵選單，並把選中節點交給工作副本 Text Preview。
+- `App::render_file_structure_window()` 繪製可平移畫布、層級連線、主檔案/Include 節點、hover tooltip 和右鍵選單。右鍵選單的「原始碼預覽」開啟對應檔案的工作副本。
 
 #### `src/main_window/text_preview.cpp`
 
@@ -394,7 +406,7 @@ ctest --test-dir build --output-on-failure
 #### `src/main_window/touch_input.h` 與 `src/main_window/touch_input.cpp`
 
 - 標頭檔的 `TouchFrame` 彙總單影格 tap、long press、scroll 和 pinch（含 `PinchAxis`）；公開函式負責 Win32 訊息接入、每個影格狀態、區域取用、popup 手勢和測試注入。
-- 實作中的 `ActiveTouch`、`PairState`、`TouchManager` 追蹤 pointer id、按下位置/時間、移動門檻值、雙指中心和縮放。訊息處理識別 down/update/up/capture lost，長按與滾動互斥，pinch 將距離變化對應為軸向縮放。
+- 實作中的 `ActiveTouch`、`PairState`、`TouchManager` 追蹤 pointer id、按下位置/時間、移動門檻值、雙指中心和縮放。訊息處理識別 down/update/up/capture lost。移動超過 8 px 後開始捲動，超過 12 px 後取消長按資格。指距變化對應至軸向縮放。
 - `new_frame()` 釋出並清理瞬時事件，`consume_*` 標記手勢取用，`apply_touch_scroll_to_hovered_window()` 對應 ImGui 滾動；`debug_*` 以可控時鐘和合成觸點驗證狀態機。
 
 #### `src/main_window/map_marker_visuals.cpp`
@@ -417,7 +429,7 @@ ctest --test-dir build --output-on-failure
 #### `src/canvas2d/canvas2d_marker_cache.h` 與 `src/canvas2d/canvas2d_marker_cache.cpp`
 
 - matrix row/sample/lower/upper-bound 函式在 own/other track 矩陣上按里程取樣，區域偏移函式定位 marker；Repeater LOD、bounds 與 chunk 建置連續佈景覆蓋範圍。
-- `rebuild_speed_limit_marker_overlay_cache()` 與 `rebuild_marker_overlay_cache()` 按 edit id、source row 和軌道位置建置平面標記、Repeater 段、其他列車路徑及可見性索引；`App` 管理快取及失效。
+- `rebuild_speed_limit_marker_overlay_cache()` 與 `rebuild_marker_overlay_cache()` 按 edit id、source row 和軌道位置建置平面標記、Repeater 段、其他列車路徑；`App` 管理快取及失效。 可見性陣列由 `table_navigation.cpp` 調整。
 
 #### `src/canvas2d/canvas2d_interaction.h` 與 `src/canvas2d/canvas2d_interaction.cpp`
 
@@ -472,7 +484,7 @@ ctest --test-dir build --output-on-failure
 - **資源與場景生命週期**：`load_model()`、`upload_model()`、`reload_model()` 管理單模型預覽；`load_scene()`、dynamic/map/station refresh 和 `clear_scene()` 管理場景替換與重新整理。管線視需要建立，貼圖重用快取，執行個體緩衝視需要擴容，資源由對應 release 函式釋放。
 - **分塊與放置**：`build_scene_chunks()` 按里程組織 Structure、Signal、Repeater 和軌道幾何；軌道取樣、超高座標系及 `make_track_placement_frame()`、`make_track_world()` 將 BVE 放置參數轉換為世界矩陣。場景使用攝影機相對座標和 reversed-Z 深度。
 - **標記與拾取**：共用 2D 圖示配方產生 3D billboard；可見性變化重建標記索引。pick pass 寫入物件/標記 ID 並回讀單畫素，highlight mask 和 outline composite 繪製停留與選擇輪廓。
-- **路線資訊**：`scene_route_overlay.cpp/.h` 重用路線值取樣，格式化半徑、超高、坡度、限速、Section 號誌速度與下一站。`Curve.Interpolate` 區間顯示兩端求值後的半徑/超高、方向箭頭與三角分隔符；兩端半徑均顯示為零時使用在地化「直線」標籤。
+- **路線資訊**：`scene_route_overlay.cpp/.h` 依共用取樣格式化半徑與超高。`canvas3d_scene_ui.cpp` 組成坡度、速限、Section 號誌速度與下一站四列。 `Curve.Interpolate` 區間顯示兩端求值後的半徑/超高、方向箭頭與三角分隔符；兩端半徑均顯示為零時使用在地化「直線」標籤。
 - **影格編排**：`render_scene_preview()` 在 `canvas3d_scene_ui.cpp` 中處理非同步上傳、攝影機、操縱器、可見執行個體、繪製、拾取、醒目提示和上下文選單，並傳回延遲導覽/編輯/刪除動作；各算繪 pass 由 `canvas3d_scene_render.cpp` 等模組執行。
 
 操縱器按編輯目標產生 `Canvas3DPlacementDragUpdate`：普通放置座標截斷到公釐；Sound3D 的 X/Y 更新音源偏移，Z 以整公尺更新里程；顯式 Repeater End 的 Z 更新段尾。`Structure.PutBetween` 使用沿自軌前向的 Z 軸，將里程吸附到整公尺；worker 合併最新目標、按模型縱向 slice 重用軌道取樣，再將結果釋出到可重用動態頂點緩衝。
@@ -506,11 +518,11 @@ ctest --test-dir build --output-on-failure
 | `datatable_internal.h` | 私有 inline 欄定義及內部 action/view/helper 宣告；視窗、快取建置和專用範本位於各自 `.cpp` |
 | `datatable_cache.cpp` | 完整 `TableUiCache` 資料填入、動態 Section/Signal 欄、Repeater 顯示列合併、欄寬測量與執行階段限速快取重新整理 |
 | `datatable_find.cpp` | 不區分大小寫的 find/reset/step、unused-key 搜尋，以及 Structure/Signal/Sound 專用 App 查詢 API |
-| `datatable_resource_lists.cpp` | 通用可編輯清單算繪，以及 Station、Structure model、Signal aspect、Sound、Sound3D 資源清單視窗 |
-| `datatable_route_tables.cpp` | 其他軌道、Station.Put、Structure、其他列車、Repeater、Signal.Put、Section 與 Variable 視窗 |
+| `datatable_resource_lists.cpp` | Station.Put 視窗、通用可編輯清單算繪，以及 Station、Structure model、Signal aspect、Sound、Sound3D 資源清單視窗 |
+| `datatable_route_tables.cpp` | 其他軌道、Structure、其他列車、Repeater、Signal.Put、Section 與 Variable 視窗 |
 | `datatable_effect_tables.cpp` | Beacon、Irregularity、聲音/噪聲、Background、Adhesion、CabIlluminance、Fog、Lighting、DrawDistance 與 SpeedLimit 視窗 |
 | `datatable_scenario.cpp` | Scenario File 表格、路徑與候選編輯 UI |
-| `datatable_benchmark.cpp` | 僅 Debug 的真實地圖快取重建、熱命中與無輸入表格影格基準，並驗證快取摘要和原始碼完整性 |
+| `datatable_benchmark.cpp` | Debug 基準使用指定地圖，量測快取重建、熱命中與表格算繪，並校驗原始碼完整性 |
 | `table_navigation.cpp` | 快取失效狀態重設及 table/plan/scene 跨檢視導覽 |
 
 地圖表格讀取 `TableUiCache` 和可見性狀態，草稿修改、選擇與導覽呼叫 `App` 的共用方法。Scenario 表格使用獨立的 Scenario 草稿。
@@ -531,12 +543,15 @@ ctest --test-dir build --output-on-failure
 
 #### `src/main_window/debug_headless.cpp`
 
+Headless 共用工具管理 COM、圖形環境、輸出、計時及型別化快照。表格路線基準需要 Map 路徑。Map 及 Scenario 寫回契約使用暫存原始檔副本，測試資料由各契約建立。
+
 - **公開設施與參數**：COM RAII、UTF 路徑、輸出檔案、耗時統計、hash、快照 matrix 彙總、記錄捕獲和 fixture 查詢函式為無介面模式提供確定輸出；該檔案也剖析各模式參數。獨立拆分的編輯基準實作在 `edit_benchmark.cpp`，表格快取/繪製基準實作在 `src/table/datatable_benchmark.cpp`。
 - **載入/幾何/場景檢查**：基礎 Map load 驗證 snapshot 結構和矩陣，Scenario load 驗證 v2 快照、編輯 roundtrip、候選選擇及剖析後地圖；plan/scene benchmark 重複建置快取並輸出分階段時間、數量和 hash；camera-transfer 檢查 rebuild 前後姿態；scene 除錯讀取畫素與 fog 狀態驗證算繪結果。
 - **`typed_edit_headless`**：`Field/Change/Batch/Report` 是公開編輯 ABI 的 RAII 包裝，負責字串 view 生命週期、dry-run/apply/commit 報告複製和失敗資訊。
 - **距離/自軌道/其他軌道批次**：`distance_batch_headless` 使用控制代碼、編輯目標、邊界選擇和報告驅動多檔案/Include/變數案例；own/other track 模式驗證方法與參數形狀保留、Apply/Reset/Commit 和幾何變化。
-- **清單與關聯編輯**：`station_list_edit_headless` 建立臨時 CSV fixture，驗證編輯/清空/重排/刪除及原編碼；`repeater_batch_headless` 驗證 chain 更新、trim 轉換和原子刪除；`section_edit_batch_headless` 驗證動態參數增刪、null/運算式保留和 commit。
-- **插入與原始碼錨點**：insert 模式驗證允許範本、距離區塊選擇和未知欄位拒絕；source-anchor/roundtrip 模式檢查實體檔案、Include stack、行／欄與 span、stable id 和儲存後重新載入一致性。
+- **清單與關聯編輯**：`station_list_edit_headless` 用指定地圖驗證列清空、重排、刪除與編碼。`repeater_batch_headless` 驗證十項關聯里程編輯。`section_edit_batch_headless` 檢查變長參數、null 與原始碼運算式。
+- `repeater_key_edit_headless` 與 `other_track_key_edit_headless` 驗證整組重新命名、組內缺項、衝突、Apply 與 Reset。
+- **插入與原始碼錨點**：insert 模式驗證允許的範本與里程區塊。typed edit 契約驗證拒絕未知欄位。source-anchor/roundtrip 模式檢查實體檔案、Include stack、行／欄與 span、stable id 和儲存後重新載入一致性。
 - **UI 與持久化檢查**：table-find 驗證大小寫、exact/step/unused 狀態；touch 使用合成輸入檢查 tap、long press、scroll、pinch 和取用語意；settings-persistence 在臨時目錄驗證規範格式、無效項預設值、讀取後的檔案位元組和 History 邊界。各入口輸出 PASS/FAIL。
 
 #### `src/main_window/edit_benchmark.cpp`
@@ -569,7 +584,7 @@ main / App
      -> maploader.cpp 的 C ABI 例外邊界
         -> scenario_route -> KvScenarioSnapshot / Route 候選
         -> parse_map_context -> Parser -> MapContext
-        -> generate_geometry -> Matrix / scene control points
+        -> generate_geometry / generate_scene_geometry -> Matrix
         -> MapSnapshotBuilder -> KvMapSnapshot
         -> build_edit_report -> 修補重剖析與語意驗證 -> 記憶體覆蓋或交易寫入磁碟
 
@@ -699,7 +714,11 @@ Canvas3D 在替換場景時建立放置軌道索引，支援自軌道別名、�
 
 按受影響元件選擇檢查，分別記錄建置、契約測試、headless 和人工介面驗收結果。磁碟寫回須儲存後重新載入比較；算繪、選單、對話方塊和拖曳等視覺互動另行驗收。
 
-`komapedit.exe` 使用 GUI 子系統。在 PowerShell 中捕獲輸出時，使用 `Start-Process -Wait -WindowStyle Hidden -PassThru` 並傳入 `--headless-output`。驗證命令應顯式提供輸入路徑；部分自軌道、其他軌道、距離、Repeater 和 Section 模式的省略路徑時會使用開發者本機路線。
+`komapedit.exe` 使用 GUI 子系統。在 PowerShell 中捕獲輸出時，使用 `Start-Process -Wait -WindowStyle Hidden -PassThru` 並傳入 `--headless-output`
+
+`--headless-load` 是 `--headless-load-map` 的別名。讀取 Map 或 Scenario 的模式都要傳入路徑。
+
+Win32 優先建立硬體裝置，傳回 `DXGI_ERROR_UNSUPPORTED` 時採用 WARP。Debug headless 以處理程序層級的 `SetErrorMode` 抑制系統錯誤對話框。持久化契約使用獨立的 INI 資料夾。
 
 ### 效能基準
 

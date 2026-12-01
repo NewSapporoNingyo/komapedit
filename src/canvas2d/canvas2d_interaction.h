@@ -14,6 +14,10 @@
 
 namespace canvas2d {
 
+std::optional<double> marker_screen_distance_squared(
+    const PlanScreenTransform& transform, double x, double y, ImVec2 mouse,
+    ImVec2 origin, ImVec2 size, float margin);
+
 struct PlanMarkerHit {
     size_t row_index = 0;
     double dist_sq = 0.0;

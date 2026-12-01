@@ -38,7 +38,6 @@ constexpr std::array<IconResource, static_cast<std::size_t>(Icon::Count)> resour
     {IDR_TOOLBAR_TRANSLATE, "translate"},
     {IDR_TOOLBAR_ROTATE, "rotate"},
     {IDR_TOOLBAR_EDIT, "edit"},
-    {IDR_TOOLBAR_APPLY, "apply"},
     {IDR_TOOLBAR_OPEN, "open"},
     {IDR_TOOLBAR_RELOAD, "reload"},
     {IDR_TOOLBAR_RELOAD_GEOMETRY, "reload-geometry"},

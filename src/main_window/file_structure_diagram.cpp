@@ -289,12 +289,12 @@ void App::render_source_file_context_menu(const char* popup_id,
 }
 
 void App::render_file_structure_window() {
-    if (!show_file_structure_window_) return;
+    if (!window_visibility_.show_file_structure_window) return;
     if (dock_main_id_) ImGui::SetNextWindowDockID(dock_main_id_, ImGuiCond_FirstUseEver);
     if (focus_file_structure_next_) ImGui::SetNextWindowFocus();
 
     std::string title = tr("frame.file_structure_diagram") + "###FileStructureDiagram";
-    if (!ImGui::Begin(title.c_str(), &show_file_structure_window_)) {
+    if (!ImGui::Begin(title.c_str(), &window_visibility_.show_file_structure_window)) {
         focus_file_structure_next_ = false;
         ImGui::End();
         return;

@@ -131,7 +131,7 @@ Commit the SVG and its PNGs together. CMake makes the PNGs inputs of the resourc
 | Map state | `maploader_internal.h`: `MapContext`, parsed rows, source spans, Include stacks, edit references, reports, and timing |
 | Parsing | `maploader_core.cpp`, `maploader_parser.cpp`, `text_decoder.cpp/.h`: statements, values, Include, variables, encodings, source anchors, and uniqueness checks |
 | Scenario parsing and direct save | `scenario_route.cpp/.h`: BVE file-kind detection, the complete official Scenario snapshot schema, source-preserving direct save, and `Route` candidate resolution for opening a map from a Scenario |
-| Geometry | `maploader_geometry.cpp`: own/other-track geometry, relocation, curves, gradients, placement buffers, and scene control points |
+| Geometry | `maploader_geometry.cpp`, `src/shared/own_track_geometry.cpp/.h`, `src/shared/track_event_cursor.h` |
 | Identity and snapshots | `maploader_identity.cpp`, `maploader_snapshot.cpp`, `maploader_semantic.cpp`: stable IDs, typed snapshots, revisions, comparison, and fingerprints |
 | Editing | `maploader_edits.cpp`: dry run, memory apply, direct apply, commit, reset, source patches, encoding-aware writeback, and distance changes; restricted Include path updates are validated by full reparsing with old/new subtrees masked |
 | Shared linkage | `include/repeater_linkage.h`, `include/own_track_transition_linkage.h`: Repeater chains and curve/gradient transition pairing |
@@ -141,7 +141,8 @@ Commit the SVG and its PNGs together. CMake makes the PNGs inputs of the resourc
 | Main window | `gui_kme.cpp`, `kme.h`, and focused `src/main_window/` modules: App state coordination, Win32/D3D11 startup, common utilities/background images, snapshot hydration/loading, edit/distance/Inspector/list-draft/new-file/new-element workflows, dialogs/UI, scene previews, and headless entry points. New-file rendering is in `new_element_wizard.cpp`, content/dialog helpers in `app_dialogs.cpp`, deferred creation in `element_inspector_data.cpp`, and workflow contracts in `headless_entrypoints.cpp` |
 | Runtime and settings | `app_settings.cpp/.h`, `runtime_paths.cpp/.h`, `maploader_runtime.cpp`: INI files, executable-relative paths, DLL loading, and exact API checks |
 | Source tools | `file_structure_diagram.cpp`, `text_preview.cpp`: Include graphs, working-copy previews, source actions (replace an Include file or remove its reference), and distance-boundary selection |
-| Debug validation | `debug_headless.cpp/.h`, `headless_entrypoints.cpp`, `edit_benchmark.cpp`, `src/table/datatable_benchmark.cpp`, `touch_input.cpp/.h`: argument parsing, headless contracts, production workflows, edit/table-cache benchmarks, camera transfer, find, touch, editing, and file-creation checks |
+| Touch input | `touch_input.cpp/.h` · Win32 touch events and ImGui gestures |
+| Debug validation | `debug_headless.cpp/.h`, `headless_entrypoints.cpp`, `edit_benchmark.cpp`, `src/table/datatable_benchmark.cpp`: argument parsing, headless contracts, production workflows, edit/table-cache benchmarks, camera transfer, find, touch, editing, and file-creation checks |
 | 2D views | `src/canvas2d/canvas2D.cpp`: plan/profile data, cached `Curve.Interpolate` endpoint-marker hydration, and plan rendering; `canvas2d_view_state.cpp/.h`: pan/zoom/rotation and coordinate conversion; `canvas2d_marker_cache.cpp/.h`: track sampling and marker/Repeater overlay caches; `canvas2d_interaction.cpp/.h`: measurement/marker hits, context targets/actions, and source mapping; `canvas2d_background.cpp/.h`: image coordinates, drawing, and two-point alignment; `canvas2d_primitives.cpp/.h`: screen transforms, clipped polylines, grids, scale bars, and markers; `profile_plots.cpp`: elevation and radius plots |
 | 3D views | `include/canvas3D.h` and `src/canvas3d/canvas3D.cpp`: public preview interface and thin delegation; private `canvas3d_impl.h` state and focused `canvas3d_*.cpp` implementations, listed below; `scene_track_sampling.cpp/.h` and `scene_route_overlay.cpp/.h`: CPU sampling and pure route-information formatting |
 | Tables and navigation | Focused `src/table/datatable*.cpp` modules, `datatable_internal.h`, and `table_navigation.cpp`: shared cells/columns, a single cache hydration path, find, inline resource-list editing, route/effect/Scenario windows, Debug benchmarks, and row/plan/scene navigation |
@@ -242,18 +243,22 @@ This section describes the main responsibilities of files in `include/` and `src
 #### `src/maploader/text_decoder.h`
 
 - Declares conversions between UTF-8 and `std::filesystem::path`, binary reading, UTF-16/code-page decoding, BOM/first-line detection, and encoding-aware writeback.
-- `FileOpenFailureKind` distinguishes missing files, permission failures, directories, and general open failures for consistent parser/model-loader diagnostics. Writeback receives the target encoding and BOM and fails on unrepresentable characters.
+- `FileOpenFailureKind` distinguishes missing files, existing files that cannot be opened, and unknown file status. Writeback receives the target encoding and BOM and reports unrepresentable characters.
 
 #### `src/maploader/text_decoder.cpp`
 
-- `classify_file_open_failure()`, `file_open_failure_message()`, and `read_binary_file()` handle reading and Windows error classification; `path_to_utf8()`, `utf8_to_wide()`, `wide_to_utf8()`, `path_from_utf8()`, and `join_utf8_path()` isolate Win32 wide-path details.
-- `decode_codepage()` uses strict/permissive Windows code-page conversion, with a limited fallback on other platforms. `append_utf8_codepoint()` and `decode_utf16()` handle endianness, surrogate pairs, and invalid sequences.
+- `classify_file_open_failure()`, `file_open_failure_message()`, and `read_binary_file()` handle reading and Windows error classification; `path_to_utf8()`, `utf8_path_to_wide()`, `wide_to_utf8()`, `path_from_utf8()`, and `join_utf8_path()` isolate Win32 wide-path details.
+- `decode_codepage()` uses Windows code-page conversion. Declared UTF-8 is checked strictly at decoding, and route loading retains its CP932 compatibility retry and warning. `utf8_path_to_wide()` rejects invalid UTF-8 paths. `decode_utf16()` handles endianness and surrogate pairs.
 - `decode_text_bytes()` selects UTF-8, UTF-16, or CP932 from the declared encoding/BOM; `first_line_ascii()` and `has_utf8_bom()` identify map headers before full decoding.
 - `append_utf16_bytes()` and `encode_text_for_writeback()` convert the UTF-8 working copy back to its original encoding, preserve the BOM, and throw on unrepresentable characters.
 
+#### `src/maploader/maploader_tasks.h`
+
+`maploader_tasks.h` limits asynchronous parsing and geometry work. A saturated pool defers work, and a task startup failure releases its slot before propagating the error.
+
 #### `src/maploader/maploader_core.cpp`
 
-- **Tasks, timing, and scalars**: `try_acquire_maploader_task_slot()`/`release_maploader_task_slot()` control load concurrency; `ActiveTimingScope` records total active time. `ascii_lower()`, trimming, `parse_finite_number()`, `canonical_number()`, and version/encoding-header parsing provide shared scalar rules.
+- **Timing and scalars**: `ActiveTimingScope` records total active time. `ascii_lower()`, trimming, `parse_finite_number()`, `canonical_number()`, and version/encoding-header parsing provide shared scalar rules.
 - **Text loading**: `build_line_starts()`, `detect_newline()`, `make_loaded_header_text()`, and both `load_header_text()` overloads turn raw bytes into `LoadedText` with encoding, newline, and body-position metadata, preferring memory overrides.
 - **Value/key conversion**: `as_number()`, `as_text()`, `key_text()`, `track_key_display_text()`, `track_key_from_display_text()`, and CSV/INI helpers unify parser values, table semantics, and edit-text representations.
 - **Source registration and location**: `normalized_source_path/key()`, `current_source_text()`, `register_source_file_index()`, and Include-stack/invocation-key interning deduplicate source identities. `line_column_for_body_pos()` and `make_source_span()` convert body offsets to stable physical anchors.
@@ -261,29 +266,34 @@ This section describes the main responsibilities of files in `include/` and `src
 - **List-row source records**: `add_loaded_line_statement()` and `extend_loaded_line_statement()` register editable statements for physical CSV/list rows; `parse_signal_aspect_source_values()` and field-name helpers retain variable structure-key columns and glare-row shapes.
 - **Dependencies and state updates**: `value_equal()`, variable read/write records, and `log_load_timing()` support semantic validation and performance logs. `add_controlpoint()`, `set_distance()`, `put_own()`, `ensure_othertrack()`, and `put_other()` are shared parser-dispatch entry points for track-event state.
 
+Map expressions coerce operands through `as_number()`. Numeric edit fields use `parse_finite_number()` and require a finite value that consumes the entire field.
+
 #### `src/maploader/maploader_parser.cpp`
 
 - **Lexer and statement loop**: `Parser::parse()` processes the file; `eof()`, `peek()`, `skip()`, `accept()`, and `expect()` handle whitespace, comments, and punctuation. Diagnostics retain locations, with `finish_statement()`/`synchronize_statement()` recovering at the next statement.
 - **Objects, functions, and expressions**: `parse_label()`, `parse_variable_name()`, `parse_map_object()`, `parse_map_function()`, and `parse_map_args()` build `MapObject`/`MapFunction`; `parse_expression()`, `parse_prefix()`, `parse_primary()`, `apply_binary()`, and `call_function()` implement precedence, variables, strings, numbers, and supported math functions.
 - **Include workflow**: `include_path_is_simple_string()` checks preview paths; `make_child_seed()` inherits ordinary variables and Include identity, starting the child at zero distance with an empty distance expression. `parse_include_context()` supports parallel parsing; `queue_include()` and `flush_pending_includes()` merge sources, diagnostics, events, and variable writes in original order, preserve the parent distance, and reparse stale variable dependencies. Random engines derive from the process-session seed, source path, and lexical Include order. Reparsing retains the queued seed so Preview/Edit loads and working-copy reparses can replay unchanged `rand()` calls.
 - **Syntax validation and dispatch**: `method_rules()` defines arity/null rules; `object_path()` and `validate_statement()` enforce general syntax; `dispatch()` routes top-level objects to specialized handlers. `record_deferred_semantics()` records keys requiring validation after resource lists have loaded.
-- **Own and other tracks**: `dispatch_curve()`, `dispatch_gradient()`, and `dispatch_legacy()` record curve, gradient, and legacy events; `dispatch_track()`, `setposition_interpolate()`, and `track_position()` record other-track position, interpolation, gauge, center, and cant events.
+- **Own and other tracks**: `dispatch_curve()`, `dispatch_gradient()`, and `dispatch_legacy()` record curve, gradient, and legacy events; `dispatch_track()`, `put_track_position()`, and `track_position()` record other-track position, interpolation, gauge, center, and cant events.
 - **Resource lists**: `load_resource_list()` and `record_resource_list_load()` retain Load expressions, evaluated paths, and source identities. `parse_station_list()`, `parse_structure_list()`, `parse_signal_aspect_list()`, and `parse_sound_list()` turn physical rows into typed editable records; `parse_other_train_file()` reads other-train files.
 - **Map-element dispatch**: `dispatch_station/speedlimit/section/signal/beacon/pretrain/structure/sound/train/repeater/irregularity/background/adhesion/cab_illuminance/fog/draw_distance()` and three noise handlers check method shapes, read arguments, and append rows; `add_other_train_definition()` registers Train definitions.
 - **Post-parse diagnostics**: `validate_unique_preview_statements()` checks duplicate Load/Enable declarations; `append_transition_diagnostics()` checks pairing; `append_deferred_key_diagnostics()` checks resource keys. When stations use arrival/departure sounds, `append_station_sound_load_order_diagnostic()` checks that `Sound.Load` precedes `Station.Load`. Incorrect order produces an English `[WARN]`: compare line/column within a file, Include depth across files, then global parse order at equal depth. `emit_diagnostics()` publishes diagnostics and turns errors into load failures.
 - **Module entry point**: `parse_map_context()` creates `MapContext`, loads the main file, runs Parser, refreshes environments/diagnostics, and returns the complete context. All loads and post-edit reparses share it.
 
-#### `src/maploader/maploader_geometry.cpp`
+#### `src/shared/own_track_geometry.cpp`, `src/shared/track_event_cursor.h`
 
-- **Track state machine**: `LastPos` holds the previous sample; `TrackPointer` advances own-track events by distance and supplies radius, gradient, cant, orientation, and coordinates for regular and event-boundary sampling.
+- **Track state machine**: `Checkpoint` holds the previous sample; `TrackPointer` advances own-track events by distance and supplies radius, gradient, cant, orientation, and coordinates for regular and event-boundary sampling.
 - **Curve mathematics**: `rotate_xy()`, Gaussian integration, and Fresnel series/asymptotics integrate local coordinates; `circular_curve*()` computes circular curves, while `halfsin_intermediate()`, `linear_transition_curve_local()`, and `transition_curve*()` compute half-sine/linear transitions. Key/hash structures cache repeated curve parameters.
 - **Gradient projection**: `constant_gradient_projection()`, `sinc()`, and `gradient_transition()` compute horizontal projection and elevation from route length; `build_gradient_projection_samples()` and `build_event_projected_distances()` map event distances to plan positions.
+
+#### `src/maploader/maploader_geometry.cpp`
+
+`generate_geometry()` builds regular track and placement buffers and invalidates the scene cache. `generate_scene_geometry()` builds scene control points.
+
 - **Own-track generation**: `sort_unique()` and `append_arange()` combine event and regular sample points; `generate_owntrack()` writes distance, XYZ, orientation, radius, gradient, cant, and related columns; `generate_curveradius()` produces curve-radius plot data.
 - **Other-track generation**: `relative_position()` computes curve-relative offsets; `CantProcessor` handles cant Begin/End/Interpolate; `build_othertrack_buffer()` combines position, X/Y interpolation, gauge, center, and cant into matrices aligned with the own track, with validity data.
 - **Relocation and placement**: `relocate()` translates geometry to stable local coordinates; `build_structure_put_buffer()` supplies distance-sampled transforms for structure placement.
 - **Adaptive scene control points**: angle/matrix helpers and `build_scene_adaptive_controlpoints()` combine events, model spans, curvature, gradients, and the requested range into control points with adaptive density.
-- **Entry point**: `generate_geometry()` generates the own track, curve-radius data, other tracks, placement buffers, and scene control points, then updates timing, capabilities, and snapshot revisions.
-
 #### `src/maploader/maploader_identity.cpp`
 
 - `stable_hash64()` provides deterministic 64-bit hashing, `hex64()` produces fixed hexadecimal text, and `edit_kind_token()` normalizes row kinds.
@@ -307,7 +317,7 @@ This section describes the main responsibilities of files in `include/` and `src
 
 #### `src/maploader/maploader_edits.cpp`
 
-- **ABI input copying**: `copy_utf8_view()` and `copy_edit_batch()` validate structure sizes, pointer/length pairs, operations, flags, duplicate fields, and UTF-8 view lifetimes, then copy call-scoped POD into internal `MapEditChange` records.
+- `copy_utf8_view()` and `copy_edit_batch()` validate pointer/length pairs, operations and duplicate fields, read the recognized option bit, and copy the call-scoped values into `MapEditChange`.
 - **Patch locations**: `load_source_patch()` reads the working copy; `source_range_in_text()`, `safe_statement_removal_range()`, and preview helpers convert `SourceSpan` to UTF-8 text ranges while preserving neighboring comments and statements.
 - **Distance expressions**: scanners identify predefined `distance`, top-level addition/subtraction, and safe numeric addends. `find_safe_numeric_distance_addend()`, `apply_delta_to_distance_addend()`, and `adjust_distance_expression_by_delta()` preserve variable expressions and modify safe constants where possible, otherwise proposing distance resolution.
 - **Arguments and CSV**: BVE argument splitting/quoting and numeric/optional/value/key helpers preserve unchanged raw arguments; CSV parsing, equivalence checks, and `build_editable_csv_list_statement()` preserve delimiters, trailing fields, and encoding representability.
@@ -322,7 +332,9 @@ This section describes the main responsibilities of files in `include/` and `src
 
 #### `src/maploader/maploader.cpp`
 
-- `parse_options_from_load_flags()` converts public flags to internal profiles and rejects unknown combinations.
+The production GUI enables the background edit queue after constructing `App`. Its replay prepares an independent candidate and report off the UI thread. The App publishes a validated candidate for the current document and revision.
+
+- `parse_options_from_load_flags()` reads `KV_LOAD_PREVIEW` and `KV_LOAD_EDIT_METADATA`. Preview alone skips edit metadata. The edit bit or the absence of the preview bit enables metadata, including with flags set to zero.
 - `kv_*` exports validate handles, versions, structure sizes, and arguments before calling the implementation. They catch exceptions at the C ABI boundary, set last error, and return failure values.
 - `kv_load_map_ex()` creates `MapContext`; the two geometry entry points update matrices/revisions; the two snapshot entry points return cached views; edit-target/source-text entry points return working-copy information.
 - Scenario exports call `probe_bve_file_kind()`, `load_scenario_document()`, or `resolve_scenario_route_candidates()`, keeping independently allocated snapshots/candidate blocks and matching release functions within the DLL ownership boundary.
@@ -368,19 +380,19 @@ This section describes the main responsibilities of files in `include/` and `src
 #### `src/main_window/maploader_runtime.cpp`
 
 - `KME_MAPLOADER_FUNCTIONS` is the symbol inventory. `MaploaderRuntime` loads `maploader.dll` from `runtime_paths::dll_path()`, resolves all functions including the sole load entry point `kv_load_map_ex()`, and checks `kv_api_version()==KV_MAPLOADER_API_VERSION`. Failures include Win32 error text.
-- Global `kv_*` functions call cached DLL pointers through `ensure_loaded()`, returning failure values and GUI-queryable diagnostics on error. GUI code uses public-header function names with runtime DLL loading.
+- The global `kv_*` wrappers use the bound DLL functions after checking `MaploaderRuntime::available()`. Errors are exposed through the existing last-error API.
 
 #### `src/main_window/runtime_paths.h` and `src/main_window/runtime_paths.cpp`
 
 - `executable_directory()` reads the module path with `GetModuleFileNameW()` into a growing buffer and caches the EXE directory. Startup reports a Win32 error if the path lookup fails. The EXE directory owns the `bin` and `settings` subdirectories.
-- `dll_path()` builds DLL paths; `load_dll()` loads dependencies from `bin` with restricted search flags and can return Win32 error codes.
+- `dll_path()` builds DLL paths; `load_dll()` loads dependencies from `bin` with `LOAD_WITH_ALTERED_SEARCH_PATH` and can return Win32 error codes.
 
 #### `src/main_window/app_settings.h` and `src/main_window/app_settings.cpp`
 
 - The header exposes default INI paths, internal settings loading with explicit paths, settings/history I/O, deferred ImGui layout saving, and runtime style application.
 - Initial helpers normalize storage paths and recent-map keys/display names, and clamp fonts, controls, markers, line widths, scene distances, gizmos, and instance-warning thresholds. Color helpers handle hexadecimal serialization, palettes, alpha, and blending.
 - Language, bool, 2D-mode, and grid-mode conversions define INI value grammars. `save_user_settings()` writes canonical keys under `General`, `WindowVisibility`, `View2D`, and `View3D`; `load_user_settings()` accepts exact sections, keys, and value syntax, using defaults for unknown or invalid entries. Save operations rewrite existing files.
-- `load_imgui_layout()`, `save_imgui_layout()`, `save_imgui_layout_if_requested()`, and the pending flag manage explicit/deferred `imgui.ini` persistence.
+- `load_imgui_layout()` and `save_imgui_layout()` handle direct layout I/O. `imgui_layout_save_pending()` and `App::service_pending_persistence()` coordinate deferred writes and retries.
 - `load_history_state()` reads recent maps and eight path/background fields under `[Recent]`/`[MapN]`, plus creator-message preferences under `[CreatorMessages]`/`[CreatorMessageN]`. Recent paths are normalized, deduplicated, and capped at ten; `save_history_entries()` and `save_history_state()` write canonical format with locale-independent numbers.
 - `apply_ui_font_size()`, `apply_ui_theme_color()`, `apply_ui_component_size()`, and `apply_ui_settings()` map persisted settings to ImGui style, adjusting rounding and sizes for DPI/viewports.
 
@@ -393,7 +405,7 @@ This section describes the main responsibilities of files in `include/` and `src
 - `map_snapshot_hydration.cpp` builds `MapModel`, row metadata, Station edit IDs, speed-limit caches, and transition links from typed snapshots, and copies Scenario snapshots for both loading and saving; `map_load_pipeline.cpp` handles Map/Scenario detection, Scenario draft baselines, Route candidates, asynchronous map loading, entry history, result application, metadata merging, load timing, and geometry regeneration.
 - `map_edit_queue.cpp` orders typed edits, Undo, Redo, Revert All, and Save. `edit_ledger.cpp` prepares worker results and publishes the working copy and views. `distance_resolution_workflow.cpp` handles source-boundary choices for a queued transaction.
 - `edit_benchmark.cpp` provides the separate Debug edit benchmark: real inputs are used for in-memory Apply/Delete/Revert with byte protection; Save runs on regular-file copies in an exclusive temporary directory that preserves relative dependencies. It also checks refresh coalescing, rollback, and stage-timing contracts.
-- `element_inspector_data.cpp` manages opening and locating the Inspector, field and scene edit data, and Apply; `element_inspector_render.cpp` renders Inspector fields, optional insertion parameters, and variable-length Repeater/Section controls.
+- `element_inspector_data.cpp` manages opening and locating the Inspector, field and scene edit data, and Apply; `element_inspector_render.cpp` renders Inspector fields, optional insertion parameters, and variable-length Repeater/Section controls and normalizes which optional insertion parameters are enabled.
 - `editable_list_drafts.cpp` manages resource-list drafts; `new_element_wizard.cpp` owns new-element templates, the wizard, structured insertion, and the state and rendering of the New File wizard; `headless_entrypoints.cpp` reuses production App workflows for new-element, resource-list replacement/insertion, New File wizard, and Scenario creation contracts.
 - `new_project.cpp` stages the BVETs Project template beside its final targets, validates the staged Scenario, Map, and resource lists through maploader, and publishes the Scenario last. A publication failure rolls back entries moved by that request.
 - `app_dialogs.cpp` owns file dialogs, Scenario Route candidate selection, new Scenario file content, and other modal dialogs; the Structure List model-file picker is also reused to open arbitrary models from the 3D-Model Preview window; `element_inspector_data.cpp` handles deferred new-file requests, exclusive creation, and opening the result; `ui_elements.cpp` owns the dockspace, menus, toolbar, status bar, console, shortcuts, and settings projection; `scene_preview_lifecycle.cpp` owns scene/model preview startup, shutdown, rebuilding, visibility, and window rendering.
@@ -402,7 +414,7 @@ This section describes the main responsibilities of files in `include/` and `src
 
 - Layout groups nodes by Include depth and caches node sizes, connections, bounds, and revision. `file_structure_layout_is_current()` checks the cache; `rebuild_file_structure_layout()` rebuilds it when the source structure, font, or dimensions change.
 - `open_parent_directory_in_explorer()` opens the physical directory through ShellExecute. `render_source_file_context_menu()` supplies the shared Open Directory and Source Preview actions for the diagram and Inspector; in Edit mode, Include nodes also offer deferred Replace File and Unreference requests.
-- `App::render_file_structure_window()` draws the pannable canvas, hierarchy connections, main-file/Include nodes, hover tooltips, and context menus, and passes the selected node to the working-copy Text Preview.
+- `App::render_file_structure_window()` draws the pannable canvas, hierarchy connections, main-file/Include nodes, hover tooltips, and context menus,. The Source Preview context action opens the corresponding working-copy file.
 
 #### `src/main_window/text_preview.cpp`
 
@@ -414,7 +426,7 @@ This section describes the main responsibilities of files in `include/` and `src
 #### `src/main_window/touch_input.h` and `src/main_window/touch_input.cpp`
 
 - `TouchFrame` in the header collects each frame's tap, long-press, scroll, and pinch events, including `PinchAxis`; public functions handle Win32 messages, per-frame state, region consumption, popup gestures, and test injection.
-- `ActiveTouch`, `PairState`, and `TouchManager` track pointer IDs, press positions and times, movement thresholds, two-finger centers, and scale. Message handling recognizes down/update/up/capture-lost events; long press and scroll are mutually exclusive, and pinch maps distance changes to axis scaling.
+- `ActiveTouch`, `PairState`, and `TouchManager` track pointer IDs, press positions and times, movement thresholds, two-finger centers, and scale. Message handling recognizes down/update/up/capture-lost events. Scrolling starts after 8 px of movement and long-press eligibility ends after 12 px. Pinch maps finger distance to axis scaling.
 - `new_frame()` publishes and clears transient events, `consume_*` marks gestures as consumed, and `apply_touch_scroll_to_hovered_window()` maps them to ImGui scrolling. `debug_*` validates the state machine with a controlled clock and synthetic touch points.
 
 #### `src/main_window/map_marker_visuals.cpp`
@@ -427,7 +439,7 @@ This section describes the main responsibilities of files in `include/` and `src
 
 #### `src/canvas2d/canvas2D.cpp`
 
-- **Queries and view data:** `nearest_own_index()`, `interp_own_z()`, `track_info_at()`, `speed_at()`, and `curve_sections()` sample values for measurements and overlays. `current_plan_data()` caches own-track samples, stations, speed limits, and markers by their geometry and visibility inputs. `fit_plan_view()` combines the cached bounds with visible other tracks and Repeater endpoints and block corners. Each side receives padding equal to 5% of the longest combined edge. Profile data uses the same build/current split.
+- **Queries and view data:** `nearest_own_index()`, `sample_matrix_track_point()`, `track_info_at()`, `speed_at()`, and `curve_sections()` sample values for measurements and overlays. `current_plan_data()` caches own-track samples, stations, speed limits, and markers by their geometry and visibility inputs. `fit_plan_view()` combines the cached bounds with visible other tracks and Repeater endpoints and block corners. Each side receives padding equal to 5% of the longest combined edge. Profile data uses the same build/current split.
 - **View controls and rendering:** Measurement, focus, coordinate conversion, and `jump_to_distance()` share navigation. `render_plan_canvas()` coordinates mouse/touch input, visible-distance calculation, and drawing the background, grid, tracks, Repeaters, stations, markers, labels, 3D position, and focus.
 
 #### `src/canvas2d/canvas2d_alignment.cpp` and `src/shared/own_track_geometry.cpp`
@@ -442,7 +454,7 @@ This section describes the main responsibilities of files in `include/` and `src
 #### `src/canvas2d/canvas2d_marker_cache.h` and `src/canvas2d/canvas2d_marker_cache.cpp`
 
 - Matrix row/sample/lower/upper-bound functions sample own/other-track matrices by distance; local-offset functions position markers. Repeater LOD, bounds, and chunk construction define continuous scenery coverage.
-- `rebuild_speed_limit_marker_overlay_cache()` and `rebuild_marker_overlay_cache()` build plan markers, Repeater segments, other-train paths, and visibility indices from edit IDs, source rows, and track positions. `App` owns the caches and their invalidation.
+- `rebuild_speed_limit_marker_overlay_cache()` and `rebuild_marker_overlay_cache()` build plan markers, Repeater segments, and other-train paths from edit IDs, source rows, and track positions. `App` owns the caches and their invalidation. `table_navigation.cpp` sizes the visibility arrays.
 
 #### `src/canvas2d/canvas2d_interaction.h` and `src/canvas2d/canvas2d_interaction.cpp`
 
@@ -497,7 +509,7 @@ This section describes the main responsibilities of files in `include/` and `src
 - **Resource and scene lifetimes:** `load_model()`, `upload_model()`, and `reload_model()` manage single-model preview; `load_scene()`, dynamic/map/station refresh, and `clear_scene()` manage scene replacement and refresh. Pipelines are created on demand, textures reuse caches, instance buffers grow as needed, and matching release functions free resources.
 - **Chunks and placement:** `build_scene_chunks()` organizes Structure, Signal, Repeater, and track geometry by distance. Track sampling, cant frames, `make_track_placement_frame()`, and `make_track_world()` convert BVE placement parameters to world matrices. Scenes use camera-relative coordinates and reversed-Z depth.
 - **Markers and picking:** Shared 2D icon recipes generate 3D billboards; visibility changes rebuild marker indices. The pick pass writes object/marker IDs and reads back one pixel; highlight masks and outline compositing draw hovered and selected outlines.
-- **Route information:** `scene_route_overlay.cpp/.h` reuses route-value sampling to format radius, cant, gradient, speed limit, Section signal speed, and the next station. `Curve.Interpolate` intervals show evaluated radius/cant at both ends, direction arrows, and triangle separators; when both displayed radii are zero, they use the localized Straight label.
+- **Route information:** `scene_route_overlay.cpp/.h` formats sampled radius and cant. `canvas3d_scene_ui.cpp` assembles the gradient, speed limit, Section signal speed, and next station lines. `Curve.Interpolate` intervals show evaluated radius/cant at both ends, direction arrows, and triangle separators; when both displayed radii are zero, they use the localized Straight label.
 - **Frame orchestration:** `render_scene_preview()` in `canvas3d_scene_ui.cpp` handles asynchronous uploads, camera, gizmos, visible instances, drawing, picking, highlights, and context menus, then returns deferred navigation/edit/delete actions. Modules such as `canvas3d_scene_render.cpp` execute the render passes.
 
 Gizmos generate `Canvas3DPlacementDragUpdate` for each edit target: ordinary placement coordinates are truncated to millimeters; Sound3D X/Y update source offsets while Z updates distance in whole meters; explicit Repeater End Z updates the segment end. `Structure.PutBetween` uses a Z axis along the own track's forward direction and snaps distance to whole meters. Its worker coalesces the latest target, reuses track samples by longitudinal model slice, and publishes results to reusable dynamic vertex buffers.
@@ -535,11 +547,11 @@ The following files are under `src/table/` and compiled separately by CMake. `Ap
 | `datatable_internal.h` | Private inline column definitions and internal action/view/helper declarations; windows, cache construction, and specialized templates live in their respective `.cpp` files |
 | `datatable_cache.cpp` | Full `TableUiCache` hydration, dynamic Section/Signal columns, merged Repeater display rows, column-width measurement, and runtime speed-limit cache refresh |
 | `datatable_find.cpp` | Case-insensitive find/reset/step, unused-key search, and dedicated Structure/Signal/Sound App search APIs |
-| `datatable_resource_lists.cpp` | Shared editable-list rendering and Station, Structure model, Signal aspect, Sound, and Sound3D resource-list windows |
-| `datatable_route_tables.cpp` | Other-track, Station.Put, Structure, other-train, Repeater, Signal.Put, Section, and Variable windows |
+| `datatable_resource_lists.cpp` | Station.Put window, Shared editable-list rendering and Station, Structure model, Signal aspect, Sound, and Sound3D resource-list windows |
+| `datatable_route_tables.cpp` | Other-track, Structure, other-train, Repeater, Signal.Put, Section, and Variable windows |
 | `datatable_effect_tables.cpp` | Beacon, Irregularity, sound/noise, Background, Adhesion, CabIlluminance, Fog, Lighting, DrawDistance, and SpeedLimit windows |
 | `datatable_scenario.cpp` | Scenario File table and path/candidate editing UI |
-| `datatable_benchmark.cpp` | Debug-only real-map cache-rebuild, warm-hit, and no-input table-frame benchmarks, with cache-summary and source-integrity checks |
+| `datatable_benchmark.cpp` | Debug benchmarks cache rebuilds, warm cache hits, and table drawing using the supplied map, with source-integrity checks |
 | `table_navigation.cpp` | State reset after cache invalidation and table/plan/scene navigation |
 
 Map tables read `TableUiCache` and visibility state, and call shared `App` methods for draft changes, selection, and navigation. The Scenario table uses a separate Scenario draft.
@@ -560,12 +572,15 @@ Map tables read `TableUiCache` and visibility state, and call shared `App` metho
 
 #### `src/main_window/debug_headless.cpp`
 
-- **Shared utilities and options:** COM RAII, UTF paths, output files, timing statistics, hashes, snapshot matrix summaries, log capture, and fixture lookup provide deterministic headless output. This file also parses each mode's options. Edit benchmarks are implemented separately in `edit_benchmark.cpp`, and table cache/drawing benchmarks in `src/table/datatable_benchmark.cpp`.
+Headless helpers manage COM, graphics contexts, output, timing and typed snapshots. Route-based table benchmarks require a map path. Route and Scenario writeback contracts use temporary source copies; fixture creation belongs to the individual contracts.
+
+- **Shared utilities and options:** COM RAII, UTF paths, output files, timing statistics, hashes, snapshot matrix summaries, and log capture provide deterministic headless output. This file also parses each mode's options. Edit benchmarks are implemented separately in `edit_benchmark.cpp`, and table cache/drawing benchmarks in `src/table/datatable_benchmark.cpp`.
 - **Load, geometry, and scene checks:** Basic Map loading validates snapshot structure and matrices; Scenario loading validates v2 snapshots, edit roundtrips, candidate selection, and the resolved map. Plan/scene benchmarks repeatedly build caches and report stage timings, counts, and hashes; camera transfer checks the pose across rebuilds; scene debugging reads pixels and fog state to validate rendering.
 - **`typed_edit_headless`:** `Field/Change/Batch/Report` are RAII wrappers for the public edit ABI, managing string-view lifetimes, copies of dry-run/apply/commit reports, and failure information.
 - **Distance/own-track/other-track batches:** `distance_batch_headless` uses handles, edit targets, boundary choices, and reports to drive multi-file/Include/variable cases; own/other-track modes check method and argument-shape preservation, Apply/Reset/Commit, and geometry changes.
-- **List and linked edits:** `station_list_edit_headless` creates temporary CSV fixtures and checks editing, clearing, reordering, deletion, and original encoding; `repeater_batch_headless` checks chain updates, trim conversion, and atomic deletion; `section_edit_batch_headless` checks dynamic argument insertion/removal, null/expression preservation, and commit.
-- **Insertion and source anchors:** Insert modes check allowed templates, distance-block selection, and rejection of unknown fields; source-anchor/roundtrip modes check physical files, Include stacks, line/column/span, stable IDs, and consistency after saving and reloading.
+- **List and linked edits:** `station_list_edit_headless` checks row clearing, reordering, deletion, and encoding on the supplied map. `repeater_batch_headless` checks ten linked distance edits. `section_edit_batch_headless` covers variable-length parameters, nulls, and source expressions.
+- `repeater_key_edit_headless` and `other_track_key_edit_headless` check complete and incomplete renames, conflicts, Apply, and Reset.
+- **Insertion and source anchors:** Insert modes check allowed templates and distance blocks. The typed edit contract checks unknown fields. Source-anchor/roundtrip modes check physical files, Include stacks, line/column/span, stable IDs, and consistency after saving and reloading.
 - **UI and persistence checks:** Table find checks case handling, exact/step/unused state; touch uses synthetic input to check tap, long press, scroll, pinch, and consumption. Settings persistence uses a temporary directory to check canonical formats, defaults for invalid entries, file bytes after loading, and History boundaries. Each entry point reports PASS/FAIL.
 
 #### `src/main_window/edit_benchmark.cpp`
@@ -598,7 +613,7 @@ main / App
      -> C ABI exception boundary in maploader.cpp
         -> scenario_route -> KvScenarioSnapshot / Route candidates
         -> parse_map_context -> Parser -> MapContext
-        -> generate_geometry -> Matrix / scene control points
+        -> generate_geometry / generate_scene_geometry -> Matrix
         -> MapSnapshotBuilder -> KvMapSnapshot
         -> build_edit_report -> patched-source reparse and semantic validation -> memory overrides or transactional writes
 
@@ -733,7 +748,11 @@ Edit timing uses the steady clock in `operation_timing.h`. GUI and maploader rec
 
 Select checks by affected component and record build, contract-test, headless, and manual UI results separately. For disk writeback, compare after Save and reload; assess visual interactions such as rendering, menus, dialogs, and dragging manually.
 
-`komapedit.exe` uses the GUI subsystem. To capture output in PowerShell, use `Start-Process -Wait -WindowStyle Hidden -PassThru` with `--headless-output`. Supply input paths explicitly; omitted paths in some own-track, other-track, distance, Repeater, and Section modes fall back to a developer's local route.
+`komapedit.exe` uses the GUI subsystem. To capture output in PowerShell, use `Start-Process -Wait -WindowStyle Hidden -PassThru` with `--headless-output`.
+
+The command `--headless-load` is an alias for `--headless-load-map`. Pass a path to every mode that takes a Map or Scenario.
+
+Win32 tries hardware device creation first and uses WARP when creation returns `DXGI_ERROR_UNSUPPORTED`. Debug headless uses process-wide `SetErrorMode` to suppress system error dialogs. Persistence contracts use isolated INI directories.
 
 ### Performance benchmarks
 

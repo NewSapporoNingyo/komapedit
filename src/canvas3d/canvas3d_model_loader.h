@@ -17,6 +17,7 @@ inline constexpr std::string_view k_white_model_warning =
     "[WARN]canvas3D.cpp: rendering a white model because Assimp supplied no materials for ";
 
 std::vector<GpuVertex> copy_model_vertices(const MlMeshData& data);
+std::vector<MeshPart> copy_model_parts(const MlMeshData& data);
 
 class ModelLoaderClient {
 public:

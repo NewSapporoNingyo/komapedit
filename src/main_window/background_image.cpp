@@ -80,8 +80,6 @@ bool checked_rgba_image_layout(UINT width,
                                UINT& row_stride,
                                size_t& pixel_bytes,
                                std::string& error) {
-    row_stride = 0;
-    pixel_bytes = 0;
     if (width == 0 || height == 0) {
         error = "image dimensions must be nonzero";
         return false;
@@ -163,9 +161,61 @@ bool decode_background_image_rgba(const std::string& path, DecodedRgbaImage& dec
 } catch (const std::bad_alloc&) {
     error = "memory allocation failed while decoding the image";
     return false;
-} catch (const std::exception& exception) {
+} catch (const std::runtime_error& exception) {
     error = exception.what();
     return false;
+} catch (const std::length_error& exception) {
+    error = exception.what();
+    return false;
+}
+
+const char* upload_background_texture(ID3D11Device* device, TextureImage& image,
+                                      double brightness) try {
+    if (!device) return "Direct3D device is unavailable";
+    if (image.srv && image.brightness == brightness) return nullptr;
+    const unsigned char* pixels = image.pixels_rgba.data();
+    std::vector<unsigned char> adjusted;
+    if (brightness != 100.0) {
+        adjusted = image.pixels_rgba;
+        const double mul = brightness / 100.0;
+        for (size_t i = 0; i < adjusted.size(); i += 4) {
+            for (size_t channel = 0; channel < 3; ++channel) {
+                auto& component = adjusted[i + channel];
+                component = static_cast<unsigned char>(std::clamp(component * mul, 0.0, 255.0));
+            }
+        }
+        pixels = adjusted.data();
+    }
+
+    D3D11_TEXTURE2D_DESC desc = {};
+    desc.Width = static_cast<UINT>(image.width);
+    desc.Height = static_cast<UINT>(image.height);
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA sub = {};
+    sub.pSysMem = pixels;
+    sub.SysMemPitch = static_cast<UINT>(image.width) * 4;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+    HRESULT hr = device->CreateTexture2D(&desc, &sub, texture.GetAddressOf());
+    if (FAILED(hr)) return "Direct3D texture creation failed";
+
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> new_srv;
+    D3D11_SHADER_RESOURCE_VIEW_DESC srv_desc = {};
+    srv_desc.Format = desc.Format;
+    srv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    srv_desc.Texture2D.MipLevels = 1;
+    hr = device->CreateShaderResourceView(texture.Get(), &srv_desc, new_srv.GetAddressOf());
+    if (FAILED(hr)) return "Direct3D shader-resource-view creation failed";
+    release_com(image.srv);
+    image.srv = new_srv.Detach();
+    image.brightness = brightness;
+    return nullptr;
+} catch (const std::bad_alloc&) {
+    return "memory allocation failed while adjusting image brightness";
 }
 
 } // namespace
@@ -357,7 +407,7 @@ bool App::debug_background_drag_contract(const std::filesystem::path& directory,
     const HistoryState saved = load_history_state(history_path_);
     close_background_adjust();
     clear_background_image();
-    check("history_restores_confirmed_pose", bg_show_ && saved.recent_maps.size() == 1 &&
+    check("history_restores_confirmed_pose", view_2d_.show_background_image && saved.recent_maps.size() == 1 &&
         apply_background_history(saved.recent_maps.front().background) && bg_transform_ == rotated &&
         bg_brightness_ == saved.recent_maps.front().background.brightness);
     return passed;
@@ -494,7 +544,9 @@ bool App::debug_background_texture_contract(ID3D11Device* device,
         app.bg_image_.width = app.bg_image_.height = 1024;
         app.bg_image_.pixels_rgba.assign(size_t{1024} * 1024 * 4, 127);
         app.bg_brightness_ = 100;
-        if (!app.rebuild_background_texture()) throw std::runtime_error("background benchmark upload failed");
+        if (const char* error = upload_background_texture(device, app.bg_image_, app.bg_brightness_)) {
+            throw std::runtime_error(error);
+        }
         app.sync_pending_background_values();
         std::vector<double> samples;
         size_t replacements = 0;
@@ -594,10 +646,15 @@ void App::sync_pending_background_values() {
 }
 
 void App::apply_pending_background_values(bool save_history_entry) {
+    const double brightness = std::clamp(pending_bg_brightness_, 1.0, 200.0);
+    if (bg_image_.srv) {
+        if (const char* error = upload_background_texture(device_, bg_image_, brightness)) {
+            KME_ADD_LOG("[ERROR] Failed to adjust background image: " + bg_image_.path + ": " + error);
+            return;
+        }
+    }
     bg_transform_ = pending_bg_transform_;
-    bg_brightness_ = std::clamp(pending_bg_brightness_, 1.0, 200.0);
-    pending_bg_brightness_ = bg_brightness_;
-    if (!bg_image_.pixels_rgba.empty()) rebuild_background_texture();
+    pending_bg_brightness_ = bg_brightness_ = brightness;
     if (save_history_entry) save_current_background_to_history();
 }
 
@@ -645,8 +702,7 @@ bool App::apply_background_history(const BackgroundHistory& background) {
 bool App::load_background_image(const std::string& path, bool reset_parameters) {
     cancel_background_drag();
     bg_image_.release();
-    auto fail = [&](const std::string& reason) {
-        bg_image_.release();
+    const auto fail = [&](const std::string& reason) {
         const std::string message =
             "[ERROR] Failed to load background image: " + path + ": " + reason;
         KME_ADD_LOG(message);
@@ -654,110 +710,27 @@ bool App::load_background_image(const std::string& path, bool reset_parameters) 
         return false;
     };
 
-    try {
-        DecodedRgbaImage decoded;
-        std::string decode_error;
-        if (!decode_background_image_rgba(path, decoded, decode_error)) {
-            return fail(decode_error);
-        }
+    DecodedRgbaImage decoded;
+    std::string decode_error;
+    if (!decode_background_image_rgba(path, decoded, decode_error)) return fail(decode_error);
 
+    try {
         bg_image_.path = path;
-        bg_image_.width = static_cast<int>(decoded.width);
-        bg_image_.height = static_cast<int>(decoded.height);
-        bg_image_.pixels_rgba = std::move(decoded.pixels);
-        if (reset_parameters) {
-            bg_transform_.width = static_cast<double>(decoded.width);
-            bg_transform_.height = static_cast<double>(decoded.height);
-            bg_brightness_ = 100.0;
-        }
-        if (!rebuild_background_texture()) {
-            bg_image_.release();
-            return false;
-        }
-        return true;
-    } catch (const std::exception& error) {
-        return fail(error.what());
-    } catch (...) {
-        return fail("an unknown error occurred while decoding the image");
+    } catch (const std::bad_alloc&) {
+        return fail("memory allocation failed while retaining the image path");
     }
-}
-
-bool App::rebuild_background_texture() {
-    if (!device_ || bg_image_.pixels_rgba.empty()) return false;
-    UINT row_stride = 0;
-    size_t pixel_bytes = 0;
-    std::string layout_error;
-    if (bg_image_.width <= 0 || bg_image_.height <= 0 ||
-        !checked_rgba_image_layout(
-            static_cast<UINT>(bg_image_.width),
-            static_cast<UINT>(bg_image_.height),
-            row_stride, pixel_bytes, layout_error) ||
-        pixel_bytes != bg_image_.pixels_rgba.size()) {
-        KME_ADD_LOG("[ERROR] Failed to rebuild background image texture: " +
-                (layout_error.empty() ? std::string("pixel buffer size is inconsistent")
-                                      : layout_error));
-        return false;
+    bg_image_.width = static_cast<int>(decoded.width);
+    bg_image_.height = static_cast<int>(decoded.height);
+    bg_image_.pixels_rgba = std::move(decoded.pixels);
+    const double brightness = reset_parameters ? 100.0 : bg_brightness_;
+    if (const char* error = upload_background_texture(device_, bg_image_, brightness)) {
+        bg_image_.release();
+        return fail(error);
     }
-
-    const double brightness = std::clamp(bg_brightness_, 1.0, 200.0);
-    if (bg_image_.srv && bg_image_.brightness == brightness) return true;
-
-    try {
-        const unsigned char* pixels = bg_image_.pixels_rgba.data();
-        std::vector<unsigned char> adjusted;
-        if (brightness != 100.0) {
-            adjusted = bg_image_.pixels_rgba;
-            const double mul = brightness / 100.0;
-            for (size_t i = 0; i < adjusted.size(); i += 4) {
-                for (size_t channel = 0; channel < 3; ++channel) {
-                    auto& component = adjusted[i + channel];
-                    component = static_cast<unsigned char>(std::clamp(component * mul, 0.0, 255.0));
-                }
-            }
-            pixels = adjusted.data();
-        }
-
-        D3D11_TEXTURE2D_DESC desc = {};
-        desc.Width = static_cast<UINT>(bg_image_.width);
-        desc.Height = static_cast<UINT>(bg_image_.height);
-        desc.MipLevels = 1;
-        desc.ArraySize = 1;
-        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        desc.SampleDesc.Count = 1;
-        desc.Usage = D3D11_USAGE_DEFAULT;
-        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        D3D11_SUBRESOURCE_DATA sub = {};
-        sub.pSysMem = pixels;
-        sub.SysMemPitch = row_stride;
-        Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
-        HRESULT hr = device_->CreateTexture2D(&desc, &sub, texture.GetAddressOf());
-        if (FAILED(hr)) {
-            KME_ADD_LOG("[ERROR] Failed to rebuild background image texture: "
-                    "Direct3D texture creation failed");
-            return false;
-        }
-
-        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> new_srv;
-        D3D11_SHADER_RESOURCE_VIEW_DESC srv_desc = {};
-        srv_desc.Format = desc.Format;
-        srv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-        srv_desc.Texture2D.MipLevels = 1;
-        hr = device_->CreateShaderResourceView(texture.Get(), &srv_desc, new_srv.GetAddressOf());
-        if (FAILED(hr)) {
-            KME_ADD_LOG("[ERROR] Failed to rebuild background image texture: "
-                    "Direct3D shader-resource-view creation failed");
-            return false;
-        }
-        release_com(bg_image_.srv);
-        bg_image_.srv = new_srv.Detach();
-        bg_image_.brightness = brightness;
-        return true;
-    } catch (const std::exception& error) {
-        KME_ADD_LOG("[ERROR] Failed to rebuild background image texture: " +
-                std::string(error.what()));
-        return false;
-    } catch (...) {
-        KME_ADD_LOG("[ERROR] Failed to rebuild background image texture: unknown error");
-        return false;
+    if (reset_parameters) {
+        bg_transform_.width = decoded.width;
+        bg_transform_.height = decoded.height;
+        bg_brightness_ = brightness;
     }
+    return true;
 }

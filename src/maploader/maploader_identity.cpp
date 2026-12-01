@@ -70,7 +70,9 @@ std::string element_edit_id(const MapContext& ctx, const EditSourceRef& ref,
         std::to_string(ref.element_index) + "|" + row_kind;
     auto cached = ctx.element_edit_id_cache.find(cache_key);
     if (cached != ctx.element_edit_id_cache.end()) return cached->second;
-    std::string edit_id = native_element_edit_id(ctx, ref, row_kind);
+    const auto& statement = ctx.parsed_statements[ref.statement_index];
+    std::string edit_id = make_edit_id(source_file_key(ctx, statement.source),
+                                       statement.global_order, row_kind, ref.element_index);
     auto stable = ctx.native_element_edit_id_to_stable.find(edit_id);
     if (stable != ctx.native_element_edit_id_to_stable.end()) edit_id = stable->second;
     auto inserted = ctx.element_edit_id_cache.emplace(cache_key, std::move(edit_id));

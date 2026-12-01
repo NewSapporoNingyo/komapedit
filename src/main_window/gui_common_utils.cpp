@@ -262,12 +262,7 @@ void render_inline_wrapped_text(const char* label, const std::string& value) {
 }
 
 std::wstring utf8_to_wide(const std::string& text) {
-    if (text.empty()) return {};
-    int n = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
-    if (n <= 0) return {};
-    std::wstring out(n, L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), n);
-    return out;
+    return kme::maploader::utf8_path_to_wide(text);
 }
 
 std::string wide_to_utf8(const std::wstring& text) {

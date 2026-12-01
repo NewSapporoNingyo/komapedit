@@ -10,7 +10,7 @@
 
 #include "maploader_internal.h"
 
-#include <atomic>
+#include <charconv>
 
 namespace kme::maploader::detail {
 
@@ -27,25 +27,8 @@ using kme::maploader::read_binary_file;
 namespace {
 
 thread_local LoadTiming* g_active_timing = nullptr;
-std::atomic<size_t> g_active_maploader_tasks{0};
 
 } // namespace
-
-bool try_acquire_maploader_task_slot() noexcept {
-    size_t active = g_active_maploader_tasks.load(std::memory_order_relaxed);
-    while (active < k_max_parallel_maploader_tasks) {
-        if (g_active_maploader_tasks.compare_exchange_weak(
-                active, active + 1, std::memory_order_acq_rel,
-                std::memory_order_relaxed)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-void release_maploader_task_slot() noexcept {
-    g_active_maploader_tasks.fetch_sub(1, std::memory_order_acq_rel);
-}
 
 double elapsed_seconds_since(SteadyClock::time_point started_at) {
     return std::chrono::duration<double>(SteadyClock::now() - started_at).count();
@@ -67,7 +50,7 @@ std::string ascii_lower(std::string s) {
     return s;
 }
 
-std::string trim_field_copy(const std::string& s) {
+std::string_view trim_field_view(std::string_view s) {
     size_t begin = 0;
     size_t end = s.size();
     while (begin < end) {
@@ -93,6 +76,10 @@ std::string trim_field_copy(const std::string& s) {
         }
     }
     return s.substr(begin, end - begin);
+}
+
+std::string trim_field_copy(const std::string& s) {
+    return std::string(trim_field_view(s));
 }
 
 static bool parse_trimmed_finite_number(const std::string& trimmed, double& value) {
@@ -543,7 +530,7 @@ std::string replace_resource_list_comment(std::string_view line,
     return result;
 }
 
-std::string strip_ini_comment_copy(const std::string& line) {
+size_t ini_comment_begin(std::string_view line) {
     bool single_quoted = false;
     bool double_quoted = false;
     for (size_t i = 0; i < line.size(); ++i) {
@@ -553,10 +540,14 @@ std::string strip_ini_comment_copy(const std::string& line) {
         } else if (ch == '"' && !single_quoted) {
             double_quoted = !double_quoted;
         } else if ((ch == '#' || ch == ';') && !single_quoted && !double_quoted) {
-            return line.substr(0, i);
+            return i;
         }
     }
-    return line;
+    return line.size();
+}
+
+std::string strip_ini_comment_copy(const std::string& line) {
+    return line.substr(0, ini_comment_begin(line));
 }
 
 std::string trim_matching_quotes(std::string text) {
@@ -648,10 +639,6 @@ size_t register_source_file_index(MapContext& ctx, const LoadedText& loaded) {
     ctx.source_file_indices[record.source_key] = index;
     ctx.source_files.push_back(std::move(record));
     return index;
-}
-
-void register_source_file(MapContext& ctx, const LoadedText& loaded) {
-    register_source_file_index(ctx, loaded);
 }
 
 std::string include_stack_key(const std::vector<std::string>& stack) {
@@ -811,6 +798,73 @@ VariableEnvironmentSnapshot current_variable_environment_snapshot(MapContext& ct
         rebuild_variable_environment_snapshot(ctx);
     }
     return ctx.variable_environment_snapshot;
+}
+
+static bool parse_include_invocation_number(std::string_view& text, size_t& value) {
+    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (parsed.ec != std::errc{}) return false;
+    text.remove_prefix(static_cast<size_t>(parsed.ptr - text.data()));
+    return true;
+}
+
+static bool consume_include_separator(std::string_view& text, char separator) {
+    if (text.empty() || text.front() != separator) return false;
+    text.remove_prefix(1);
+    return true;
+}
+
+static bool parse_include_invocation_segment(std::string_view& text, std::string_view& segment) {
+    size_t length = 0;
+    if (!parse_include_invocation_number(text, length) ||
+        !consume_include_separator(text, ':') || length > text.size()) {
+        return false;
+    }
+    segment = text.substr(0, length);
+    text.remove_prefix(length);
+    return true;
+}
+
+using IncludeCallSite = std::tuple<std::string_view, size_t, size_t>;
+
+std::vector<bool> include_subtree_mask(const MapContext& ctx,
+                                       const std::vector<size_t>& statement_indices) {
+    std::set<IncludeCallSite> sites;
+    for (size_t index : statement_indices) {
+        const auto& span = ctx.parsed_statements.at(index).source;
+        sites.emplace(source_file_key(ctx, span), span.byte_start, span.byte_end);
+    }
+
+    std::vector<bool> excluded(ctx.include_invocation_keys.size(), false);
+    for (size_t id = 0; id < ctx.include_invocation_keys.size(); ++id) {
+        std::string_view key = ctx.include_invocation_keys[id];
+        while (key != k_root_include_invocation_key) {
+            std::string_view parent;
+            std::string_view source;
+            size_t begin = 0;
+            size_t end = 0;
+            if (!parse_include_invocation_segment(key, parent) ||
+                !consume_include_separator(key, '|') ||
+                !parse_include_invocation_segment(key, source) ||
+                !consume_include_separator(key, '|') ||
+                !parse_include_invocation_number(key, begin) ||
+                !consume_include_separator(key, ':') ||
+                !parse_include_invocation_number(key, end)) {
+                throw std::runtime_error("invalid internal Include invocation key");
+            }
+            if (sites.count({source, begin, end})) {
+                excluded[id] = true;
+                break;
+            }
+            key = parent;
+        }
+    }
+    std::vector<bool> result;
+    result.reserve(ctx.parsed_statements.size());
+    for (const auto& statement : ctx.parsed_statements) {
+        const auto id = statement.source.include_invocation_index;
+        result.push_back(id != k_no_source_ref && excluded[id]);
+    }
+    return result;
 }
 
 void rebuild_variable_environment_snapshot(MapContext& ctx) {
@@ -998,6 +1052,12 @@ std::string signal_aspect_structure_key_field_name(size_t zero_based_index) {
     return "structureKey" + std::to_string(zero_based_index + 1);
 }
 
+bool parse_edit_decimal_index(std::string_view text, size_t& value) {
+    const char* const end = text.data() + text.size();
+    const auto result = std::from_chars(text.data(), end, value);
+    return result.ec == std::errc{} && result.ptr == end;
+}
+
 static bool parse_numbered_resource_field(
     std::string_view field_name, std::string_view prefix,
     size_t& zero_based_index) {
@@ -1005,17 +1065,8 @@ static bool parse_numbered_resource_field(
         field_name.compare(0, prefix.size(), prefix) != 0) {
         return false;
     }
-    size_t value = 0;
-    for (size_t index = prefix.size(); index < field_name.size(); ++index) {
-        const char ch = field_name[index];
-        if (ch < '0' || ch > '9') return false;
-        const size_t digit = static_cast<size_t>(ch - '0');
-        if (value > (std::numeric_limits<size_t>::max() - digit) / 10) {
-            return false;
-        }
-        value = value * 10 + digit;
-    }
-    if (value == 0) return false;
+    size_t value;
+    if (!parse_edit_decimal_index(field_name.substr(prefix.size()), value) || value == 0) return false;
     zero_based_index = value - 1;
     return true;
 }

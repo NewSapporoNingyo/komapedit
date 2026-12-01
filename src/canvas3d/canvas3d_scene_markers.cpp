@@ -247,60 +247,38 @@ bool Canvas3D::Impl::scene_marker_font_cache_current() const {
         scene_marker_font_texture_height == atlas->TexData->Height;
 }
 
-void Canvas3D::Impl::draw_visible_scene_markers(double visible_min,
-                                double visible_max,
-                                DVec3 render_origin,
-                                const Mat4& view_proj) {
-    KME_SCENE_PROFILE(Markers);
-    if (scene_marker_chunks.empty()) return;
+template <typename Chunks, typename Draw>
+static void visit_scene_marker_chunks(const Chunks& chunks, double camera_distance,
+                                    double visible_min, double visible_max, Draw&& draw) {
+    if (chunks.empty()) return;
     size_t camera_chunk = 0;
-    while (camera_chunk + 1 < scene_marker_chunks.size() &&
-           scene_marker_chunks[camera_chunk].d_max <
-               scene_camera_distance) {
+    while (camera_chunk + 1 < chunks.size() &&
+           chunks[camera_chunk].d_max < camera_distance) {
         ++camera_chunk;
     }
-
-    for (size_t i = scene_marker_chunks.size();
-         i-- > camera_chunk;) {
-        const SceneMarkerChunkGpu& chunk = scene_marker_chunks[i];
-        if (chunk.d_max < visible_min || chunk.d_min > visible_max) {
-            continue;
-        }
-        draw_scene_marker_chunk(chunk, render_origin, view_proj);
-    }
-    for (size_t i = 0; i < camera_chunk; ++i) {
-        const SceneMarkerChunkGpu& chunk = scene_marker_chunks[i];
-        if (chunk.d_max < visible_min || chunk.d_min > visible_max) {
-            continue;
-        }
-        draw_scene_marker_chunk(chunk, render_origin, view_proj);
-    }
+    const auto visit = [&](size_t index) {
+        const auto& chunk = chunks[index];
+        if (chunk.d_max >= visible_min && chunk.d_min <= visible_max) draw(chunk);
+    };
+    for (size_t i = chunks.size(); i-- > camera_chunk;) visit(i);
+    for (size_t i = 0; i < camera_chunk; ++i) visit(i);
 }
 
-bool Canvas3D::Impl::draw_visible_scene_marker_picks(double visible_min,
-                                     double visible_max,
-                                     DVec3 render_origin,
-                                     const Mat4& view_proj) {
-    if (scene_marker_chunks.empty() || !scene_marker_pick_ids_valid()) return false;
-    bool drew = false;
-    size_t camera_chunk = 0;
-    while (camera_chunk + 1 < scene_marker_chunks.size() &&
-           scene_marker_chunks[camera_chunk].d_max <
-               scene_camera_distance) {
-        ++camera_chunk;
-    }
+void Canvas3D::Impl::draw_visible_scene_markers(double visible_min, double visible_max,
+                                               DVec3 render_origin, const Mat4& view_proj) {
+    KME_SCENE_PROFILE(Markers);
+    visit_scene_marker_chunks(scene_marker_chunks, scene_camera_distance, visible_min, visible_max,
+        [&](const auto& chunk) { draw_scene_marker_chunk(chunk, render_origin, view_proj); });
+}
 
-    const auto draw_chunk = [&](const SceneMarkerChunkGpu& chunk) {
-        if (chunk.d_max < visible_min || chunk.d_min > visible_max) return;
-        drew = draw_scene_marker_pick_chunk(
-            chunk, render_origin, view_proj) || drew;
-    };
-    for (size_t i = scene_marker_chunks.size(); i-- > camera_chunk;) {
-        draw_chunk(scene_marker_chunks[i]);
-    }
-    for (size_t i = 0; i < camera_chunk; ++i) {
-        draw_chunk(scene_marker_chunks[i]);
-    }
+bool Canvas3D::Impl::draw_visible_scene_marker_picks(double visible_min, double visible_max,
+                                                    DVec3 render_origin, const Mat4& view_proj) {
+    if (!scene_marker_pick_ids_valid()) return false;
+    bool drew = false;
+    visit_scene_marker_chunks(scene_marker_chunks, scene_camera_distance, visible_min, visible_max,
+        [&](const auto& chunk) {
+            drew = draw_scene_marker_pick_chunk(chunk, render_origin, view_proj) || drew;
+        });
     return drew;
 }
 
@@ -762,13 +740,6 @@ void Canvas3D::Impl::append_scene_marker_icon(
     }
 }
 
-void Canvas3D::Impl::scene_marker_frame(const Canvas3DTrackPoint& point,
-                               DVec3& right,
-                               DVec3& up,
-                               DVec3& forward) {
-    scene_track_surface_frame(point, right, up, forward);
-}
-
 SceneMarkerGeometrySpan Canvas3D::Impl::append_scene_marker_geometry(
     const Canvas3DSceneMarker& marker,
     size_t marker_index,
@@ -783,16 +754,12 @@ SceneMarkerGeometrySpan Canvas3D::Impl::append_scene_marker_geometry(
     SceneMarkerGeometrySpan span;
     span.vertex_first = vertices.size();
     span.range_first = ranges.size();
-    if (marker_index >
-        static_cast<size_t>(std::numeric_limits<std::uint32_t>::max())) {
-        return span;
-    }
 
     const Canvas3DTrackPoint& point = marker.track_point;
     DVec3 right;
     DVec3 up;
     DVec3 forward;
-    scene_marker_frame(point, right, up, forward);
+    scene_track_surface_frame(point, right, up, forward);
     const bool sound3d = marker.kind == MapMarkerVisualKind::MapSound3D;
     const DVec3 center =
         DVec3{point.x, point.y, point.z} +
@@ -1017,7 +984,7 @@ bool Canvas3D::Impl::rebuild_scene_marker_visible_indices(std::string& error) {
             bool visible = range.label
                 ? scene_marker_visibility.label_visible(range.kind)
                 : scene_marker_visibility.marker_visible(range.kind);
-            if (visible && range.marker_index < scene_data.markers.size()) {
+            if (visible) {
                 const std::string& marker_track_key =
                     scene_data.markers[range.marker_index].track_key;
                 if (!marker_track_key.empty()) {
@@ -1029,12 +996,6 @@ bool Canvas3D::Impl::rebuild_scene_marker_visible_indices(std::string& error) {
             range.visible = visible && range.count > 0;
             range.visible_first = 0;
             if (!range.visible) continue;
-            const size_t end =
-                static_cast<size_t>(range.first) + range.count;
-            if (end > chunk.source_indices.size()) {
-                range.visible = false;
-                continue;
-            }
             std::copy_n(
                 chunk.source_indices.data() + range.first,
                 range.count,
@@ -1060,6 +1021,11 @@ bool Canvas3D::Impl::build_scene_marker_chunks(std::string& error) {
     kme::timing::GuiTiming::Stage edit_timing(kme::timing::GuiStage::SceneMarkerGpu);
     error.clear();
     release_scene_marker_chunks();
+    if (!scene_data.markers.empty() &&
+        scene_data.markers.size() - 1 > std::numeric_limits<std::uint32_t>::max()) {
+        error = "too many scene markers for a Direct3D 11 vertex attribute";
+        return false;
+    }
     scene_marker_chunks.resize(scene_chunks.size());
     for (size_t marker_index = 0;
          marker_index < scene_data.markers.size();
@@ -1161,12 +1127,6 @@ bool Canvas3D::Impl::build_scene_marker_chunks(std::string& error) {
         for (const size_t marker_index : marker_indices[chunk_index]) {
             const Canvas3DSceneMarker& marker =
                 scene_data.markers[marker_index];
-            if (marker_index >
-                static_cast<size_t>(std::numeric_limits<std::uint32_t>::max())) {
-                error = "too many scene markers for a Direct3D 11 vertex attribute";
-                release_scene_marker_chunks();
-                return false;
-            }
             const SceneMarkerGeometrySpan span = append_scene_marker_geometry(
                 marker, marker_index, gpu_chunk.origin,
                 marker_lateral_offsets[marker_index], *font, *baked, font_size,

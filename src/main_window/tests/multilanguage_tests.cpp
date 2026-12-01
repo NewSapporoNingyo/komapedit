@@ -57,7 +57,7 @@ std::multiset<std::string> placeholders(std::string_view text) {
 }
 
 bool complete_translations(const Translation& translation) {
-    constexpr std::size_t expected_key_count = 628;
+    constexpr std::size_t expected_key_count = 614;
     struct LanguageTable {
         const char* name;
         Language language;
@@ -74,6 +74,12 @@ bool complete_translations(const Translation& translation) {
     for (const auto& table : tables) {
         if (table.texts->size() != expected_key_count) {
             std::cerr << "unexpected translation map size: " << table.name << '\n';
+            return false;
+        }
+        const auto about = table.texts->find("about.text");
+        if (about == table.texts->end() ||
+            placeholders(about->second) != std::multiset<std::string>{"{version}"}) {
+            std::cerr << "expected one About version placeholder: " << table.name << '\n';
             return false;
         }
         for (const auto& [key, english] : translation.en) {

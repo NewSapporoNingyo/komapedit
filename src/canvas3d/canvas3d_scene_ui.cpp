@@ -138,9 +138,7 @@ void Canvas3D::Impl::draw_scene_route_overlay(ImDrawList* draw, ImVec2 origin, I
 
     const bool gradient_transition =
         gradient.mode != route_value_sampling::Mode::Constant;
-    const bool use_gradient_target =
-        !gradient_transition || std::abs(gradient.to_value) > k_scene_route_display_zero_epsilon ||
-        std::abs(gradient.from_value) <= k_scene_route_display_zero_epsilon;
+    const bool use_gradient_target = scene_route_overlay::use_transition_target(gradient);
     const double displayed_gradient = gradient_transition
         ? (use_gradient_target ? gradient.to_value : gradient.from_value)
         : gradient.value;
@@ -149,7 +147,7 @@ void Canvas3D::Impl::draw_scene_route_overlay(ImDrawList* draw, ImVec2 origin, I
                                        std::abs(displayed_gradient));
     char gradient_line[160] = {};
     const char* gradient_prefix = gradient_transition ? "[Tr.] " : "";
-    if (std::abs(displayed_gradient) <= k_scene_route_display_zero_epsilon) {
+    if (std::abs(displayed_gradient) <= scene_route_overlay::k_display_zero_epsilon) {
         std::snprintf(gradient_line, sizeof(gradient_line), "%s0‰", gradient_prefix);
     } else {
         std::snprintf(gradient_line, sizeof(gradient_line), "%s%s %s‰",

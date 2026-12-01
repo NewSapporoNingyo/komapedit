@@ -10,6 +10,7 @@
 #endif
 
 #include "app_settings.h"
+#include "debug_headless.h"
 #include "runtime_paths.h"
 
 #include "imgui.h"
@@ -29,6 +30,7 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -333,7 +335,9 @@ std::optional<double> parse_finite_number(const std::string& value) {
         const double parsed = std::stod(text, &used);
         if (used != text.size() || !std::isfinite(parsed)) return std::nullopt;
         return parsed;
-    } catch (...) {
+    } catch (const std::invalid_argument&) {
+        return std::nullopt;
+    } catch (const std::out_of_range&) {
         return std::nullopt;
     }
 }
@@ -522,7 +526,16 @@ static bool write_user_settings(std::ostream& out, const UserSettings& settings)
     return static_cast<bool>(out);
 }
 
+static bool ensure_output_directory(const std::filesystem::path& path) {
+    const auto directory = path.parent_path();
+    if (directory.empty()) return true;
+    std::error_code error;
+    std::filesystem::create_directories(directory, error);
+    return !error;
+}
+
 bool save_user_settings(const UserSettings& settings) {
+    if (!ensure_output_directory(settings.path)) return false;
     std::ofstream out(settings.path, std::ios::binary | std::ios::trunc);
     if (!out) return false;
     const bool written = write_user_settings(out, settings);
@@ -706,7 +719,7 @@ static bool write_imgui_layout(std::ostream& out, const char* data, size_t size)
 bool save_imgui_layout(const std::filesystem::path& path) {
     size_t size = 0;
     const char* data = ImGui::SaveIniSettingsToMemory(&size);
-    if (!data || size == 0) return false;
+    if (!data || size == 0 || !ensure_output_directory(path)) return false;
 
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (!out) return false;
@@ -723,6 +736,7 @@ bool imgui_layout_save_pending() {
 bool ensure_history_file(const std::filesystem::path& path) {
     std::error_code ec;
     if (std::filesystem::exists(path, ec) && !ec) return true;
+    if (!ensure_output_directory(path)) return false;
     std::ofstream out(path, std::ios::binary);
     return static_cast<bool>(out);
 }
@@ -905,6 +919,7 @@ bool save_history_entries(const std::filesystem::path& path, const std::vector<R
 }
 
 bool save_history_state(const std::filesystem::path& path, const HistoryState& history) {
+    if (!ensure_output_directory(path)) return false;
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (!out) return false;
     const bool written = write_history_entries(out, history.recent_maps);
@@ -925,21 +940,8 @@ bool save_history_state(const std::filesystem::path& path, const HistoryState& h
 
 #ifndef NDEBUG
 bool debug_settings_write_failure_contract() {
-    class FailingBuffer : public std::streambuf {
-    public:
-        explicit FailingBuffer(bool fail_on_flush) : fail_on_flush_(fail_on_flush) {}
-    private:
-        bool fail_on_flush_;
-        std::streamsize xsputn(const char*, std::streamsize count) override {
-            return fail_on_flush_ ? count : 0;
-        }
-        int_type overflow(int_type value) override {
-            return fail_on_flush_ ? traits_type::not_eof(value) : traits_type::eof();
-        }
-        int sync() override { return -1; }
-    };
     for (bool fail_on_flush : {false, true}) {
-        FailingBuffer settings_buffer(fail_on_flush), history_buffer(fail_on_flush), layout_buffer(fail_on_flush);
+        HeadlessFailingOutputBuffer settings_buffer(fail_on_flush), history_buffer(fail_on_flush), layout_buffer(fail_on_flush);
         std::ostream settings_out(&settings_buffer), history_out(&history_buffer), layout_out(&layout_buffer);
         if (write_user_settings(settings_out, UserSettings{}) ||
             write_history_entries(history_out, {RecentMapEntry{"map.txt", {}}}) ||

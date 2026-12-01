@@ -224,7 +224,7 @@ EXE 与 `maploader.dll` 使用 API v15。后台复用磁盘基线，完整重解
 
 ## S10 统一版本与构建信息（已完成）
 
-六语「关于」共用[版本模块](../src/main_window/version.cpp)，在原版本行显示应用版本、Git 缩写提交哈希和分支，例如 `Version 0.8.0(git 54c0a08/dev)`。分离 HEAD 使用 `detached`。源码压缩包构建显示应用版本。
+六语「关于」共用[版本模块](../src/main_window/version.cpp)，在原版本行显示应用版本、Git 缩写提交哈希和分支，格式为 `Version <version>(git <commit>/<branch>)`。分离 HEAD 使用 `detached`。源码压缩包构建显示应用版本。
 
 Debug 和 Release 均通过六语空白界面验收。在独立工作区切换分支、创建空提交和进入分离 HEAD 后，直接运行 `cmake --build` 均刷新了版本行。源码和 Git 状态相同的后续构建仅执行 Git 信息检查。
 

@@ -10,6 +10,7 @@
 
 #define MAPLOADER_EXPORTS
 #include "maploader_internal.h"
+#include "edit_diagnostics.h"
 
 #include "c_api.h"
 #include "diagnostics.h"
@@ -31,6 +32,8 @@ struct KvEditReplay {
     std::unordered_map<std::string, std::string> disk_hashes;
     std::unordered_map<std::string, std::string> disk_ids;
     std::unique_ptr<kme::maploader::detail::MapContext> baseline;
+    std::unique_ptr<kme::maploader::detail::EditReportSnapshotStorage> report;
+    std::uint64_t report_revision = 0;
     uint64_t content_revision;
     uint64_t geometry_revision;
     uint64_t scene_revision;
@@ -533,7 +536,8 @@ KV_API int kv_edit_dry_run_typed(void* handle, const KvEditBatch* batch,
         std::vector<MapEditChange> changes = kme::maploader::detail::copy_edit_batch(*batch);
         conversion.finish();
         MapEditReport report = kme::maploader::detail::plan_staged_edit_batch(*ctx, changes);
-        *out_report = kme::maploader::detail::build_edit_report_snapshot(*ctx, report);
+        *out_report = kme::maploader::detail::build_edit_report_snapshot(
+            ctx->edit_report_snapshot, ctx->edit_report_revision, report);
         return report.ok() ? "success" : "blocked";
     });
 }
@@ -562,7 +566,8 @@ KV_API int kv_edit_apply_to_memory_typed(void* handle, const KvEditBatch* batch,
                 report.blocking_errors.push_back(std::string("edited cache reload failed: ") + e.what());
             }
         }
-        *out_report = kme::maploader::detail::build_edit_report_snapshot(*ctx, report);
+        *out_report = kme::maploader::detail::build_edit_report_snapshot(
+            ctx->edit_report_snapshot, ctx->edit_report_revision, report);
         return report.ok() ? "success" : "blocked";
     });
 }
@@ -598,7 +603,8 @@ KV_API int kv_edit_apply_typed(void* handle, const KvEditBatch* batch,
         if (report.ok()) {
             kme::maploader::detail::finalize_direct_disk_apply(*ctx, report);
         }
-        *out_report = kme::maploader::detail::build_edit_report_snapshot(*ctx, report);
+        *out_report = kme::maploader::detail::build_edit_report_snapshot(
+            ctx->edit_report_snapshot, ctx->edit_report_revision, report);
         return report.ok() ? "success" : "blocked";
     });
 }
@@ -615,7 +621,8 @@ KV_API int kv_edit_commit_typed(void* handle, KvEditReportSnapshot* out_report,
         ctx->edit_report_snapshot.reset();
         ctx->edit_target_snapshot.reset();
         MapEditReport report = kme::maploader::detail::commit_memory_edits(*ctx);
-        *out_report = kme::maploader::detail::build_edit_report_snapshot(*ctx, report);
+        *out_report = kme::maploader::detail::build_edit_report_snapshot(
+            ctx->edit_report_snapshot, ctx->edit_report_revision, report);
         return report.ok() ? "success" : "blocked";
     });
 }
@@ -661,7 +668,7 @@ KV_API int kv_edit_replay_prepare_typed(KvEditReplay* replay, const KvEditBatch*
         *out_candidate = nullptr;
         *out_report = {};
         if (!replay || !batch) throw std::runtime_error("edit replay or batch is null");
-        if (replay->baseline) replay->baseline->edit_report_snapshot.reset();
+        replay->report.reset();
         const std::vector<MapEditChange> changes = copy_edit_batch(*batch);
         MapEditReport report;
         std::unique_ptr<MapContext> candidate;
@@ -675,7 +682,7 @@ KV_API int kv_edit_replay_prepare_typed(KvEditReplay* replay, const KvEditBatch*
                 for (const auto& source : replay->baseline->source_files) {
                     const auto bytes = kme::maploader::read_binary_file(path_from_utf8(source.file_path));
                     if (hex64(stable_hash64(bytes)) != source.source_hash) {
-                        throw std::runtime_error("source file changed externally: " + source.file_path);
+                        throw std::runtime_error(std::string(kme::edit_diagnostics::source_changed) + source.file_path);
                     }
                 }
             }
@@ -684,9 +691,7 @@ KV_API int kv_edit_replay_prepare_typed(KvEditReplay* replay, const KvEditBatch*
                 candidate = std::make_unique<MapContext>(std::move(*report.validated_context));
             }
         }
-        // Keep report lifetime tied to the replay, including empty and blocked batches.
-        if (!replay->baseline) replay->baseline = load_replay_baseline(*replay);
-        *out_report = build_edit_report_snapshot(*replay->baseline, report);
+        *out_report = build_edit_report_snapshot(replay->report, replay->report_revision, report);
         if (!candidate) return "blocked";
         candidate->content_revision = ++replay->content_revision;
         candidate->geometry_revision = ++replay->geometry_revision;

@@ -57,14 +57,7 @@ int App::run_debug_headless_legacy_fog_edit(const HeadlessLegacyFogEditOptions& 
     std::map<std::string, std::string> protected_sources;
     ID3D11Device* device = nullptr;
     ID3D11DeviceContext* context = nullptr;
-    ImGui::CreateContext();
-    ImPlot::CreateContext();
-    ImGuiIO& io = ImGui::GetIO();
-    io.IniFilename = nullptr;
-    io.DisplaySize = ImVec2(1280, 720);
-    io.DeltaTime = 1.0f / 60.0f;
-    io.Fonts->AddFontDefault();
-    io.Fonts->Build();
+    HeadlessGuiContext gui;
     ImGui::NewFrame();
     try {
         require(preview.ok && edit_metadata.ok, "both_load_profiles_succeeded");
@@ -79,18 +72,8 @@ int App::run_debug_headless_legacy_fog_edit(const HeadlessLegacyFogEditOptions& 
         UserSettings settings;
         settings.language = Language::En;
         App app(device, settings, 1.0f, false, false);
-        app.handle_ = preview.handle;
-        preview.handle = nullptr;
-        app.model_ = std::move(preview.model);
-        app.file_path_ = options.path;
-        app.has_model_ = true;
-        app.edit_mode_enabled_ = true;
-        app.edit_memory_matches_pending_ledger_ = true;
-        app.dmin_ = app.model_.default_min;
-        app.dmax_ = app.model_.default_max;
-        app.unit_distance_ = options.unit_distance;
+        app.adopt_headless_map(preview, options.unit_distance);
         app.apply_edit_metadata_result(std::move(edit_metadata));
-        edit_metadata.handle = nullptr;
         require(app.edit_registry_loaded_ && app.model_.legacy_fogs.size() == baseline.size(),
                 "preview_edit_metadata_merged");
         for (size_t i = 0; i < baseline.size(); ++i) {
@@ -256,10 +239,6 @@ int App::run_debug_headless_legacy_fog_edit(const HeadlessLegacyFogEditOptions& 
         }
     }
     ImGui::EndFrame();
-    ImPlot::DestroyContext();
-    ImGui::DestroyContext();
-    if (preview.handle) kv_free(preview.handle);
-    if (edit_metadata.handle) kv_free(edit_metadata.handle);
     if (context) context->Release();
     if (device) device->Release();
     *out << "failed_cases=" << failed_cases << "\nresult=" << (failed_cases == 0 ? "PASS" : "FAIL") << '\n';

@@ -62,10 +62,22 @@ for %%F in (
         exit /b 1
     )
 )
-if not exist "build\settings\" mkdir "build\settings"
+if not exist "build\settings\" (
+    mkdir "build\settings"
+    if errorlevel 1 (
+        echo Failed to create settings directory: "build\settings"
+        exit /b 1
+    )
+)
 
 for %%F in (LICENSE NOTICE THIRD_PARTY_NOTICES.md) do (
-    if exist "%%F" copy /y "%%F" "build\%%F" >nul
+    if exist "%%F" (
+        copy /y "%%F" "build\%%F" >nul
+        if errorlevel 1 (
+            echo Failed to copy "%%F" to "build\%%F"
+            exit /b 1
+        )
+    )
 )
 
 echo komapedit dev built: %cd%\build

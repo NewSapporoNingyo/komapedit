@@ -43,8 +43,6 @@ int App::run_debug_headless_pretrain_edit(const HeadlessPreTrainEditOptions& opt
         false, 0.0, 0.0, options.unit_distance, edit_options);
     if (!preview.ok || !metadata.ok) {
         *out << "load_error=" << preview.error << " " << metadata.error << "\nresult=FAIL\n";
-        if (preview.handle) kv_free(preview.handle);
-        if (metadata.handle) kv_free(metadata.handle);
         return 2;
     }
     int failures = 0;
@@ -54,31 +52,14 @@ int App::run_debug_headless_pretrain_edit(const HeadlessPreTrainEditOptions& opt
         if (!ok) ++failures;
         return ok;
     };
-    ImGui::CreateContext();
-    ImPlot::CreateContext();
-    ImGuiIO& io = ImGui::GetIO();
-    io.DisplaySize = ImVec2(1280, 720);
-    io.DeltaTime = 1.0f / 60.0f;
-    io.IniFilename = nullptr;
-    io.Fonts->AddFontDefault();
-    io.Fonts->Build();
+    HeadlessGuiContext gui;
     ImGui::NewFrame();
     try {
         UserSettings settings;
         settings.language = Language::En;
         App app(nullptr, settings, 1.0f, false, false);
-        app.handle_ = preview.handle;
-        preview.handle = nullptr;
-        app.model_ = std::move(preview.model);
-        app.file_path_ = options.path;
-        app.has_model_ = true;
-        app.edit_mode_enabled_ = true;
-        app.edit_memory_matches_pending_ledger_ = true;
-        app.dmin_ = app.model_.default_min;
-        app.dmax_ = app.model_.default_max;
-        app.unit_distance_ = options.unit_distance;
+        app.adopt_headless_map(preview, options.unit_distance);
         app.apply_edit_metadata_result(std::move(metadata));
-        metadata.handle = nullptr;
         check("edit_metadata_merged", app.edit_registry_loaded_);
         *out << "stage=edit-metadata-merge-complete\n";
         const std::vector<TableRow> baseline = app.model_.pretrains;
@@ -121,7 +102,7 @@ int App::run_debug_headless_pretrain_edit(const HeadlessPreTrainEditOptions& opt
                     [](const auto& field) { return !field.read_only && !field.disabled; }));
         }
 
-        app.show_pretrain_markers_ = true;
+        app.view_2d_.show_pretrain_markers = true;
         app.rebuild_marker_overlay_cache();
         Canvas3DSceneBuildOptions scene_options;
         scene_options.model = &app.model_;
@@ -271,10 +252,6 @@ int App::run_debug_headless_pretrain_edit(const HeadlessPreTrainEditOptions& opt
         ++failures;
     }
     ImGui::EndFrame();
-    ImPlot::DestroyContext();
-    ImGui::DestroyContext();
-    if (preview.handle) kv_free(preview.handle);
-    if (metadata.handle) kv_free(metadata.handle);
     *out << "failed_cases=" << failures << "\nresult=" << (failures ? "FAIL" : "PASS") << "\n";
     return failures ? 3 : 0;
 }

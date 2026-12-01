@@ -113,15 +113,9 @@ bool App::stage_creator_message_delete(const std::string& edit_id) {
 
 void App::run_creator_message_find() {
     if (!commit_creator_message_cell_edit()) return;
-    std::vector<CachedTableRow> search_rows = table_cache_.creator_message_rows;
-    for (CachedTableRow& row : search_rows) {
-        if (!row.cells.empty()) row.cells[0] = row.source.file_path + ":" + std::to_string(row.source.line);
-        const auto draft = creator_message_drafts_.find(row.edit_id);
-        if (draft == creator_message_drafts_.end()) continue;
-        if (draft->second.deleted) row.cells.clear();
-        else if (row.cells.size() > 1) row.cells[1] = draft->second.content;
-    }
-    run_table_find(creator_message_find_, TableFindRowsView(search_rows), {0, 1});
+    run_table_find(creator_message_find_,
+                   TableFindRowsView(table_cache_.creator_message_rows, creator_message_drafts_),
+                   {0, 1});
 }
 
 void App::ensure_creator_message_layout(float width) {
@@ -297,9 +291,9 @@ void App::render_creator_message_popup() {
 }
 
 void App::render_creator_messages_window() {
-    if (!show_creator_messages_window_) return;
+    if (!window_visibility_.show_creator_messages_window) return;
     const std::string title = tr("frame.creator_messages") + "###CreatorMessages";
-    if (!ImGui::Begin(title.c_str(), &show_creator_messages_window_)) {
+    if (!ImGui::Begin(title.c_str(), &window_visibility_.show_creator_messages_window)) {
         ImGui::End();
         return;
     }
@@ -316,8 +310,8 @@ void App::render_creator_messages_window() {
     const bool single_line = available_width >= 80.0f + spacing + controls_width;
     ImGui::SetNextItemWidth(std::max(1.0f,
         single_line ? available_width - spacing - controls_width : available_width));
-    if (ImGui::InputText("##CreatorMessageFind", creator_message_find_.query,
-                        IM_ARRAYSIZE(creator_message_find_.query), ImGuiInputTextFlags_EnterReturnsTrue)) find = true;
+    if (ImGui::InputText("##CreatorMessageFind", &creator_message_find_.query,
+                        ImGuiInputTextFlags_EnterReturnsTrue)) find = true;
     if (single_line) ImGui::SameLine();
     if (toolbar_icons_.button(toolbar_icons::Icon::Find, tr("button.find").c_str())) find = true;
     ImGui::SameLine();

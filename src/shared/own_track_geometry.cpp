@@ -19,6 +19,7 @@
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace own_track_geometry {
 namespace {
@@ -195,9 +196,42 @@ struct TransitionCurveKeyHash {
 };
 
 constexpr size_t k_max_geometry_cache_entries = 262144;
-std::mutex g_geometry_cache_mutex;
-std::unordered_map<CircularCurveKey, CurveResult, CircularCurveKeyHash> g_circular_curve_cache;
-std::unordered_map<TransitionCurveKey, CurveResult, TransitionCurveKeyHash> g_transition_curve_cache;
+template <typename Key, typename Hash>
+class CurveCache {
+public:
+    template <typename Compute>
+    CurveResult get(const Key& key, Compute&& compute) {
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            const auto found = results_.find(key);
+            if (found != results_.end()) return found->second;
+        }
+
+        const auto calculated = compute();
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (order_.empty()) order_.reserve(k_max_geometry_cache_entries);
+        const auto [result, inserted] = results_.try_emplace(key, calculated);
+        if (inserted) {
+            if (order_.size() < k_max_geometry_cache_entries) {
+                order_.push_back(key);
+            } else {
+                results_.erase(order_[oldest_]);
+                order_[oldest_] = key;
+                oldest_ = (oldest_ + 1) % k_max_geometry_cache_entries;
+            }
+        }
+        return result->second;
+    }
+
+private:
+    std::mutex mutex_;
+    std::unordered_map<Key, CurveResult, Hash> results_;
+    std::vector<Key> order_;
+    size_t oldest_ = 0;
+};
+
+CurveCache<CircularCurveKey, CircularCurveKeyHash> g_circular_curve_cache;
+CurveCache<TransitionCurveKey, TransitionCurveKeyHash> g_transition_curve_cache;
 
 double radius_from_curvature(double curvature) {
     if (curvature == 0.0) return k_inf;
@@ -216,22 +250,10 @@ CurveResult circular_curve_local_uncached(double R, double l_intermediate) {
 }
 
 CurveResult circular_curve_local(double R, double l_intermediate) {
-    CircularCurveKey key{double_cache_bits(R), double_cache_bits(l_intermediate)};
-    {
-        std::lock_guard<std::mutex> lock(g_geometry_cache_mutex);
-        auto it = g_circular_curve_cache.find(key);
-        if (it != g_circular_curve_cache.end()) return it->second;
-    }
-
-    CurveResult result = circular_curve_local_uncached(R, l_intermediate);
-    {
-        std::lock_guard<std::mutex> lock(g_geometry_cache_mutex);
-        if (g_circular_curve_cache.size() >= k_max_geometry_cache_entries) {
-            g_circular_curve_cache.clear();
-        }
-        g_circular_curve_cache.emplace(key, result);
-    }
-    return result;
+    const CircularCurveKey key{double_cache_bits(R), double_cache_bits(l_intermediate)};
+    return g_circular_curve_cache.get(key, [=] {
+        return circular_curve_local_uncached(R, l_intermediate);
+    });
 }
 
 CurveResult circular_curve(double R, double theta, double l_intermediate) {
@@ -254,6 +276,10 @@ struct HalfSinResult {
 constexpr int k_max_half_sine_integration_panels = 100000;
 
 HalfSinResult halfsin_intermediate(double L, double r1, double r2, double l_intermediate) {
+    if (!std::isfinite(L) || !std::isfinite(l_intermediate) ||
+        std::isnan(r1) || std::isnan(r2)) {
+        throw std::runtime_error("Half-sine transition has a non-finite geometry input");
+    }
     if (l_intermediate <= 0.0) {
         return {0.0, 0.0, 0.0, r1 == 0.0 ? k_inf : r1};
     }
@@ -266,6 +292,7 @@ HalfSinResult halfsin_intermediate(double L, double r1, double r2, double l_inte
         return k0 * x + 0.5 * dk * (x - L / k_pi * std::sin(k_pi * x / L));
     };
     const double tau = tau_at(l_intermediate);
+    if (std::isnan(tau)) throw std::runtime_error("Half-sine transition has an invalid tangent angle");
     const double required_panels = std::ceil(std::max(
         l_intermediate / 250.0, std::fabs(tau) / 0.25));
     if (std::isinf(required_panels) ||
@@ -274,9 +301,7 @@ HalfSinResult halfsin_intermediate(double L, double r1, double r2, double l_inte
             "Half-sine transition exceeds the supported integration limit of " +
             std::to_string(k_max_half_sine_integration_panels) + " panels");
     }
-    const int panels = std::isnan(required_panels)
-        ? 1
-        : std::max(1, static_cast<int>(required_panels));
+    const int panels = std::max(1, static_cast<int>(required_panels));
     auto [X, Y] = integrate_unit_tangent_gauss8(0.0, l_intermediate, panels, tau_at);
     const double k = k0 + 0.5 * dk * (1.0 - std::cos(k_pi * l_intermediate / L));
     double r = radius_from_curvature(k);
@@ -324,28 +349,13 @@ CurveResult transition_curve_local(double L, double r1, double r2,
                            double_cache_bits(r1),
                            double_cache_bits(r2),
                            double_cache_bits(l_intermediate)};
-    {
-        std::lock_guard<std::mutex> lock(g_geometry_cache_mutex);
-        auto it = g_transition_curve_cache.find(key);
-        if (it != g_transition_curve_cache.end()) return it->second;
-    }
-
-    CurveResult result;
-    if (half_sine) {
-        HalfSinResult half = halfsin_intermediate(L, r1, r2, l_intermediate);
-        result = {half.x, half.y, half.tau, half.radius};
-    } else {
-        result = linear_transition_curve_local(L, r1, r2, l_intermediate);
-    }
-
-    {
-        std::lock_guard<std::mutex> lock(g_geometry_cache_mutex);
-        if (g_transition_curve_cache.size() >= k_max_geometry_cache_entries) {
-            g_transition_curve_cache.clear();
+    return g_transition_curve_cache.get(key, [=]() -> CurveResult {
+        if (half_sine) {
+            const auto half = halfsin_intermediate(L, r1, r2, l_intermediate);
+            return {half.x, half.y, half.tau, half.radius};
         }
-        g_transition_curve_cache.emplace(key, result);
-    }
-    return result;
+        return linear_transition_curve_local(L, r1, r2, l_intermediate);
+    });
 }
 
 CurveResult transition_curve(double L, double r1, double r2, double theta,

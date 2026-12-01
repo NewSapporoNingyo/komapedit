@@ -97,12 +97,7 @@ void debug_plan_stage(const char*) {}
 
 size_t App::nearest_own_index(double distance) const {
     if (model_.own.empty()) return 0;
-    size_t lo = 0, hi = model_.own.rows;
-    while (lo < hi) {
-        size_t mid = (lo + hi) / 2;
-        if (model_.own.at(mid, 0) < distance) lo = mid + 1;
-        else hi = mid;
-    }
+    const size_t lo = canvas2d::matrix_lower_bound_distance(model_.own, distance);
     if (lo == 0) return 0;
     if (lo >= model_.own.rows) return model_.own.rows - 1;
     double a = std::abs(model_.own.at(lo, 0) - distance);
@@ -320,11 +315,11 @@ PlanData App::build_plan_data() const {
 
     append_markers(structure_marker_cache_, out.structure_markers, &structure_row_visible_);
     append_markers(signal_marker_cache_, out.signal_markers, &signal_row_visible_);
-    if (show_section_markers_) {
+    if (view_2d_.show_section_markers) {
         append_markers(section_marker_cache_, out.section_markers);
     }
-    if (show_beacon_markers_) append_markers(beacon_marker_cache_, out.beacon_markers);
-    if (show_pretrain_markers_) append_markers(pretrain_marker_cache_, out.pretrain_markers);
+    if (view_2d_.show_beacon_markers) append_markers(beacon_marker_cache_, out.beacon_markers);
+    if (view_2d_.show_pretrain_markers) append_markers(pretrain_marker_cache_, out.pretrain_markers);
     auto is_other_train_path_visible = [this](size_t definition_row_index) {
         return definition_row_index < other_train_path_visible_.size() &&
             other_train_path_visible_[definition_row_index] != 0;
@@ -364,38 +359,38 @@ PlanData App::build_plan_data() const {
         }
     }
 
-    if (show_irregularity_markers_) {
+    if (view_2d_.show_irregularity_markers) {
         append_markers(irregularity_marker_cache_, out.irregularity_markers);
     }
-    if (show_map_sound_markers_) append_markers(map_sound_marker_cache_, out.map_sound_markers);
-    if (show_map_sound_3d_markers_) {
+    if (view_2d_.show_map_sound_markers) append_markers(map_sound_marker_cache_, out.map_sound_markers);
+    if (view_2d_.show_map_sound_3d_markers) {
         append_markers(map_sound_3d_marker_cache_, out.map_sound_3d_markers);
     }
-    if (show_rolling_noise_markers_) {
+    if (view_2d_.show_rolling_noise_markers) {
         append_markers(rolling_noise_marker_cache_, out.rolling_noise_markers);
     }
-    if (show_flange_noise_markers_) {
+    if (view_2d_.show_flange_noise_markers) {
         append_markers(flange_noise_marker_cache_, out.flange_noise_markers);
     }
-    if (show_joint_noise_markers_) {
+    if (view_2d_.show_joint_noise_markers) {
         append_markers(joint_noise_marker_cache_, out.joint_noise_markers);
     }
-    if (show_background_markers_) {
+    if (view_2d_.show_background_markers) {
         append_markers(background_marker_cache_, out.background_markers);
     }
-    if (show_adhesion_markers_) append_markers(adhesion_marker_cache_, out.adhesion_markers);
-    if (show_cab_illuminance_markers_) {
+    if (view_2d_.show_adhesion_markers) append_markers(adhesion_marker_cache_, out.adhesion_markers);
+    if (view_2d_.show_cab_illuminance_markers) {
         append_markers(cab_illuminance_marker_cache_, out.cab_illuminance_markers);
     }
-    if (show_fog_markers_) append_markers(fog_marker_cache_, out.fog_markers);
-    if (show_fog_markers_) append_markers(legacy_fog_marker_cache_, out.legacy_fog_markers);
-    if (show_draw_distance_markers_) {
+    if (view_2d_.show_fog_markers) append_markers(fog_marker_cache_, out.fog_markers);
+    if (view_2d_.show_fog_markers) append_markers(legacy_fog_marker_cache_, out.legacy_fog_markers);
+    if (view_2d_.show_draw_distance_markers) {
         append_markers(draw_distance_marker_cache_, out.draw_distance_markers);
     }
     for (const PlanCurveParameterMarker& source : curve_parameter_marker_cache_) {
-        const bool visible = source.label == "CG" ? show_curve_gauge_markers_ :
-            source.label == "CC" ? show_curve_center_markers_ :
-            show_curve_function_markers_;
+        const bool visible = source.label == "CG" ? view_2d_.show_curve_gauge_markers :
+            source.label == "CC" ? view_2d_.show_curve_center_markers :
+            view_2d_.show_curve_function_markers;
         if (!visible || source.d < dmin_ || source.d > dmax_) continue;
         PlanCurveParameterMarker marker = source;
         const ImVec2 rotated = project_xy(marker.d, marker.x, marker.y);
@@ -438,8 +433,8 @@ PlanData App::build_plan_data() const {
         }
     }
 
-    const bool show_plan_curves = show_curve_values_ || mode_ == Mode::Edit;
-    const bool show_plan_gradients = show_gradient_pos_ || mode_ == Mode::Edit;
+    const bool show_plan_curves = view_2d_.show_curve_values || mode_ == Mode::Edit;
+    const bool show_plan_gradients = view_2d_.show_gradient_pos || mode_ == Mode::Edit;
     if (show_plan_curves) {
         std::vector<const TrackEvent*> radius;
         std::vector<route_value_sampling::Event> radius_events;
@@ -566,30 +561,30 @@ void App::fit_plan_view(const PlanData& data, ImVec2 size) {
 }
 
 const PlanData& App::current_plan_data() {
-    const bool show_plan_curves = show_curve_values_ || mode_ == Mode::Edit;
-    const bool show_plan_gradients = show_gradient_pos_ || mode_ == Mode::Edit;
+    const bool show_plan_curves = view_2d_.show_curve_values || mode_ == Mode::Edit;
+    const bool show_plan_gradients = view_2d_.show_gradient_pos || mode_ == Mode::Edit;
     const std::uint64_t marker_revision = alignment_reprojection() ? plan_alignment_->marker_revision() : 0;
     std::uint32_t marker_visibility_mask = 0;
     auto include_visibility = [&](bool visible, unsigned bit) {
         if (visible) marker_visibility_mask |= std::uint32_t{1} << bit;
     };
-    include_visibility(show_beacon_markers_, 0);
-    include_visibility(show_pretrain_markers_, 1);
-    include_visibility(show_irregularity_markers_, 2);
-    include_visibility(show_map_sound_markers_, 3);
-    include_visibility(show_map_sound_3d_markers_, 4);
-    include_visibility(show_rolling_noise_markers_, 5);
-    include_visibility(show_flange_noise_markers_, 6);
-    include_visibility(show_joint_noise_markers_, 7);
-    include_visibility(show_background_markers_, 8);
-    include_visibility(show_adhesion_markers_, 9);
-    include_visibility(show_cab_illuminance_markers_, 10);
-    include_visibility(show_fog_markers_, 11);
-    include_visibility(show_draw_distance_markers_, 12);
-    include_visibility(show_section_markers_, 13);
-    include_visibility(show_curve_gauge_markers_, 14);
-    include_visibility(show_curve_center_markers_, 15);
-    include_visibility(show_curve_function_markers_, 16);
+    include_visibility(view_2d_.show_beacon_markers, 0);
+    include_visibility(view_2d_.show_pretrain_markers, 1);
+    include_visibility(view_2d_.show_irregularity_markers, 2);
+    include_visibility(view_2d_.show_map_sound_markers, 3);
+    include_visibility(view_2d_.show_map_sound_3d_markers, 4);
+    include_visibility(view_2d_.show_rolling_noise_markers, 5);
+    include_visibility(view_2d_.show_flange_noise_markers, 6);
+    include_visibility(view_2d_.show_joint_noise_markers, 7);
+    include_visibility(view_2d_.show_background_markers, 8);
+    include_visibility(view_2d_.show_adhesion_markers, 9);
+    include_visibility(view_2d_.show_cab_illuminance_markers, 10);
+    include_visibility(view_2d_.show_fog_markers, 11);
+    include_visibility(view_2d_.show_draw_distance_markers, 12);
+    include_visibility(view_2d_.show_section_markers, 13);
+    include_visibility(view_2d_.show_curve_gauge_markers, 14);
+    include_visibility(view_2d_.show_curve_center_markers, 15);
+    include_visibility(view_2d_.show_curve_function_markers, 16);
 
     const bool cache_matches = plan_data_cache_.valid &&
         plan_data_cache_.source_revision == plan_data_source_revision_ &&
@@ -676,7 +671,7 @@ ProfileData App::build_profile_data() const {
         out.curve_y.push_back(radius > 0 ? 1.0 : (radius < 0 ? -1.0 : 0.0));
     }
 
-    if (show_profile_other_) {
+    if (view_2d_.show_profile_other) {
         out.other.reserve(model_.other_tracks.size());
         for (size_t index = 0; index < model_.other_tracks.size(); ++index) {
             const auto& t = model_.other_tracks[index];
@@ -788,7 +783,7 @@ const ProfileData& App::current_profile_data() {
             key.alignment_revision != alignment_revision || key.alignment_marker_revision != marker_revision ||
             key.has_model != has_model_ ||
             key.distance_min != dmin_ || key.distance_max != dmax_ ||
-            key.show_other != show_profile_other_ || key.language != lang_ ||
+            key.show_other != view_2d_.show_profile_other || key.language != lang_ ||
             key.other_tracks.size() != model_.other_tracks.size()) return false;
         return std::equal(key.other_tracks.begin(), key.other_tracks.end(),
             model_.other_tracks.begin(), [](const auto& cached, const OtherTrack& track) {
@@ -801,7 +796,7 @@ const ProfileData& App::current_profile_data() {
     if (key_matches()) return profile_data_cache_.data;
     profile_data_cache_.data = build_profile_data();
     ProfileDataCacheKey key{plan_data_source_revision_, alignment_revision, marker_revision, has_model_, dmin_, dmax_,
-                            show_profile_other_, lang_, {}};
+                            view_2d_.show_profile_other, lang_, {}};
     key.other_tracks.reserve(model_.other_tracks.size());
     for (const OtherTrack& track : model_.other_tracks) {
         key.other_tracks.push_back({track.key, track.visible, track.range_min, track.range_max,
@@ -891,18 +886,18 @@ void App::focus_plan_at_model_point(double x, double y, std::optional<double> di
     plan_view_.cy = p->y;
     plan_view_.fitted = true;
     keep_plan_view_ = true;
-    show_plots_window_ = true;
+    window_visibility_.show_plots_window = true;
     focus_plots_next_ = true;
     plan_focus_arrow_ = *p;
     plan_focus_arrow_until_ = ImGui::GetTime() + 3.0;
 }
 
 void App::request_plot_focus(double distance, bool include_profile, bool include_radius) {
-    if (include_profile && show_profile_graph_) {
+    if (include_profile && view_2d_.show_profile_graph) {
         focus_profile_next_ = true;
         focus_profile_distance_ = distance;
     }
-    if (include_radius && show_radius_graph_) {
+    if (include_radius && view_2d_.show_radius_graph) {
         focus_radius_next_ = true;
         focus_radius_distance_ = distance;
     }
@@ -1032,7 +1027,7 @@ void App::render_plan_canvas(ImVec2 size) {
     ImVec2 mouse = io.MousePos;
     if (touch.long_press) mouse = touch.long_press_pos;
     else if (touch.tap) mouse = touch.tap_pos;
-    const bool show_plan_curves = show_curve_values_ || alignment_mode;
+    const bool show_plan_curves = view_2d_.show_curve_values || alignment_mode;
     const float marker_size_scale = marker_size_scale_from_percent(marker_size_percent_);
     const float background_handle_scale =
         ImGui::GetWindowDpiScale() * (ui_component_size_ / k_default_ui_component_size);
@@ -1118,7 +1113,7 @@ void App::render_plan_canvas(ImVec2 size) {
     const auto& interpolate_markers = alignment_overlay
         ? alignment_overlay->interpolate_markers : data.curve_interpolate_markers;
     std::optional<MarkerHit> hovered_station_hit =
-        nearest_marker_hit(data.stations, hit_transform, !show_stations_);
+        nearest_marker_hit(data.stations, hit_transform, !view_2d_.show_stations);
     std::optional<MarkerHit> hovered_structure_hit =
         nearest_marker_hit(data.structure_markers, hit_transform);
     std::optional<MarkerHit> hovered_repeater_hit =
@@ -1158,7 +1153,7 @@ void App::render_plan_canvas(ImVec2 size) {
     std::optional<MarkerHit> hovered_draw_distance_hit =
         nearest_marker_hit(data.draw_distance_markers, hit_transform);
     std::optional<MarkerHit> hovered_speed_limit_hit =
-        nearest_marker_hit(data.speedlimits, hit_transform, !show_speedlimits_);
+        nearest_marker_hit(data.speedlimits, hit_transform, !view_2d_.show_speedlimits);
     std::optional<MarkerHit> hovered_curve_edit_hit =
         nearest_marker_hit(curve_edit_markers, hit_transform);
     std::optional<MarkerHit> hovered_curve_interpolate_hit =
@@ -1183,15 +1178,11 @@ void App::render_plan_canvas(ImVec2 size) {
         double best = marker_hover_radius_sq;
         for (const OtherTrackChangeMarker& marker : data.other_track_change_markers) {
             if (!visible_other_track(marker)) continue;
-            const ImVec2 point = hit_transform.plan_to_screen(marker.x, marker.y);
-            if (!point_near_canvas(point, origin, avail, marker_canvas_margin)) continue;
-            const double dx = static_cast<double>(point.x - mouse.x);
-            const double dy = static_cast<double>(point.y - mouse.y);
-            const double dist_sq = dx * dx + dy * dy;
-            if (dist_sq <= best) {
-                best = dist_sq;
-                hovered_other_track_change_hit =
-                    MarkerHit{marker.row_index, dist_sq};
+            const auto distance = canvas2d::marker_screen_distance_squared(
+                hit_transform, marker.x, marker.y, mouse, origin, avail, marker_canvas_margin);
+            if (distance && *distance <= best) {
+                best = *distance;
+                hovered_other_track_change_hit = MarkerHit{marker.row_index, *distance};
             }
         }
     }
@@ -1394,7 +1385,7 @@ void App::render_plan_canvas(ImVec2 size) {
             const float width = (span.transition ? 8.0f : 10.0f) * marker_size_scale;
             draw_matrix_plan_polyline(draw, alignment_track, start, end, transform, origin, avail, color, width);
         }
-    } else if (show_curve_values_) {
+    } else if (view_2d_.show_curve_values) {
         for (const auto& s : data.curve_sections) draw_section(s, IM_COL32(130, 130, 130, 220), 10.0f * marker_size_scale);
         for (const auto& s : data.transition_sections) draw_section(s, IM_COL32(84, 84, 84, 220), 8.0f * marker_size_scale);
     }
@@ -1558,7 +1549,7 @@ void App::render_plan_canvas(ImVec2 size) {
     }
     debug_plan_stage("other_train_paths");
 
-    if (show_stations_) {
+    if (view_2d_.show_stations) {
         const float station_marker_radius = k_default_station_marker_size * marker_size_scale;
         const float station_label_offset = std::max(8.0f, station_marker_radius + 4.0f);
         for (const auto& st : data.stations) {
@@ -1575,13 +1566,13 @@ void App::render_plan_canvas(ImVec2 size) {
             draw_map_marker_icon(
                 draw, MapMarkerVisualKind::Station, p,
                 station_marker_radius / 0.46f * (marker_active ? 1.2f : 1.0f));
-            if (!overview_marker_lod && show_station_names_) {
+            if (!overview_marker_lod && view_2d_.show_station_names) {
                 draw->AddText(
                     ImVec2(p.x + station_label_offset, p.y - 16),
                     marker_color,
                     st.station.name.c_str());
             }
-            if (!overview_marker_lod && show_station_mileage_) {
+            if (!overview_marker_lod && view_2d_.show_station_mileage) {
                 draw->AddText(ImVec2(p.x + station_label_offset, p.y + 4),
                               IM_COL32(255, 216, 77, 255),
                               st.mileage_label.c_str());
@@ -1589,7 +1580,7 @@ void App::render_plan_canvas(ImVec2 size) {
         }
     }
 
-    if (show_speedlimits_) {
+    if (view_2d_.show_speedlimits) {
         for (const auto& sp : data.speedlimits) {
             ImVec2 p = transform.plan_to_screen(sp.x, sp.y);
             if (!point_near_canvas(p, origin, avail)) continue;
@@ -1838,7 +1829,7 @@ void App::render_plan_canvas(ImVec2 size) {
             draw->AddText(ImVec2(label.anchor.x + 8, label.anchor.y - 16),
                           IM_COL32(136, 255, 136, 255), label.span->label.c_str());
         }
-    } else if (show_curve_values_) {
+    } else if (view_2d_.show_curve_values) {
         for (const auto& sec : data.curve_sections) {
             double mid = (sec.start + sec.end) * 0.5;
             auto it = std::lower_bound(data.own.begin(), data.own.end(), mid, [](const TrackPoint& p, double d) { return p.d < d; });
@@ -1875,7 +1866,7 @@ void App::render_plan_canvas(ImVec2 size) {
         }
     }
 
-    if (show_scene_current_position_on_plan_ && scene_preview_started_ && scene_preview_canvas_) {
+    if (view_3d_.show_scene_current_position_on_plan && scene_preview_started_ && scene_preview_canvas_) {
         Canvas3DSceneCameraPose pose = scene_preview_canvas_->scene_camera_pose();
         if (pose.valid && std::isfinite(pose.x) && std::isfinite(pose.y) && std::isfinite(pose.theta)) {
             ImVec2 p = transform.model_to_screen(pose.x, pose.y);

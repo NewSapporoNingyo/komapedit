@@ -11,7 +11,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -162,6 +161,23 @@ size_t scenario_field_index(std::string_view key) {
     return k_scenario_field_count;
 }
 
+template <typename Consume>
+void scan_scenario_fields(std::string_view body, Consume&& consume) {
+    for (size_t pos = 0; pos < body.size();) {
+        const auto line = text_line_span(body, pos);
+        const auto text = body.substr(pos, line.content_end - pos);
+        const auto code = text.substr(0, ini_comment_begin(text));
+        const size_t equals = code.find('=');
+        if (equals != std::string_view::npos) {
+            const auto index = scenario_field_index(trim_field_view(code.substr(0, equals)));
+            if (index < k_scenario_field_count) {
+                consume(index, trim_field_view(code.substr(equals + 1)));
+            }
+        }
+        pos = line.next_begin;
+    }
+}
+
 ScenarioDocument parse_scenario_loaded_document(const LoadedText& loaded) {
     ScenarioDocument document;
     document.root = loaded.root;
@@ -178,16 +194,9 @@ ScenarioDocument parse_scenario_loaded_document(const LoadedText& loaded) {
         seen[index] = true;
         document.present_fields |= (1u << static_cast<unsigned>(index));
     };
-    for_each_loaded_body_line(loaded, [&](const std::string& line, size_t, size_t, int) {
-        const std::string without_comment = strip_ini_comment_copy(line);
-        const std::string trimmed = trim_field_copy(without_comment);
-        if (trimmed.empty()) return;
-        const size_t equals = trimmed.find('=');
-        if (equals == std::string::npos) return;
-        const size_t index = scenario_field_index(trim_field_copy(trimmed.substr(0, equals)));
-        if (index == k_scenario_field_count) return;
+    scan_scenario_fields(loaded.body, [&](size_t index, std::string_view field_value) {
         const auto& field = k_scenario_fields[index];
-        const std::string value = trim_field_copy(trimmed.substr(equals + 1));
+        const std::string value(field_value);
         if (field.document) {
             set_field(index, value, document.*field.document, value);
         } else if (index == k_scenario_route_field) {
@@ -225,56 +234,14 @@ struct ScenarioFieldRange {
     std::string value;
 };
 
-size_t unquoted_comment_begin(std::string_view line) {
-    bool single_quoted = false;
-    bool double_quoted = false;
-    for (size_t i = 0; i < line.size(); ++i) {
-        const char ch = line[i];
-        if (ch == '\'' && !double_quoted) {
-            single_quoted = !single_quoted;
-        } else if (ch == '"' && !single_quoted) {
-            double_quoted = !double_quoted;
-        } else if ((ch == '#' || ch == ';') &&
-                   !single_quoted && !double_quoted) {
-            return i;
-        }
-    }
-    return line.size();
-}
-
 std::array<ScenarioFieldRange, k_scenario_field_count> find_scenario_field_ranges(
     const ScenarioSourceText& source) {
     std::array<ScenarioFieldRange, k_scenario_field_count> result{};
-    size_t pos = source.loaded.body_offset;
-    while (pos <= source.text.size()) {
-        const TextLineSpan line = text_line_span(source.text, pos);
-        const size_t content_end = line.content_end;
-        const std::string_view text(source.text.data() + pos, content_end - pos);
-        const size_t comment = unquoted_comment_begin(text);
-        const size_t equal = text.substr(0, comment).find('=');
-        if (equal != std::string_view::npos) {
-            size_t key_begin = 0;
-            while (key_begin < equal && std::isspace(static_cast<unsigned char>(text[key_begin]))) ++key_begin;
-            size_t key_end = equal;
-            while (key_end > key_begin && std::isspace(static_cast<unsigned char>(text[key_end - 1]))) --key_end;
-            const size_t index = scenario_field_index(text.substr(key_begin, key_end - key_begin));
-            if (index < k_scenario_field_count) {
-                const size_t value_region_begin = pos + equal + 1;
-                const size_t value_region_end = pos + comment;
-                size_t value_begin = value_region_begin;
-                while (value_begin < value_region_end &&
-                       std::isspace(static_cast<unsigned char>(source.text[value_begin]))) ++value_begin;
-                size_t value_end = value_region_end;
-                while (value_end > value_begin &&
-                       std::isspace(static_cast<unsigned char>(source.text[value_end - 1]))) --value_end;
-                result[index] = ScenarioFieldRange{
-                    true, value_begin, value_end,
-                    source.text.substr(value_begin, value_end - value_begin)};
-            }
-        }
-        if (!line.has_terminator()) break;
-        pos = line.next_begin;
-    }
+    scan_scenario_fields(std::string_view(source.text).substr(source.loaded.body_offset),
+        [&](size_t index, std::string_view value) {
+            const auto begin = static_cast<size_t>(value.data() - source.text.data());
+            result[index] = {true, begin, begin + value.size(), std::string(value)};
+        });
     return result;
 }
 
@@ -362,16 +329,17 @@ void patch_scenario_path_value(const std::string& source_text,
     for (size_t i = 0; i < current.size(); ++i) {
         size_t term_end = source_text.find('|', term_begin);
         if (term_end == std::string::npos || term_end > field.value_end) term_end = field.value_end;
-        size_t raw_begin = term_begin;
-        while (raw_begin < term_end && std::isspace(static_cast<unsigned char>(source_text[raw_begin]))) ++raw_begin;
-        size_t raw_end = term_end;
-        while (raw_end > raw_begin && std::isspace(static_cast<unsigned char>(source_text[raw_end - 1]))) --raw_end;
-        const size_t star_rel = source_text.find('*', raw_begin);
-        const bool has_star = star_rel != std::string::npos && star_rel < raw_end;
-        size_t path_begin = raw_begin;
-        size_t path_end = has_star ? star_rel : raw_end;
-        while (path_end > path_begin && std::isspace(static_cast<unsigned char>(source_text[path_end - 1]))) --path_end;
-        while (path_begin < path_end && std::isspace(static_cast<unsigned char>(source_text[path_begin]))) ++path_begin;
+        const auto raw = trim_field_view(
+            std::string_view(source_text).substr(term_begin, term_end - term_begin));
+        const size_t star = raw.find('*');
+        const bool has_star = star != std::string_view::npos;
+        const auto path = trim_field_view(raw.substr(0, star));
+        const auto offset = [&](std::string_view part) {
+            return static_cast<size_t>(part.data() - source_text.data());
+        };
+        const size_t raw_end = offset(raw) + raw.size();
+        const size_t path_begin = offset(path);
+        const size_t path_end = path_begin + path.size();
 
         const ScenarioEditPath& target = desired[i];
         validate_scenario_edit_path(target, field_name);
@@ -381,12 +349,10 @@ void patch_scenario_path_value(const std::string& source_text,
         if (target.has_explicit_weight) {
             const std::string weight = scenario_weight_text(target.weight);
             if (has_star) {
-                size_t weight_begin = star_rel + 1;
-                while (weight_begin < raw_end && std::isspace(static_cast<unsigned char>(source_text[weight_begin]))) ++weight_begin;
-                size_t weight_end = raw_end;
-                while (weight_end > weight_begin && std::isspace(static_cast<unsigned char>(source_text[weight_end - 1]))) --weight_end;
-                if (!current[i].has_explicit_weight || current[i].weight != target.weight) {
-                    add_replacement(replacements, weight_begin, weight_end, weight);
+                const auto existing_weight = trim_field_view(raw.substr(star + 1));
+                if (current[i].weight != target.weight) {
+                    const size_t begin = offset(existing_weight);
+                    add_replacement(replacements, begin, begin + existing_weight.size(), weight);
                 }
             } else {
                 add_replacement(replacements, raw_end, raw_end, " * " + weight);
@@ -394,9 +360,7 @@ void patch_scenario_path_value(const std::string& source_text,
         } else if (has_star) {
             // Removing an explicit suffix restores the official default-weight
             // representation while retaining the candidate path and spacing.
-            size_t remove_begin = star_rel;
-            while (remove_begin > path_end && std::isspace(static_cast<unsigned char>(source_text[remove_begin - 1]))) --remove_begin;
-            add_replacement(replacements, remove_begin, raw_end, {});
+            add_replacement(replacements, path_end, raw_end, {});
         }
         if (term_end >= field.value_end) break;
         term_begin = term_end + 1;

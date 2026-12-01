@@ -18,7 +18,7 @@ struct ImVec2;
 namespace toolbar_icons {
 
 enum class Icon {
-    Move, Measure, Select, MileageSelect, Translate, Rotate, Edit, Apply,
+    Move, Measure, Select, MileageSelect, Translate, Rotate, Edit,
     Open,
     Reload,
     ReloadGeometry,

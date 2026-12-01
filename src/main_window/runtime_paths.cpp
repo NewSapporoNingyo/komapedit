@@ -36,12 +36,7 @@ const std::filesystem::path& dll_directory() {
 }
 
 const std::filesystem::path& settings_directory() {
-    static const std::filesystem::path directory = [] {
-        std::filesystem::path result = executable_directory() / L"settings";
-        std::error_code ignored;
-        std::filesystem::create_directories(result, ignored);
-        return result;
-    }();
+    static const std::filesystem::path directory = executable_directory() / L"settings";
     return directory;
 }
 

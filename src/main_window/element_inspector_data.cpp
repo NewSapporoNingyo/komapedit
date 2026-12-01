@@ -2129,27 +2129,10 @@ void App::apply_inspector_changes() {
         }
     }
 
-    auto inspector_field_is_blank = [&](const char* key) {
-        const MapElementEditFieldState* field = find_inspector_field(inspector_, key);
-        return !field || trim_gui_ascii_copy(edit_field_buffer_text(*field)).empty();
-    };
-    if (inspector_.row_kind == "adhesion.change" &&
-        inspector_field_is_blank("b") != inspector_field_is_blank("c")) {
+    if (!environment_edit_fields_complete(
+            inspector_, inspector_.row_kind, ascii_lower(inspector_.statement_kind) == "fog.set")) {
         set_program_status("status.edit.required_field");
         return;
-    }
-    if (inspector_.row_kind == "fog.change") {
-        const bool density = !inspector_field_is_blank("density");
-        const bool red = !inspector_field_is_blank("red");
-        const bool green = !inspector_field_is_blank("green");
-        const bool blue = !inspector_field_is_blank("blue");
-        const bool all_colors = red && green && blue;
-        const bool source_set = ascii_lower(inspector_.statement_kind) == "fog.set";
-        if ((red || green || blue) != all_colors || (all_colors && !density) ||
-            (source_set && (!density || !all_colors))) {
-            set_program_status("status.edit.required_field");
-            return;
-        }
     }
 
     if (inspector_.row_kind == "repeater" &&
@@ -2470,4 +2453,19 @@ void App::apply_inspector_changes() {
             set_program_status("status.edit.pending");
         }
     }
+}
+
+bool environment_edit_fields_complete(const MapElementInspectorState& values,
+                                      std::string_view row_kind, bool full_fog) {
+    const auto has_value = [&](const char* key) {
+        const auto* field = find_inspector_field(values, key);
+        return field && !blank_ascii(edit_field_buffer_text(*field));
+    };
+    if (row_kind == "adhesion.change") return has_value("b") == has_value("c");
+    if (row_kind != "fog.change") return true;
+    const bool red = has_value("red");
+    const bool green = has_value("green");
+    const bool blue = has_value("blue");
+    if (!full_fog && !red && !green && !blue) return true;
+    return red && green && blue && has_value("density");
 }

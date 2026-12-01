@@ -192,7 +192,7 @@ void App::run_unused_structure_model_search() {
 void App::find_structure_model_for_structure_key(const std::string& structure_key) {
     if (blank_ascii(structure_key)) return;
     set_exact_table_find_query(structure_model_find_, structure_key);
-    show_structure_models_window_ = true;
+    window_visibility_.show_structure_models_window = true;
     run_structure_model_find();
 }
 
@@ -261,7 +261,7 @@ void App::run_unused_signal_aspect_search() {
 void App::find_signal_aspect_for_signal_aspect_key(const std::string& signal_aspect_key) {
     if (blank_ascii(signal_aspect_key)) return;
     set_exact_table_find_query(signal_aspect_find_, signal_aspect_key);
-    show_signal_aspects_window_ = true;
+    window_visibility_.show_signal_aspects_window = true;
     focus_signal_aspects_next_ = true;
     run_signal_aspect_find();
 }
@@ -374,9 +374,9 @@ void App::find_sound_file_for_sound_key(const std::string& sound_key, bool is_3d
     TableFindState& state = is_3d ? sound_3d_file_find_ : sound_file_find_;
     set_exact_table_find_query(state, sound_key);
     if (is_3d) {
-        show_sound_3d_list_window_ = true;
+        window_visibility_.show_sound_3d_list_window = true;
     } else {
-        show_sound_list_window_ = true;
+        window_visibility_.show_sound_list_window = true;
     }
     run_sound_file_find(is_3d);
 }

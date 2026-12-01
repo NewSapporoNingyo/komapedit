@@ -402,10 +402,7 @@ bool Canvas3D::Impl::update_scene_sound3d_marker(const std::string& edit_id,
     }
 
     SceneMarkerChunkGpu& chunk = scene_marker_chunks[location.chunk_index];
-    if (!context || !chunk.vertex_buffer || !scene_marker_font ||
-        location.range_index + location.range_count > chunk.ranges.size()) {
-        return false;
-    }
+    if (!context || !chunk.vertex_buffer || !scene_marker_font) return false;
     ImFontBaked* baked = scene_marker_font->GetFontBaked(scene_marker_font_size);
     if (!baked) return false;
 
@@ -435,9 +432,6 @@ bool Canvas3D::Impl::update_scene_sound3d_marker(const std::string& edit_id,
     const size_t byte_first = location.vertex_first * sizeof(SceneMarkerVertex);
     const size_t byte_end =
         (location.vertex_first + location.vertex_count) * sizeof(SceneMarkerVertex);
-    if (byte_end > static_cast<size_t>(std::numeric_limits<UINT>::max())) {
-        return false;
-    }
     D3D11_BOX box = {};
     box.left = static_cast<UINT>(byte_first);
     box.right = static_cast<UINT>(byte_end);

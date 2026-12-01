@@ -58,10 +58,22 @@ for /r "build_release" %%F in (*_tests.exe) do (
         exit /b 1
     )
 )
-if not exist "build_release\settings\" mkdir "build_release\settings"
+if not exist "build_release\settings\" (
+    mkdir "build_release\settings"
+    if errorlevel 1 (
+        echo Failed to create settings directory: "build_release\settings"
+        exit /b 1
+    )
+)
 
 for %%F in (LICENSE NOTICE THIRD_PARTY_NOTICES.md) do (
-    if exist "%%F" copy /y "%%F" "build_release\%%F" >nul
+    if exist "%%F" (
+        copy /y "%%F" "build_release\%%F" >nul
+        if errorlevel 1 (
+            echo Failed to copy "%%F" to "build_release\%%F"
+            exit /b 1
+        )
+    )
 )
 
 echo komapedit release built: %cd%\build_release

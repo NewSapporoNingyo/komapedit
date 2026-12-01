@@ -9,6 +9,7 @@
  */
 
 #include "maploader_internal.h"
+#include "edit_diagnostics.h"
 #include "own_track_transition_linkage.h"
 #include "repeater_linkage.h"
 
@@ -34,27 +35,15 @@ SemanticSnapshot semantic_snapshot_for_context(MapContext& ctx) {
 }
 
 struct EditableTarget {
-    using SimpleStatementBuilder = std::string (*)(
+    using StatementBuilder = std::string (*)(
         const MapEditChange&, const ParsedStatement&, const void*);
 
     size_t statement_index = k_no_source_ref;
     std::string row_kind;
     size_t row_index = 0;
     int element_index = 0;
-    const StructurePut* structure_put = nullptr;
-    const StationPut* station_put = nullptr;
-    const IrregularityChange* irregularity = nullptr;
-    const SignalPut* signal_put = nullptr;
-    const SignalAspect* signal_aspect = nullptr;
-    const RepeaterEvent* repeater = nullptr;
-    const CurveEditRow* curve = nullptr;
-    const GradientEditRow* gradient = nullptr;
-    const OtherTrackChange* other_track_change = nullptr;
-    const StationListEntry* station_list = nullptr;
-    const StructureModel* structure_model = nullptr;
-    const SoundListEntry* sound_list = nullptr;
-    const void* simple_row = nullptr;
-    SimpleStatementBuilder simple_statement_builder = nullptr;
+    const void* row = nullptr;
+    StatementBuilder build_statement = nullptr;
     int elements_for_statement = 0;
 };
 
@@ -267,7 +256,7 @@ SourcePatch load_source_patch(const MapContext& ctx, const SourceFileRecord& rec
     patch.record = &record;
     patch.base_hash = hex64(stable_hash64(bytes));
     if (!expected.empty() && expected != patch.base_hash) {
-        throw std::runtime_error("source file changed externally: " + record.file_path);
+        throw std::runtime_error(std::string(kme::edit_diagnostics::source_changed) + record.file_path);
     }
     if (override_it != ctx.source_overrides.end()) {
         const SourceTextOverride& source = override_it->second;
@@ -350,10 +339,6 @@ std::pair<size_t, size_t> safe_statement_removal_range(
     return {line_start, line_end};
 }
 
-bool parse_edit_number(const std::string& text, double& value) {
-    return parse_finite_number(text, value);
-}
-
 std::string fallback_edit_number(double value) {
     if (!std::isfinite(value)) {
         throw std::runtime_error("invalid numeric edit fallback");
@@ -366,7 +351,7 @@ std::string fallback_edit_number(double value) {
 std::string normalized_number_arg(const std::string& text) {
     double value = 0.0;
     std::string trimmed = trim_field_copy(text);
-    if (!parse_edit_number(trimmed, value)) {
+    if (!parse_finite_number(trimmed, value)) {
         throw std::runtime_error("invalid numeric edit value: " + text);
     }
     return trimmed == "-0" ? "0" : trimmed;
@@ -1200,7 +1185,7 @@ inline void validate_station_margin_value(const std::string& field_name,
     std::string trimmed = trim_field_copy(value_text);
     if (trimmed.empty()) return;
     double v = 0.0;
-    if (!parse_edit_number(trimmed, v)) {
+    if (!parse_finite_number(trimmed, v)) {
         throw std::runtime_error("invalid numeric edit value: " + value_text);
     }
     if (field_name == "margin1" && v >= 0.0) {
@@ -1701,7 +1686,7 @@ std::string build_curve_statement(const MapEditChange& change,
         change, "radius", row.radius, raw_arg_at(args, 0));
     if (row.method == "Curve.SetFunction") {
         double id = 0.0;
-        if (!parse_edit_number(arguments, id) || (id != 0.0 && id != 1.0)) {
+        if (!parse_finite_number(arguments, id) || (id != 0.0 && id != 1.0)) {
             throw std::runtime_error("Curve.SetFunction requires id 0 or 1");
         }
     }
@@ -1809,16 +1794,16 @@ std::string build_other_track_change_statement(
 }
 
 template <typename Row, auto Builder>
-std::string build_simple_statement_adapter(const MapEditChange& change,
+std::string build_statement_adapter(const MapEditChange& change,
                                            const ParsedStatement& statement,
                                            const void* row) {
     return Builder(change, statement, *static_cast<const Row*>(row));
 }
 
+template <bool between>
 std::string build_structure_put_statement(const MapEditChange& change,
                                           const ParsedStatement& statement,
-                                          const StructurePut& row,
-                                          bool between) {
+                                          const StructurePut& row) {
     if (!has_non_distance_field_change(change)) return statement.raw_text;
     std::vector<std::string> raw_args = parse_bve_argument_fields(statement.raw_arguments);
     const bool source_put0 = ascii_lower(row.method) == "put0";
@@ -1920,14 +1905,10 @@ std::string build_signal_put_statement(const MapEditChange& change,
     return out.str();
 }
 
-bool repeater_has_field_change(const MapEditChange& change, const char* key) {
-    return has_field_change(change, key);
-}
-
 void reject_repeater_position_fields(const MapEditChange& change,
                                      const std::string& message) {
     for (const char* field : {"x", "y", "z", "rx", "ry", "rz"}) {
-        if (repeater_has_field_change(change, field)) {
+        if (change.field_changes.count(field) != 0) {
             throw std::runtime_error(message);
         }
     }
@@ -2057,7 +2038,12 @@ bool is_distance_statement(const ParsedStatement& statement) {
     return statement.statement_kind == "Distance.Set";
 }
 
-std::string statement_insertion_text(const std::string& source,
+struct StatementInsertionText {
+    std::string text;
+    size_t body_offset;
+};
+
+StatementInsertionText statement_insertion_text(const std::string& source,
                                      size_t offset,
                                      const std::string& statement,
                                      const SourceFileRecord& file) {
@@ -2067,9 +2053,10 @@ std::string statement_insertion_text(const std::string& source,
         char previous = source[offset - 1];
         if (previous != '\n' && previous != '\r') text += nl;
     }
+    const size_t body_offset = text.size();
     text += statement;
     text += nl;
-    return text;
+    return {std::move(text), body_offset};
 }
 
 std::string line_indent_of(const SourcePatch& patch, const ParsedStatement& statement) {
@@ -2388,7 +2375,7 @@ static EditableTarget restore_statement_target(const MapContext&, const Editable
     return target;
 }
 
-template <auto Rows, auto Binding>
+template <auto Rows, auto Builder>
 EditableTarget restore_row_target(const MapContext& ctx, const EditableTargetLocation& location) {
     const auto& row = (ctx.*Rows)[location.storage_index];
     EditableTarget target;
@@ -2397,12 +2384,10 @@ EditableTarget restore_row_target(const MapContext& ctx, const EditableTargetLoc
     target.row_index = location.row_index;
     target.element_index = row.edit_ref.element_index;
     target.elements_for_statement = ctx.parsed_statements[target.statement_index].editable_element_count;
-    if constexpr (std::is_member_object_pointer_v<decltype(Binding)>) {
-        target.*Binding = &row;
-    } else {
+    target.row = &row;
+    if constexpr (!std::is_same_v<decltype(Builder), std::nullptr_t>) {
         using Row = std::decay_t<decltype(row)>;
-        target.simple_row = &row;
-        target.simple_statement_builder = &build_simple_statement_adapter<Row, Binding>;
+        target.build_statement = &build_statement_adapter<Row, Builder>;
     }
     return target;
 }
@@ -2414,14 +2399,92 @@ static void index_target_row(MapContext& ctx, EditableTargetIndex& index,
     if (!id.empty()) index.try_emplace(std::move(id), location);
 }
 
-template <auto Rows, auto Binding>
+template <auto Rows, auto Builder>
 void index_target_family(MapContext& ctx, EditableTargetIndex& index, const char* row_kind) {
     const std::string kind(row_kind);
     const auto& rows = ctx.*Rows;
     for (size_t i = 0; i < rows.size(); ++i) {
         index_target_row(ctx, index, rows[i].edit_ref, kind,
-                         {row_kind, i, i, &restore_row_target<Rows, Binding>});
+                         {row_kind, i, i, &restore_row_target<Rows, Builder>});
     }
+}
+
+struct EditableRowFamily {
+    const char* kind;
+    const char* semantic_container;
+    void (*index)(MapContext&, EditableTargetIndex&, const char*);
+};
+
+static constexpr EditableRowFamily k_editable_row_families[] = {
+    {"curve", "curve",
+     index_target_family<&MapContext::curves, build_curve_statement>},
+    {"gradient", "gradient",
+     index_target_family<&MapContext::gradients, build_gradient_statement>},
+    {"otherTrack.change", "otherTrack.change",
+     index_target_family<&MapContext::other_track_changes, build_other_track_change_statement>},
+    {"structure.model", "structure.models",
+     index_target_family<&MapContext::structure_models, build_structure_model_statement>},
+    {"structure.put", "structure.data",
+     index_target_family<&MapContext::structure_puts, build_structure_put_statement<false>>},
+    {"structure.between", "structure.between_data",
+     index_target_family<&MapContext::structure_betweens, build_structure_put_statement<true>>},
+    {"station.put", "station.put",
+     index_target_family<&MapContext::station_puts, build_station_put_statement>},
+    {"signal.aspect", "signal.aspects",
+     index_target_family<&MapContext::signal_aspects, nullptr>},
+    {"signal.put", "signal.data",
+     index_target_family<&MapContext::signal_puts, build_signal_put_statement>},
+    {"repeater", "repeater",
+     index_target_family<&MapContext::repeaters, build_repeater_statement>},
+    {"irregularity.change", "irregularity",
+     index_target_family<&MapContext::irregularities, build_irregularity_statement>},
+    {"beacon.put", "beacon",
+     index_target_family<&MapContext::beacons, build_beacon_statement>},
+    {"preTrain.pass", "preTrain",
+     index_target_family<&MapContext::pretrains, build_pretrain_statement>},
+    {"section.begin", "section.begin",
+     index_target_family<&MapContext::section_begins, build_section_begin_statement>},
+    {"section.speedLimit", "section.speedLimit",
+     index_target_family<&MapContext::section_speed_limits, build_section_speed_limit_statement>},
+    {"mapSound.play", "mapSound",
+     index_target_family<&MapContext::map_sounds, build_map_sound_statement>},
+    {"mapSound3D.put", "mapSound3D",
+     index_target_family<&MapContext::map_sound_3d, build_map_sound_3d_statement>},
+    {"rollingNoise.change", "rollingNoise",
+     index_target_family<&MapContext::rolling_noises, build_rolling_noise_statement>},
+    {"flangeNoise.change", "flangeNoise",
+     index_target_family<&MapContext::flange_noises, build_flange_noise_statement>},
+    {"jointNoise.play", "jointNoise",
+     index_target_family<&MapContext::joint_noises, build_joint_noise_statement>},
+    {"background.change", "background",
+     index_target_family<&MapContext::backgrounds, build_background_statement>},
+    {"adhesion.change", "adhesion",
+     index_target_family<&MapContext::adhesions, build_adhesion_statement>},
+    {"cabIlluminance.change", "cabIlluminance",
+     index_target_family<&MapContext::cab_illuminance, build_cab_illuminance_statement>},
+    {"fog.change", "fog",
+     index_target_family<&MapContext::fogs, build_fog_statement>},
+    {"legacyFog.change", "legacyFog",
+     index_target_family<&MapContext::legacy_fogs, build_legacy_fog_statement>},
+    {"light.ambient", "light.ambient",
+     index_target_family<&MapContext::light_ambient, build_light_ambient_statement>},
+    {"creator.message", "creator.message",
+     index_target_family<&MapContext::creator_messages, build_creator_message_statement>},
+    {"light.diffuse", "light.diffuse",
+     index_target_family<&MapContext::light_diffuse, build_light_diffuse_statement>},
+    {"light.direction", "light.direction",
+     index_target_family<&MapContext::light_direction, build_light_direction_statement>},
+    {"drawDistance.change", "drawDistance",
+     index_target_family<&MapContext::draw_distances, build_draw_distance_statement>},
+    {"speedlimit", "speedlimit",
+     index_target_family<&MapContext::speedlimits, build_speed_limit_statement>},
+};
+
+const char* editable_row_semantic_container(std::string_view kind) {
+    for (const auto& family : k_editable_row_families) {
+        if (family.kind == kind) return family.semantic_container;
+    }
+    throw std::runtime_error("unsupported semantic insert container: " + std::string(kind));
 }
 
 static std::unique_ptr<EditableTargetIndex> index_editable_targets(MapContext& ctx) {
@@ -2440,17 +2503,6 @@ static std::unique_ptr<EditableTargetIndex> index_editable_targets(MapContext& c
                                EditableTargetLocation{kind, i, i, restore_statement_target});
         }
     }
-    index_target_family<&MapContext::curves, &EditableTarget::curve>(ctx, *index, "curve");
-    index_target_family<&MapContext::gradients, &EditableTarget::gradient>(ctx, *index, "gradient");
-    index_target_family<&MapContext::other_track_changes, &EditableTarget::other_track_change>(ctx, *index, "otherTrack.change");
-    index_target_family<&MapContext::structure_models, &EditableTarget::structure_model>(ctx, *index, "structure.model");
-    index_target_family<&MapContext::structure_puts, &EditableTarget::structure_put>(ctx, *index, "structure.put");
-    index_target_family<&MapContext::structure_betweens, &EditableTarget::structure_put>(ctx, *index, "structure.between");
-    index_target_family<&MapContext::station_puts, &EditableTarget::station_put>(ctx, *index, "station.put");
-    index_target_family<&MapContext::signal_aspects, &EditableTarget::signal_aspect>(ctx, *index, "signal.aspect");
-    index_target_family<&MapContext::signal_puts, &EditableTarget::signal_put>(ctx, *index, "signal.put");
-    index_target_family<&MapContext::repeaters, &EditableTarget::repeater>(ctx, *index, "repeater");
-    index_target_family<&MapContext::irregularities, &EditableTarget::irregularity>(ctx, *index, "irregularity.change");
     const std::string sound_kinds[] = {"sound.list", "sound3D.list"};
     size_t sound_row_indices[2]{};
     for (size_t i = 0; i < ctx.sound_list.size(); ++i) {
@@ -2459,7 +2511,7 @@ static std::unique_ptr<EditableTargetIndex> index_editable_targets(MapContext& c
         const char* kind = row.is_3d ? "sound3D.list" : "sound.list";
         index_target_row(ctx, *index, row.edit_ref, sound_kinds[family],
                          {kind, i, sound_row_indices[family]++,
-                          &restore_row_target<&MapContext::sound_list, &EditableTarget::sound_list>});
+                          &restore_row_target<&MapContext::sound_list, build_sound_list_statement>});
     }
 
     const auto stations = ordered_station_list_entries(ctx);
@@ -2468,29 +2520,12 @@ static std::unique_ptr<EditableTargetIndex> index_editable_targets(MapContext& c
         const size_t storage_index = static_cast<size_t>(stations[i] - ctx.station_list.data());
         index_target_row(ctx, *index, stations[i]->edit_ref, station_kind,
                          {"station.list", storage_index, i,
-                          &restore_row_target<&MapContext::station_list, &EditableTarget::station_list>});
+                          &restore_row_target<&MapContext::station_list, build_station_list_statement>});
     }
 
-    index_target_family<&MapContext::beacons, build_beacon_statement>(ctx, *index, "beacon.put");
-    index_target_family<&MapContext::pretrains, build_pretrain_statement>(ctx, *index, "preTrain.pass");
-    index_target_family<&MapContext::section_begins, build_section_begin_statement>(ctx, *index, "section.begin");
-    index_target_family<&MapContext::section_speed_limits, build_section_speed_limit_statement>(ctx, *index, "section.speedLimit");
-    index_target_family<&MapContext::map_sounds, build_map_sound_statement>(ctx, *index, "mapSound.play");
-    index_target_family<&MapContext::map_sound_3d, build_map_sound_3d_statement>(ctx, *index, "mapSound3D.put");
-    index_target_family<&MapContext::rolling_noises, build_rolling_noise_statement>(ctx, *index, "rollingNoise.change");
-    index_target_family<&MapContext::flange_noises, build_flange_noise_statement>(ctx, *index, "flangeNoise.change");
-    index_target_family<&MapContext::joint_noises, build_joint_noise_statement>(ctx, *index, "jointNoise.play");
-    index_target_family<&MapContext::backgrounds, build_background_statement>(ctx, *index, "background.change");
-    index_target_family<&MapContext::adhesions, build_adhesion_statement>(ctx, *index, "adhesion.change");
-    index_target_family<&MapContext::cab_illuminance, build_cab_illuminance_statement>(ctx, *index, "cabIlluminance.change");
-    index_target_family<&MapContext::fogs, build_fog_statement>(ctx, *index, "fog.change");
-    index_target_family<&MapContext::legacy_fogs, build_legacy_fog_statement>(ctx, *index, "legacyFog.change");
-    index_target_family<&MapContext::light_ambient, build_light_ambient_statement>(ctx, *index, "light.ambient");
-    index_target_family<&MapContext::creator_messages, build_creator_message_statement>(ctx, *index, "creator.message");
-    index_target_family<&MapContext::light_diffuse, build_light_diffuse_statement>(ctx, *index, "light.diffuse");
-    index_target_family<&MapContext::light_direction, build_light_direction_statement>(ctx, *index, "light.direction");
-    index_target_family<&MapContext::draw_distances, build_draw_distance_statement>(ctx, *index, "drawDistance.change");
-    index_target_family<&MapContext::speedlimits, build_speed_limit_statement>(ctx, *index, "speedlimit");
+    for (const auto& family : k_editable_row_families) {
+        family.index(ctx, *index, family.kind);
+    }
     return index;
 }
 
@@ -2512,17 +2547,11 @@ const KvEditTargetSnapshot& build_edit_target_snapshot(MapContext& ctx,
     }
 
     const ParsedStatement& statement = ctx.parsed_statements[target.statement_index];
-    const SourceFileRecord* file = statement.source.source_file_index < ctx.source_files.size()
-        ? &ctx.source_files[statement.source.source_file_index]
-        : nullptr;
-    std::string expected_source_hash = file ? file->source_hash : std::string{};
-    if (file) {
-        auto override_it = ctx.source_overrides.find(file->source_key);
-        if (override_it != ctx.source_overrides.end() &&
-            !override_it->second.base_hash.empty()) {
-            expected_source_hash = override_it->second.base_hash;
-        }
-    }
+    const auto& file = ctx.source_files[statement.source.source_file_index];
+    const auto override_it = ctx.source_overrides.find(file.source_key);
+    const auto& expected_source_hash =
+        override_it != ctx.source_overrides.end() && !override_it->second.base_hash.empty()
+        ? override_it->second.base_hash : file.source_hash;
 
     auto storage = std::make_unique<EditTargetSnapshotStorage>();
     storage->string_arena.reserve(4096);
@@ -2544,9 +2573,9 @@ const KvEditTargetSnapshot& build_edit_target_snapshot(MapContext& ctx,
     view.row_index = static_cast<std::uint64_t>(target.row_index);
     view.elements_for_statement = static_cast<std::uint64_t>(target.elements_for_statement);
     view.statement_kind = string_ref(statement.statement_kind);
-    view.source_hash = string_ref(file ? file->source_hash : std::string{});
+    view.source_hash = string_ref(file.source_hash);
     view.expected_source_hash = string_ref(expected_source_hash);
-    view.source_file_path = string_ref(source_file_path(ctx, statement.source));
+    view.source_file_path = string_ref(file.file_path);
     view.source.source_file_index = static_cast<std::uint64_t>(statement.source.source_file_index);
     view.source.byte_start = static_cast<std::uint64_t>(statement.source.byte_start);
     view.source.byte_end = static_cast<std::uint64_t>(statement.source.byte_end);
@@ -2589,50 +2618,8 @@ std::string build_replacement_statement(const MapEditChange& change,
     if (!change.replacement_statement.empty() && !editable_csv_list) {
         return change.replacement_statement;
     }
-    if (target.row_kind == "structure.model" && target.structure_model) {
-        return build_structure_model_statement(change, statement,
-                                               *target.structure_model);
-    }
-    if ((target.row_kind == "sound.list" ||
-         target.row_kind == "sound3D.list") && target.sound_list) {
-        return build_sound_list_statement(change, statement, *target.sound_list);
-    }
-    if (target.row_kind == "structure.put" && target.structure_put) {
-        return build_structure_put_statement(change, statement, *target.structure_put, false);
-    }
-    if (target.row_kind == "structure.between" && target.structure_put) {
-        return build_structure_put_statement(change, statement, *target.structure_put, true);
-    }
-    if (target.row_kind == "station.put" && target.station_put) {
-        return build_station_put_statement(change, statement, *target.station_put);
-    }
-    if (target.row_kind == "station.list" && target.station_list) {
-        return build_station_list_statement(change, statement, *target.station_list);
-    }
-    if (target.row_kind == "signal.aspect" && target.signal_aspect) {
-        return build_signal_aspect_statement(change, statement);
-    }
-    if (target.row_kind == "signal.put" && target.signal_put) {
-        return build_signal_put_statement(change, statement, *target.signal_put);
-    }
-    if (target.row_kind == "repeater" && target.repeater) {
-        return build_repeater_statement(change, statement, *target.repeater);
-    }
-    if (target.row_kind == "irregularity.change" && target.irregularity) {
-        return build_irregularity_statement(change, statement, *target.irregularity);
-    }
-    if (target.row_kind == "curve" && target.curve) {
-        return build_curve_statement(change, statement, *target.curve);
-    }
-    if (target.row_kind == "gradient" && target.gradient) {
-        return build_gradient_statement(change, statement, *target.gradient);
-    }
-    if (target.row_kind == "otherTrack.change" && target.other_track_change) {
-        return build_other_track_change_statement(
-            change, statement, *target.other_track_change);
-    }
-    if (target.simple_statement_builder && target.simple_row) {
-        return target.simple_statement_builder(change, statement, target.simple_row);
+    if (target.build_statement) {
+        return target.build_statement(change, statement, target.row);
     }
     throw std::runtime_error("unsupported editable target: " + target.row_kind);
 }
@@ -2914,10 +2901,10 @@ void validate_resource_list_content_insert_change(const MapEditChange& change) {
     }
 }
 
-void validate_insert_method(const MapEditChange& change,
+std::string validated_insert_method(const MapEditChange& change,
                             const char* fallback,
                             std::initializer_list<const char*> allowed_methods) {
-    const std::string method = insert_method_or_default(change, fallback);
+    std::string method = insert_method_or_default(change, fallback);
     const bool allowed = std::any_of(
         allowed_methods.begin(), allowed_methods.end(),
         [&](const char* name) { return method == name; });
@@ -2925,6 +2912,7 @@ void validate_insert_method(const MapEditChange& change,
         throw std::runtime_error(
             "unsupported insert method " + method + " for " + change.row_kind);
     }
+    return method;
 }
 
 size_t other_track_insert_parameter_count(const MapEditChange& change) {
@@ -2955,9 +2943,17 @@ size_t other_track_insert_parameter_count(const MapEditChange& change) {
     return count;
 }
 
-void validate_other_track_insert_change(const MapEditChange& change) {
-    const std::string method = insert_method_or_default(change, "");
-    const size_t parameter_count = other_track_insert_parameter_count(change);
+struct ValidatedInsert {
+    std::string method;
+    size_t parameter_count = 0;
+    RepeaterStructureKeyEdit repeater_keys;
+};
+
+void validate_other_track_insert_change(const MapEditChange& change, ValidatedInsert& form) {
+    form.method = insert_method_or_default(change, "");
+    form.parameter_count = other_track_insert_parameter_count(change);
+    const auto& method = form.method;
+    const auto parameter_count = form.parameter_count;
     bool known_method = true;
     bool valid_arity = false;
     if (method == "Track.Position") {
@@ -3000,7 +2996,7 @@ void validate_other_track_insert_change(const MapEditChange& change) {
 
     if (method == "Track.Cant.SetFunction") {
         double function = 0.0;
-        if (!parse_edit_number(change.field_changes.at("parameter0"), function) ||
+        if (!parse_finite_number(change.field_changes.at("parameter0"), function) ||
             (function != 0.0 && function != 1.0)) {
             throw std::runtime_error(
                 "Track.Cant.SetFunction insert requires id 0 or 1");
@@ -3008,11 +3004,11 @@ void validate_other_track_insert_change(const MapEditChange& change) {
     }
 }
 
-void validate_own_track_insert_change(const MapEditChange& change) {
-    const std::string method = insert_method_or_default(change, "");
+void validate_own_track_insert_change(const MapEditChange& change, ValidatedInsert& form) {
+    const std::string& method = form.method;
     if (change.row_kind == "curve") {
         validate_insert_field_names(change, {"distance", "method", "radius", "cant"});
-        validate_insert_method(change, "", {
+        form.method = validated_insert_method(change, "", {
             "Curve.BeginTransition", "Curve.Begin", "Curve.Change", "Curve.End",
             "Curve.SetGauge", "Curve.SetCenter", "Curve.SetFunction", "Curve.Interpolate",
         });
@@ -3039,7 +3035,7 @@ void validate_own_track_insert_change(const MapEditChange& change) {
             if (method == "Curve.SetFunction") {
                 double id = 0.0;
                 const std::string value = change.field_changes.at("radius");
-                if (!parse_edit_number(value, id) || (id != 0.0 && id != 1.0)) {
+                if (!parse_finite_number(value, id) || (id != 0.0 && id != 1.0)) {
                     throw std::runtime_error(
                         "Curve.SetFunction insert requires id 0 or 1");
                 }
@@ -3059,7 +3055,7 @@ void validate_own_track_insert_change(const MapEditChange& change) {
     }
 
     validate_insert_field_names(change, {"distance", "method", "gradient"});
-    validate_insert_method(change, "", {
+    form.method = validated_insert_method(change, "", {
         "Gradient.BeginTransition", "Gradient.Begin", "Gradient.End",
     });
     if (method == "Gradient.BeginTransition" || method == "Gradient.End") {
@@ -3075,13 +3071,13 @@ void validate_light_insert_distance(const MapEditChange& change) {
     const auto distance = change.field_changes.find("distance");
     double value = 0.0;
     if (distance == change.field_changes.end() ||
-        !parse_edit_number(distance->second, value) || value != 0.0) {
+        !parse_finite_number(distance->second, value) || value != 0.0) {
         throw std::runtime_error("Light insert requires distance 0");
     }
 }
 
-void validate_insert_change(const MapEditChange& change,
-                            RepeaterStructureKeyEdit* repeater_keys) {
+ValidatedInsert validate_insert_change(const MapEditChange& change) {
+    ValidatedInsert form;
     if (change.row_kind.empty()) {
         throw std::runtime_error("insert edit is missing its row kind");
     }
@@ -3101,20 +3097,20 @@ void validate_insert_change(const MapEditChange& change,
     const std::string& row_kind = change.row_kind;
     if (row_kind == "creator.message") {
         (void)creator_message_content_field(change);
-        return;
+        return form;
     }
     if (row_kind == "include") {
         (void)include_path_from_change(change);
-        return;
+        return form;
     }
     if (row_kind == "resourceList.load") {
         (void)resource_list_insert_spec_from_change(change);
         (void)resource_list_insert_path_from_change(change);
-        return;
+        return form;
     }
     if (content_spec) {
         validate_resource_list_content_insert_change(change);
-        return;
+        return form;
     }
     if (change.field_changes.find("distance") == change.field_changes.end()) {
         throw std::runtime_error(
@@ -3124,12 +3120,11 @@ void validate_insert_change(const MapEditChange& change,
         validate_insert_field_names(change,
                                     {"distance", "method", "structureKey", "trackKey",
                                      "x", "y", "z", "rx", "ry", "rz", "tilt", "span"});
-        validate_insert_method(change, "Put", {"Put", "Put0"});
+        form.method = validated_insert_method(change, "Put", {"Put", "Put0"});
     } else if (row_kind == "repeater") {
-        RepeaterStructureKeyEdit structure_keys = validate_repeater_edit_fields(change);
-        if (repeater_keys) *repeater_keys = structure_keys;
-        validate_insert_method(change, "Begin", {"Begin", "Begin0", "End"});
-        const std::string method = insert_method_or_default(change, "Begin");
+        form.repeater_keys = validate_repeater_edit_fields(change);
+        form.method = validated_insert_method(change, "Begin", {"Begin", "Begin0", "End"});
+        const std::string& method = form.method;
         if (method == "End") {
             validate_insert_field_names(
                 change, {"distance", "method", "repeaterKey"});
@@ -3137,9 +3132,9 @@ void validate_insert_change(const MapEditChange& change,
                 throw std::runtime_error(
                     "Repeater.End insert cannot confirm a change point");
             }
-            return;
+            return form;
         }
-        if (!structure_keys.changed || structure_keys.values.empty()) {
+        if (!form.repeater_keys.changed) {
             throw std::runtime_error("Repeater insert requires at least one structure key");
         }
         if (method == "Begin0") {
@@ -3159,9 +3154,9 @@ void validate_insert_change(const MapEditChange& change,
                                     {"distance", "signalAspectKey", "section", "trackKey",
                                      "x", "y", "z", "rx", "ry", "rz", "tilt", "span"});
     } else if (row_kind == "otherTrack.change") {
-        validate_other_track_insert_change(change);
+        validate_other_track_insert_change(change, form);
     } else if (row_kind == "curve" || row_kind == "gradient") {
-        validate_own_track_insert_change(change);
+        validate_own_track_insert_change(change, form);
     } else if (row_kind == "irregularity.change") {
         validate_insert_field_names(change,
                                     {"distance", "x", "y", "r", "lx", "ly", "lr"});
@@ -3184,11 +3179,11 @@ void validate_insert_change(const MapEditChange& change,
         validate_insert_field_names(change, {"distance", "a", "b", "c"});
     } else if (row_kind == "cabIlluminance.change") {
         validate_insert_field_names(change, {"distance", "method", "value"});
-        validate_insert_method(change, "Set", {"Set", "Interpolate"});
+        form.method = validated_insert_method(change, "Set", {"Set", "Interpolate"});
     } else if (row_kind == "fog.change") {
         validate_insert_field_names(change,
                                     {"distance", "method", "density", "red", "green", "blue"});
-        validate_insert_method(change, "Set", {"Set", "Interpolate"});
+        form.method = validated_insert_method(change, "Set", {"Set", "Interpolate"});
     } else if (row_kind == "legacyFog.change") {
         validate_insert_field_names(change, {"distance", "start", "end", "red", "green", "blue"});
     } else if (row_kind == "light.ambient" || row_kind == "light.diffuse") {
@@ -3201,16 +3196,17 @@ void validate_insert_change(const MapEditChange& change,
         validate_insert_field_names(change, {"distance", "value"});
     } else if (row_kind == "speedlimit") {
         validate_insert_field_names(change, {"distance", "method", "speed"});
-        validate_insert_method(change, "Begin", {"Begin", "End"});
+        form.method = validated_insert_method(change, "Begin", {"Begin", "End"});
     } else if (row_kind == "section.begin") {
         validate_insert_field_names(change, {"distance", "method"}, true);
-        validate_insert_method(change, "Begin", {"Begin", "BeginNew"});
+        form.method = validated_insert_method(change, "Begin", {"Begin", "BeginNew"});
     } else if (row_kind == "section.speedLimit") {
         validate_insert_field_names(change, {"distance", "method"}, true);
-        validate_insert_method(change, "SetSpeedLimit", {"SetSpeedLimit", "Signal.SpeedLimit"});
+        form.method = validated_insert_method(change, "SetSpeedLimit", {"SetSpeedLimit", "Signal.SpeedLimit"});
     } else {
         throw std::runtime_error("unsupported insert row kind: " + row_kind);
     }
+    return form;
 }
 
 std::string insert_required_number(const MapEditChange& change, const char* key) {
@@ -3333,8 +3329,8 @@ std::string build_resource_list_content_insert_statement(
 // with the same BVE quoting/number normalization the update builders use.
 std::string build_insert_statement(const MapEditChange& change,
                                    std::string_view inserted_newline) {
-    RepeaterStructureKeyEdit structure_keys;
-    validate_insert_change(change, &structure_keys);
+    const ValidatedInsert form = validate_insert_change(change);
+    const std::string& method = form.method;
     const std::string& row_kind = change.row_kind;
     if (row_kind == "creator.message") {
         return std::string(k_creator_message_prefix) +
@@ -3353,7 +3349,6 @@ std::string build_insert_statement(const MapEditChange& change,
             change, inserted_newline);
     }
     if (row_kind == "repeater") {
-        const std::string method = insert_method_or_default(change, "Begin");
         const std::string key = insert_required_key(change, "repeaterKey");
         if (method == "End") {
             return "Repeater[" + key + "].End();";
@@ -3365,7 +3360,7 @@ std::string build_insert_statement(const MapEditChange& change,
             out << "," << insert_required_number(change, "tilt")
                 << "," << insert_required_number(change, "span")
                 << "," << insert_required_number(change, "interval");
-        } else if (method == "Begin") {
+        } else {
             out << "," << insert_required_number(change, "x")
                 << "," << insert_required_number(change, "y")
                 << "," << insert_required_number(change, "z")
@@ -3375,26 +3370,20 @@ std::string build_insert_statement(const MapEditChange& change,
                 << "," << insert_required_number(change, "tilt")
                 << "," << insert_required_number(change, "span")
                 << "," << insert_required_number(change, "interval");
-        } else {
-            throw std::runtime_error("unsupported Repeater method for insert: " + method);
         }
-        for (const std::string& structure_key : structure_keys.values) {
+        for (const std::string& structure_key : form.repeater_keys.values) {
             out << "," << quoted_bve_string(structure_key);
         }
         out << ");";
         return out.str();
     }
     if (row_kind == "structure.put") {
-        const std::string method = insert_method_or_default(change, "Put");
         const std::string key = insert_required_key(change, "structureKey");
         const std::string track_key = insert_required_track_key(change, "trackKey");
         if (method == "Put0") {
             return "Structure[" + key + "].Put0(" + track_key + ","
                 + insert_required_number(change, "tilt") + ","
                 + insert_required_number(change, "span") + ");";
-        }
-        if (method != "Put") {
-            throw std::runtime_error("unsupported Structure placement method for insert: " + method);
         }
         return "Structure[" + key + "].Put(" + track_key + ","
             + insert_required_number(change, "x") + ","
@@ -3437,7 +3426,6 @@ std::string build_insert_statement(const MapEditChange& change,
             + insert_required_number(change, "span") + ");";
     }
     if (row_kind == "curve") {
-        const std::string method = insert_method_or_default(change, "");
         if (method == "Curve.BeginTransition" || method == "Curve.End" ||
             (method == "Curve.Interpolate" &&
              change.field_changes.find("radius") == change.field_changes.end())) {
@@ -3459,15 +3447,13 @@ std::string build_insert_statement(const MapEditChange& change,
             ");";
     }
     if (row_kind == "gradient") {
-        const std::string method = insert_method_or_default(change, "");
         if (method == "Gradient.BeginTransition" || method == "Gradient.End") {
             return method + "();";
         }
         return "Gradient.Begin(" + insert_required_number(change, "gradient") + ");";
     }
     if (row_kind == "otherTrack.change") {
-        const std::string method = insert_method_or_default(change, "");
-        const size_t parameter_count = other_track_insert_parameter_count(change);
+        const size_t parameter_count = form.parameter_count;
         std::string statement = "Track[" + insert_required_track_key(change, "trackKey") +
             "]." + method.substr(std::string_view("Track.").size()) + "(";
         for (size_t index = 0; index < parameter_count; ++index) {
@@ -3523,20 +3509,12 @@ std::string build_insert_statement(const MapEditChange& change,
         return "Adhesion.Change(" + build_adhesion_arguments(a, b, c) + ");";
     }
     if (row_kind == "cabIlluminance.change") {
-        const std::string method = insert_method_or_default(change, "Set");
-        if (method != "Set" && method != "Interpolate") {
-            throw std::runtime_error("unsupported CabIlluminance method for insert: " + method);
-        }
         const std::string value = optional_numeric_value_field(
             change, "value", Value::null());
         if (value.empty()) return "CabIlluminance.Interpolate();";
         return "CabIlluminance." + method + "(" + value + ");";
     }
     if (row_kind == "fog.change") {
-        const std::string method = insert_method_or_default(change, "Set");
-        if (method != "Set" && method != "Interpolate") {
-            throw std::runtime_error("unsupported Fog method for insert: " + method);
-        }
         std::array<std::string, 4> values = {
             optional_numeric_value_field(change, "density", Value::null()),
             optional_numeric_value_field(change, "red", Value::null()),
@@ -3570,28 +3548,13 @@ std::string build_insert_statement(const MapEditChange& change,
         return "DrawDistance.Change(" + insert_required_number(change, "value") + ");";
     }
     if (row_kind == "speedlimit") {
-        const std::string method = insert_method_or_default(change, "Begin");
         if (method == "End") return "SpeedLimit.End();";
-        if (method != "Begin") {
-            throw std::runtime_error("unsupported SpeedLimit method for insert: " + method);
-        }
         return "SpeedLimit.Begin(" + insert_required_number(change, "speed") + ");";
     }
     if (row_kind == "section.begin" || row_kind == "section.speedLimit") {
         const SectionValuesEdit values = parse_section_values_edit(change);
         if (!values.changed || values.values.empty()) {
             throw std::runtime_error("Section insert requires at least one parameter");
-        }
-        const std::string method = row_kind == "section.begin"
-            ? insert_method_or_default(change, "Begin")
-            : insert_method_or_default(change, "SetSpeedLimit");
-        if (row_kind == "section.begin" &&
-            method != "Begin" && method != "BeginNew") {
-            throw std::runtime_error("unsupported Section method for insert: " + method);
-        }
-        if (row_kind == "section.speedLimit" &&
-            method != "SetSpeedLimit" && method != "Signal.SpeedLimit") {
-            throw std::runtime_error("unsupported Section speed-limit method for insert: " + method);
         }
         std::string arguments;
         for (size_t index = 0; index < values.values.size(); ++index) {
@@ -4085,61 +4048,6 @@ std::string assigned_variable_name(const ParsedStatement& statement) {
         : std::string{};
 }
 
-bool parse_include_invocation_number(const std::string& text, size_t& cursor,
-                                     size_t& value) {
-    value = 0;
-    size_t digits = 0;
-    while (cursor < text.size() && text[cursor] >= '0' && text[cursor] <= '9') {
-        if (digits >= 20) return false;
-        value = value * 10 + static_cast<size_t>(text[cursor] - '0');
-        ++cursor;
-        ++digits;
-    }
-    return digits > 0;
-}
-
-bool parse_include_invocation_segment(const std::string& text, size_t& cursor,
-                                      std::string& segment) {
-    size_t length = 0;
-    if (!parse_include_invocation_number(text, cursor, length)) return false;
-    if (cursor >= text.size() || text[cursor] != ':') return false;
-    ++cursor;
-    if (length > text.size() - cursor) return false;
-    segment.assign(text, cursor, length);
-    cursor += length;
-    return true;
-}
-
-bool include_invocation_chain_contains(const std::string& key,
-                                       const std::string& site_source_key,
-                                       size_t site_byte_start,
-                                       size_t site_byte_end) {
-    std::string current = key;
-    while (!current.empty()) {
-        size_t cursor = 0;
-        std::string parent;
-        std::string source;
-        size_t byte_start = 0;
-        size_t byte_end = 0;
-        if (!parse_include_invocation_segment(current, cursor, parent)) return false;
-        if (cursor >= current.size() || current[cursor] != '|') return false;
-        ++cursor;
-        if (!parse_include_invocation_segment(current, cursor, source)) return false;
-        if (cursor >= current.size() || current[cursor] != '|') return false;
-        ++cursor;
-        if (!parse_include_invocation_number(current, cursor, byte_start)) return false;
-        if (cursor >= current.size() || current[cursor] != ':') return false;
-        ++cursor;
-        if (!parse_include_invocation_number(current, cursor, byte_end)) return false;
-        if (source == site_source_key && byte_start == site_byte_start &&
-            byte_end == site_byte_end) {
-            return true;
-        }
-        current = std::move(parent);
-    }
-    return false;
-}
-
 void collect_subtree_element_ids(
     MapContext& baseline,
     const std::vector<bool>& removed_statements,
@@ -4180,37 +4088,7 @@ void collect_include_subtree_removals(
     const std::vector<size_t>& deleted_include_statements,
     std::vector<bool>& removed_statements,
     std::set<std::string>* deletions) {
-    struct DeletedCallSite {
-        std::string source_key;
-        size_t byte_start = 0;
-        size_t byte_end = 0;
-    };
-    std::vector<DeletedCallSite> sites;
-    sites.reserve(deleted_include_statements.size());
-    for (size_t statement_index : deleted_include_statements) {
-        if (statement_index >= baseline.parsed_statements.size()) continue;
-        const ParsedStatement& statement =
-            baseline.parsed_statements[statement_index];
-        DeletedCallSite site;
-        site.source_key = source_file_key(baseline, statement.source);
-        site.byte_start = statement.source.byte_start;
-        site.byte_end = statement.source.byte_end;
-        sites.push_back(std::move(site));
-    }
-    removed_statements.assign(baseline.parsed_statements.size(), false);
-    for (size_t i = 0; i < baseline.parsed_statements.size(); ++i) {
-        const ParsedStatement& statement = baseline.parsed_statements[i];
-        const std::string& key =
-            source_include_invocation_key(baseline, statement.source);
-        for (const DeletedCallSite& site : sites) {
-            if (include_invocation_chain_contains(key, site.source_key,
-                                                  site.byte_start,
-                                                  site.byte_end)) {
-                removed_statements[i] = true;
-                break;
-            }
-        }
-    }
+    removed_statements = include_subtree_mask(baseline, deleted_include_statements);
     collect_subtree_element_ids(baseline, removed_statements, deletions);
 }
 
@@ -4386,6 +4264,7 @@ struct DistanceEditGroup {
     double target_distance = 0.0;
     DistanceSectionAnalysis section;
     std::vector<size_t> member_indices;
+    const std::vector<DistanceBoundaryPlan>* boundaries = nullptr;
 };
 
 struct ResolvedDistanceGroup {
@@ -4503,7 +4382,7 @@ void append_resolution_request(MapContext& ctx,
         }
     }
     bool rejected_environment = false;
-    for (const auto& plan : distance_boundary_plans(ctx, patch, group.section)) {
+    for (const auto& plan : *group.boundaries) {
         if (!statement_environment_mismatch(ctx, group, prepared, plan).empty()) {
             rejected_environment = true;
             continue;
@@ -4527,8 +4406,9 @@ void append_resolution_request(MapContext& ctx,
     report.resolution_requests.push_back(std::move(request));
 }
 
-const KvEditReportSnapshot& build_edit_report_snapshot(MapContext& ctx,
-                                                       const MapEditReport& report) {
+const KvEditReportSnapshot& build_edit_report_snapshot(
+    std::unique_ptr<EditReportSnapshotStorage>& owner, std::uint64_t& revision,
+    const MapEditReport& report) {
     MapTiming::Stage timing(kme::timing::MapStage::ReportSnapshot);
     auto storage = std::make_unique<EditReportSnapshotStorage>();
     const size_t string_hint = report.changed_files.size() + report.warnings.size() +
@@ -4621,7 +4501,7 @@ const KvEditReportSnapshot& build_edit_report_snapshot(MapContext& ctx,
     view.version = KV_EDIT_REPORT_SNAPSHOT_VERSION;
     view.ok = report.ok() ? 1u : 0u;
     view.structure_size = sizeof(KvEditReportSnapshot);
-    view.report_revision = ++ctx.edit_report_revision;
+    view.report_revision = ++revision;
     view.update_count = report.update_count;
     view.insert_count = report.insert_count;
     view.delete_count = report.delete_count;
@@ -4653,8 +4533,8 @@ const KvEditReportSnapshot& build_edit_report_snapshot(MapContext& ctx,
     view.resolution_request_count = static_cast<std::uint64_t>(storage->resolution_requests.size());
     view.preview_snippets = storage->previews.empty() ? nullptr : storage->previews.data();
     view.preview_snippet_count = static_cast<std::uint64_t>(storage->previews.size());
-    ctx.edit_report_snapshot = std::move(storage);
-    return ctx.edit_report_snapshot->view;
+    owner = std::move(storage);
+    return owner->view;
 }
 
 struct TransactionalWriteRequest {
@@ -4877,7 +4757,7 @@ TransactionalWriteOutcome replace_files_transactionally(
             MapTiming::Stage stage(kme::timing::MapStage::TransactionConcurrencyCheck);
             if (!entry.request.expected_hash.empty() &&
                 source_file_hash(entry.request.path) != entry.request.expected_hash) {
-                throw std::runtime_error("source file changed externally: " +
+                throw std::runtime_error(std::string(kme::edit_diagnostics::source_changed) +
                                          path_to_utf8(entry.request.path));
             }
         }
@@ -5026,22 +4906,23 @@ bool validate_non_target_derived_state(MapContext& baseline,
     return true;
 }
 
+std::unique_ptr<MapContext> reparse_edit_context(
+    const MapContext& ctx, SourceTextOverrides overrides,
+    bool has_arbitrary_distribution, const std::array<double, 3>& arbitrary_distribution) {
+    MapParseOptions options = ctx.parse_options;
+    options.collect_edit_metadata = true;
+    return parse_map_context(path_from_utf8(ctx.entry_file_path), ctx.unit_distance,
+                             std::move(overrides), has_arbitrary_distribution,
+                             arbitrary_distribution, options);
+}
+
 std::unique_ptr<MapContext> parse_report_candidate(MapContext& ctx,
                                                    const MapEditReport& report) {
     MapTiming::Stage timing(kme::timing::MapStage::CandidateReparse);
     SourceTextOverrides overrides = ctx.source_overrides;
     apply_patched_files_to_overrides(overrides, report);
-    std::string entry_file_path = ctx.entry_file_path;
-    if (entry_file_path.empty()) {
-        if (!ctx.include_stack.empty()) entry_file_path = ctx.include_stack.front();
-        else if (!ctx.source_files.empty()) entry_file_path = ctx.source_files.front().file_path;
-    }
-    if (entry_file_path.empty()) throw std::runtime_error("map entry file is not known");
-    MapParseOptions options = ctx.parse_options;
-    options.collect_edit_metadata = true;
-    return parse_map_context(path_from_utf8(entry_file_path), ctx.unit_distance,
-                             std::move(overrides), ctx.cp_arbdistribution_explicit,
-                             ctx.cp_arbdistribution, options);
+    return reparse_edit_context(ctx, std::move(overrides), ctx.cp_arbdistribution_explicit,
+                                ctx.cp_arbdistribution);
 }
 
 struct OwnTrackTransitionState {
@@ -5180,7 +5061,7 @@ void append_repeater_interval_overlap_error(MapEditReport& report,
                                             const repeater_linkage::Chain& left,
                                             const repeater_linkage::Chain& right) {
     report.blocking_errors.push_back(
-        "Repeater key overlaps another Repeater interval: key=" + key +
+        std::string(kme::edit_diagnostics::repeater_overlap) + ": key=" + key +
         ", intervals=" + repeater_interval_text(left) + " and " +
         repeater_interval_text(right));
 }
@@ -5248,12 +5129,11 @@ void validate_other_track_key_renames(
         groups[canonical_other_track_key(row.track_key)].push_back(index);
     }
 
-    std::map<std::string, const MapEditChange*> changes_by_edit_id;
+    std::vector<const MapEditChange*> changes_by_source(edit_ids.size(), nullptr);
+    std::vector<std::string> canonical_proposals(edit_ids.size());
     for (const MapEditChange* change : changes) {
-        if (source_index_by_edit_id.find(change->edit_id) !=
-            source_index_by_edit_id.end()) {
-            changes_by_edit_id[change->edit_id] = change;
-        }
+        const auto source = source_index_by_edit_id.find(change->edit_id);
+        if (source != source_index_by_edit_id.end()) changes_by_source[source->second] = change;
     }
 
     struct RenameRequest {
@@ -5301,6 +5181,7 @@ void validate_other_track_key_renames(
             return;
         }
         request.final_key = final_key;
+        if (changes_by_source[source->second] == change) canonical_proposals[source->second] = final_key;
         request.changes_source_value = request.changes_source_value ||
             track_key_display_text(parsed) != track_key_display_text(row.track_key);
     }
@@ -5315,22 +5196,16 @@ void validate_other_track_key_renames(
     if (requests.empty()) return;
 
     for (const auto& request : requests) {
-        const auto group = groups.find(request.first);
-        if (group == groups.end()) {
-            report.blocking_errors.push_back(
-                "Other-track key rename resolved an invalid track");
-            return;
-        }
-        for (size_t source_index : group->second) {
+        for (size_t source_index : groups.at(request.first)) {
             const std::string& edit_id = edit_ids[source_index];
-            const auto changed = changes_by_edit_id.find(edit_id);
-            if (changed == changes_by_edit_id.end()) {
+            const auto* changed = changes_by_source[source_index];
+            if (!changed) {
                 report.blocking_errors.push_back(
                     "Other-track key rename must update every statement in the "
                     "track: " + edit_id);
                 return;
             }
-            const auto& operation = changed->second->operation;
+            const auto& operation = changed->operation;
             if (operation == "delete") continue;
             if (operation != "update") {
                 report.blocking_errors.push_back(
@@ -5338,24 +5213,14 @@ void validate_other_track_key_renames(
                     edit_id);
                 return;
             }
-            const auto key_change =
-                changed->second->field_changes.find("trackKey");
-            if (key_change == changed->second->field_changes.end()) {
+            const std::string& proposed = canonical_proposals[source_index];
+            if (proposed.empty()) {
                 report.blocking_errors.push_back(
                     "Other-track key rename must update every statement in the "
                     "track: " + edit_id);
                 return;
             }
-            Value parsed;
-            try {
-                parsed = track_key_from_display_text(key_change->second);
-            } catch (const std::exception& e) {
-                report.blocking_errors.push_back(
-                    std::string("Other-track key rename has an invalid trackKey: ") +
-                    e.what());
-                return;
-            }
-            if (canonical_other_track_key(parsed) != request.second.final_key) {
+            if (proposed != request.second.final_key) {
                 report.blocking_errors.push_back(
                     "Other-track key rename must use the same trackKey for every "
                     "statement in the track");
@@ -5368,9 +5233,8 @@ void validate_other_track_key_renames(
     for (const auto& group : groups) {
         bool has_surviving_row = false;
         for (size_t source_index : group.second) {
-            const auto changed = changes_by_edit_id.find(edit_ids[source_index]);
-            if (changed == changes_by_edit_id.end() ||
-                changed->second->operation != "delete") {
+            const auto* changed = changes_by_source[source_index];
+            if (!changed || changed->operation != "delete") {
                 has_surviving_row = true;
                 break;
             }
@@ -5382,7 +5246,7 @@ void validate_other_track_key_renames(
         const auto inserted = owner_by_final_key.emplace(final_key, group.first);
         if (!inserted.second && inserted.first->second != group.first) {
             report.blocking_errors.push_back(
-                "Other-track key already exists in map: key=" + final_key);
+                std::string(kme::edit_diagnostics::other_track_collision) + ": key=" + final_key);
             return;
         }
     }
@@ -5569,14 +5433,14 @@ void validate_repeater_insert_key_overlaps(
         }
         if (operation != "insert" || change->row_kind != "repeater") continue;
         try {
-            validate_insert_change(*change);
+            const ValidatedInsert form = validate_insert_change(*change);
             InsertEvent event;
             event.change = change;
             event.key = repeater_linkage::canonical_key(
                 required_string_field(*change, "repeaterKey", ""));
-            event.method = ascii_lower(insert_method_or_default(*change, "Begin"));
+            event.method = ascii_lower(form.method);
             const std::string distance_text = insert_required_number(*change, "distance");
-            if (event.key.empty() || !parse_edit_number(distance_text, event.distance)) {
+            if (event.key.empty() || !parse_finite_number(distance_text, event.distance)) {
                 throw std::runtime_error("Repeater insert has an invalid key or distance");
             }
             if (change->confirm_repeater_change_point &&
@@ -6454,23 +6318,8 @@ void validate_edit_report(MapContext& baseline,
     std::vector<bool> include_added_statements;
     std::set<std::string> include_subtree_additions;
     if (!bound_include_added_statements.empty()) {
-        include_added_statements.assign(candidate->parsed_statements.size(), false);
-        for (size_t site_index : bound_include_added_statements) {
-            if (site_index >= candidate->parsed_statements.size()) continue;
-            const ParsedStatement& site =
-                candidate->parsed_statements[site_index];
-            const std::string& site_source_key = source_file_key(*candidate, site.source);
-            for (size_t i = 0; i < candidate->parsed_statements.size(); ++i) {
-                const ParsedStatement& statement =
-                    candidate->parsed_statements[i];
-                if (include_invocation_chain_contains(
-                        source_include_invocation_key(*candidate, statement.source),
-                        site_source_key, site.source.byte_start,
-                        site.source.byte_end)) {
-                    include_added_statements[i] = true;
-                }
-            }
-        }
+        include_added_statements = include_subtree_mask(
+            *candidate, bound_include_added_statements);
         collect_subtree_element_ids(
             *candidate, include_added_statements, &include_subtree_additions);
     }
@@ -6713,13 +6562,11 @@ void validate_edit_report(MapContext& baseline,
     report.full_reparse_ok = true;
 }
 
-DistanceBoundaryPlan find_boundary_by_token(const MapContext& ctx,
-                                            const SourcePatch& patch,
-                                            const DistanceSectionAnalysis& section,
+DistanceBoundaryPlan find_boundary_by_token(const DistanceEditGroup& group,
                                             const std::string& token) {
     if (token.empty()) return {};
-    for (auto boundary : distance_boundary_plans(ctx, patch, section)) {
-        if (boundary.valid() && boundary.token == token) return boundary;
+    for (const auto& boundary : *group.boundaries) {
+        if (boundary.token == token) return boundary;
     }
     return {};
 }
@@ -6870,8 +6717,7 @@ bool resolve_distance_group(MapContext& ctx,
     }
 
     if (!selected_boundary_token.empty()) {
-        DistanceBoundaryPlan boundary = find_boundary_by_token(
-            ctx, patch, group.section, selected_boundary_token);
+        DistanceBoundaryPlan boundary = find_boundary_by_token(group, selected_boundary_token);
         if (!boundary.valid()) {
             append_resolution_request(ctx, patch, group, prepared,
                                       "stale_Distance_Boundary", {}, false, {}, report);
@@ -7087,7 +6933,7 @@ bool physical_include_instances_are_compatible(
                                               counterpart.distance_value)) return false;
                 } else {
                     double literal = 0.0;
-                    if (parse_edit_number(resolved.distance_expression, literal)) {
+                    if (parse_finite_number(resolved.distance_expression, literal)) {
                         if (!exact_distance_value(literal, counterpart.distance_value)) return false;
                     } else if (trim_field_copy(member.change->distance_expression).empty()) {
                         return false;
@@ -7138,7 +6984,7 @@ static MapEditReport build_edit_report(MapContext& ctx, EditChangesView effectiv
         }
         if (!patch.record) return nullptr;
         if (!change.expected_source_hash.empty() && change.expected_source_hash != patch.base_hash) {
-            report.blocking_errors.push_back("source file changed externally: " + file.file_path);
+            report.blocking_errors.push_back(std::string(kme::edit_diagnostics::source_changed) + file.file_path);
             return nullptr;
         }
         return &patch;
@@ -7207,8 +7053,8 @@ static MapEditReport build_edit_report(MapContext& ctx, EditChangesView effectiv
         const auto& right = *effective_changes[second];
         double left_distance = 0.0, right_distance = 0.0;
         if (ascii_lower(insert_method_or_default(left, "Begin")) == "end" &&
-            parse_edit_number(insert_required_number(left, "distance"), left_distance) &&
-            parse_edit_number(insert_required_number(right, "distance"), right_distance) &&
+            parse_finite_number(insert_required_number(left, "distance"), left_distance) &&
+            parse_finite_number(insert_required_number(right, "distance"), right_distance) &&
             left_distance == right_distance) {
             std::swap(effective_changes[first], effective_changes[second]);
         }
@@ -7266,66 +7112,54 @@ static MapEditReport build_edit_report(MapContext& ctx, EditChangesView effectiv
                 std::string inserted_statement = build_insert_statement(change, newline_text(file.newline));
                 if (const ResourceListEditSpec* content_spec =
                         resource_list_edit_spec_for_content_row_kind(change.row_kind)) {
-                    try {
-                        const ResourceListContentInsertionPlan insertion =
-                            plan_resource_list_content_insertion(
-                                ctx, change, *content_spec, target_file_index,
-                                target_patch);
-                        PreparedEdit edit;
-                        edit.change = &change;
-                        edit.input_ordinal = input_ordinal;
-                        edit.operation = "insert";
-                        edit.target.statement_index = insertion.anchor_statement_index;
-                        edit.target.row_kind = change.row_kind;
-                        edit.target.element_index = 0;
-                        edit.target.elements_for_statement = 1;
-                        edit.source_file_index = target_file_index;
-                        edit.source_range = {insertion.offset, insertion.offset};
-                        edit.removal_range = {};
-                        edit.replacement_statement = insertion.indent + inserted_statement;
-                        edit.has_custom_identity_range = true;
-                        // Resource-list spans include the physical line's indentation.
-                        edit.identity_range_begin = 0;
-                        edit.identity_range_end = edit.replacement_statement.size();
-                        ++report.insert_count;
-                        prepared.push_back(std::move(edit));
-                    } catch (const std::exception& e) {
-                        report.blocking_errors.push_back(
-                            std::string("edit change failed for ") +
-                            change.edit_id + ": " + e.what());
-                    }
+                    const ResourceListContentInsertionPlan insertion =
+                        plan_resource_list_content_insertion(
+                            ctx, change, *content_spec, target_file_index,
+                            target_patch);
+                    PreparedEdit edit;
+                    edit.change = &change;
+                    edit.input_ordinal = input_ordinal;
+                    edit.operation = "insert";
+                    edit.target.statement_index = insertion.anchor_statement_index;
+                    edit.target.row_kind = change.row_kind;
+                    edit.target.element_index = 0;
+                    edit.target.elements_for_statement = 1;
+                    edit.source_file_index = target_file_index;
+                    edit.source_range = {insertion.offset, insertion.offset};
+                    edit.removal_range = {};
+                    edit.replacement_statement = insertion.indent + inserted_statement;
+                    edit.has_custom_identity_range = true;
+                    // Resource-list spans include the physical line's indentation.
+                    edit.identity_range_begin = 0;
+                    edit.identity_range_end = edit.replacement_statement.size();
+                    ++report.insert_count;
+                    prepared.push_back(std::move(edit));
                     continue;
                 }
                 if (change.row_kind == "include" ||
                     change.row_kind == "resourceList.load") {
-                    try {
-                        if (change.row_kind == "resourceList.load") {
-                            validate_resource_list_insert_header(ctx, change);
-                        }
-                        const ReferenceInsertionPlan insertion = plan_reference_insertion(
-                            ctx, target_file_index, target_patch, inserted_statement);
-                        PreparedEdit edit;
-                        edit.change = &change;
-                        edit.input_ordinal = input_ordinal;
-                        edit.operation = "insert";
-                        edit.target.statement_index = insertion.anchor_statement_index;
-                        edit.target.row_kind = change.row_kind;
-                        edit.target.element_index = 0;
-                        edit.target.elements_for_statement = 0;
-                        edit.source_file_index = target_file_index;
-                        edit.source_range = {insertion.offset, insertion.offset};
-                        edit.removal_range = {};
-                        edit.replacement_statement = insertion.statement;
-                        edit.has_custom_identity_range = true;
-                        edit.identity_range_begin = insertion.identity_begin;
-                        edit.identity_range_end = insertion.identity_end;
-                        ++report.insert_count;
-                        prepared.push_back(std::move(edit));
-                    } catch (const std::exception& e) {
-                        report.blocking_errors.push_back(
-                            std::string("edit change failed for ") +
-                            change.edit_id + ": " + e.what());
+                    if (change.row_kind == "resourceList.load") {
+                        validate_resource_list_insert_header(ctx, change);
                     }
+                    const ReferenceInsertionPlan insertion = plan_reference_insertion(
+                        ctx, target_file_index, target_patch, inserted_statement);
+                    PreparedEdit edit;
+                    edit.change = &change;
+                    edit.input_ordinal = input_ordinal;
+                    edit.operation = "insert";
+                    edit.target.statement_index = insertion.anchor_statement_index;
+                    edit.target.row_kind = change.row_kind;
+                    edit.target.element_index = 0;
+                    edit.target.elements_for_statement = 0;
+                    edit.source_file_index = target_file_index;
+                    edit.source_range = {insertion.offset, insertion.offset};
+                    edit.removal_range = {};
+                    edit.replacement_statement = insertion.statement;
+                    edit.has_custom_identity_range = true;
+                    edit.identity_range_begin = insertion.identity_begin;
+                    edit.identity_range_end = insertion.identity_end;
+                    ++report.insert_count;
+                    prepared.push_back(std::move(edit));
                     continue;
                 }
                 if (change.row_kind == "creator.message") {
@@ -7352,233 +7186,222 @@ static MapEditReport build_edit_report(MapContext& ctx, EditChangesView effectiv
                 if (change.row_kind == "light.ambient" ||
                     change.row_kind == "light.diffuse" ||
                     change.row_kind == "light.direction") {
-                    try {
-                        validate_light_insert_distance(change);
-                        const ReferenceInsertionPlan insertion = plan_reference_insertion(
-                            ctx, target_file_index, target_patch, inserted_statement, true);
-                        PreparedEdit edit;
-                        edit.change = &change;
-                        edit.input_ordinal = input_ordinal;
-                        edit.operation = "insert";
-                        edit.target.statement_index = insertion.anchor_statement_index;
-                        edit.target.row_kind = change.row_kind;
-                        edit.target.element_index = 0;
-                        edit.target.elements_for_statement = 1;
-                        edit.source_file_index = target_file_index;
-                        edit.source_range = {insertion.offset, insertion.offset};
-                        edit.removal_range = {};
-                        edit.replacement_statement = insertion.statement;
-                        edit.has_custom_identity_range = true;
-                        edit.identity_range_begin = insertion.identity_begin;
-                        edit.identity_range_end = insertion.identity_end;
-                        ++report.insert_count;
-                        prepared.push_back(std::move(edit));
-                    } catch (const std::exception& e) {
-                        report.blocking_errors.push_back(
-                            std::string("edit change failed for ") +
-                            change.edit_id + ": " + e.what());
-                    }
-                    continue;
-                }
-                try {
-                    const std::string target_text = normalized_number_arg(
-                        field_text_or(change, "distance", ""));
-                    double target_distance = 0.0;
-                    if (!parse_edit_number(target_text, target_distance)) {
-                        throw std::runtime_error("invalid numeric edit value: " + target_text);
-                    }
-                    SourceSpan insert_context;
-                    insert_context.source_file_index = target_file_index;
-                    for (const auto& entry : ctx.source_context_environments) {
-                        if (entry.first.first != file.source_key) continue;
-                        auto invocation = ctx.include_invocation_indices.find(entry.first.second);
-                        if (invocation != ctx.include_invocation_indices.end()) {
-                            insert_context.include_invocation_index = invocation->second;
-                        }
-                        break;
-                    }
-                    const auto& context_statements =
-                        get_distance_index().statements_for(ctx, insert_context);
-                    if (!context_statements.empty()) {
-                        insert_context = ctx.parsed_statements[context_statements.front()].source;
-                    }
-                    const auto& context_anchors = get_distance_index().anchors_for(ctx, insert_context);
-                    if (context_anchors.size() <= 1 &&
-                        map_source_keys.find(file.source_key) != map_source_keys.end()) {
-                        PreparedEdit edit;
-                        edit.change = &change;
-                        edit.input_ordinal = input_ordinal;
-                        edit.operation = "insert";
-                        edit.target.statement_index = context_statements.empty()
-                            ? k_no_source_ref : context_statements.front();
-                        edit.target.row_kind = change.row_kind;
-                        edit.target.element_index = 0;
-                        edit.target.elements_for_statement = 1;
-                        edit.source_file_index = target_file_index;
-                        edit.source_range = {target_patch.text.size(), target_patch.text.size()};
-                        edit.replacement_statement = std::move(inserted_statement);
-                        edit.target_distance = target_distance;
-                        edit.moves_distance = true;
-                        edit.suggested_distance_expression =
-                            trim_field_copy(change.distance_expression).empty()
-                                ? canonical_number(target_distance)
-                                : trim_field_copy(change.distance_expression);
-                        edit.section.context_source = insert_context;
-                        edit.section.anchor_indices = &context_anchors;
-                        edit.section.includes_initial_block = true;
-                        edit.section.resolved = true;
-                        edit.section.direction = "increasing";
-                        ++report.insert_count;
-                        prepared.push_back(std::move(edit));
-                        continue;
-                    }
-                    // The insert has no existing map element to anchor to. Pick
-                    // only a parser-recognized numeric distance statement in the
-                    // target physical file. Other statements carry the current
-                    // distance as metadata too, but are not valid source
-                    // boundaries for a new distance block.
-                    struct TargetCounts {
-                        std::vector<size_t> exact, up_gap, down_gap;
-                    };
-                    std::map<const std::vector<size_t>*, TargetCounts> counts_by_context;
-                    auto section_can_place_target = [&](const DistanceSectionAnalysis& section) {
-                        const auto& anchors = section.anchors();
-                        if (!section.resolved || anchors.empty()) return false;
-                        auto entry = counts_by_context.try_emplace(&anchors);
-                        auto& counts = entry.first->second;
-                        if (entry.second) {
-                            counts.exact.resize(anchors.size() + 1);
-                            counts.up_gap.resize(anchors.size());
-                            counts.down_gap.resize(anchors.size());
-                            for (size_t pos = 0; pos < anchors.size(); ++pos) {
-                                const double value = ctx.parsed_statements[anchors[pos]].distance_value;
-                                counts.exact[pos + 1] = counts.exact[pos] +
-                                    static_cast<size_t>(exact_distance_value(value, target_distance));
-                                if (pos == 0) continue;
-                                const double before = ctx.parsed_statements[anchors[pos - 1]].distance_value;
-                                counts.up_gap[pos] = counts.up_gap[pos - 1] +
-                                    static_cast<size_t>(before < target_distance && target_distance < value);
-                                counts.down_gap[pos] = counts.down_gap[pos - 1] +
-                                    static_cast<size_t>(before > target_distance && target_distance > value);
-                            }
-                        }
-                        const size_t first = section.first_position;
-                        const size_t last = section.last_position;
-                        const size_t exact_count = counts.exact[last + 1] - counts.exact[first];
-                        if (exact_count > 1) return false;
-                        if (exact_count == 1) return true;
-                        const auto& gaps = section.direction == "increasing" ? counts.up_gap : counts.down_gap;
-                        return gaps[last] - gaps[first] == 1;
-                    };
-
-                    size_t origin_index = k_no_source_ref;
-                    DistanceSectionAnalysis selected_section;
-                    size_t fallback_origin_index = k_no_source_ref;
-                    DistanceSectionAnalysis fallback_section;
-                    double best_gap = std::numeric_limits<double>::max();
-                    double best_resolved_gap = std::numeric_limits<double>::max();
-                    for (size_t i : get_distance_index().anchors_by_file[target_file_index]) {
-                        const ParsedStatement& candidate = ctx.parsed_statements[i];
-                        const double gap = std::fabs(candidate.distance_value - target_distance);
-                        const DistanceSectionAnalysis section = analyze_distance_section(
-                            ctx, i, get_distance_index(), true);
-                        const auto tie_breaks_before = [&](size_t current_index) {
-                            return candidate.source.byte_start <
-                                    ctx.parsed_statements[current_index].source.byte_start ||
-                                (candidate.source.byte_start ==
-                                     ctx.parsed_statements[current_index].source.byte_start &&
-                                 source_context_identity(ctx, candidate.source) <
-                                     source_context_identity(
-                                         ctx, ctx.parsed_statements[current_index].source));
-                        };
-                        if (fallback_origin_index == k_no_source_ref ||
-                            gap < best_gap ||
-                            (gap == best_gap && tie_breaks_before(fallback_origin_index))) {
-                            fallback_origin_index = i;
-                            fallback_section = section;
-                            best_gap = gap;
-                        }
-                        if (!section_can_place_target(section)) continue;
-                        if (origin_index == k_no_source_ref ||
-                            gap < best_resolved_gap ||
-                            (gap == best_resolved_gap && tie_breaks_before(origin_index))) {
-                            origin_index = i;
-                            selected_section = section;
-                            best_resolved_gap = gap;
-                        }
-                    }
-                    if (origin_index == k_no_source_ref && !context_anchors.empty()) {
-                        const size_t tail_index = context_anchors.back();
-                        const auto tail = analyze_distance_section(
-                            ctx, tail_index, get_distance_index(), true);
-                        const double tail_distance = ctx.parsed_statements[tail_index].distance_value;
-                        if (tail.resolved &&
-                            (tail.direction == "increasing" ? target_distance > tail_distance
-                                                             : target_distance < tail_distance)) {
-                            origin_index = tail_index;
-                            selected_section = tail;
-                        }
-                    }
-                    if (origin_index == k_no_source_ref && !context_anchors.empty() &&
-                        target_distance < ctx.parsed_statements[context_anchors.front()].distance_value) {
-                        origin_index = context_anchors.front();
-                        selected_section = analyze_distance_section(
-                            ctx, origin_index, get_distance_index(), true);
-                        selected_section.includes_initial_block = true;
-                    }
-                    if (origin_index == k_no_source_ref) {
-                        origin_index = fallback_origin_index;
-                        selected_section = fallback_section;
-                    }
-                    if (origin_index == k_no_source_ref) {
-                        report.blocking_errors.push_back(
-                            "insert target file contains no numeric distance statements: " +
-                            file.file_path);
-                        continue;
-                    }
-                    /*
-                     * The selected section is either a parser-confirmed unique
-                     * placement window or the nearest local window, which lets
-                     * the existing manual-boundary workflow explain the
-                     * ambiguity without scanning the whole source file.
-                     */
-                    const ParsedStatement& origin = ctx.parsed_statements[origin_index];
-                    auto range = source_range_in_text(target_patch, origin.source);
+                    validate_light_insert_distance(change);
+                    const ReferenceInsertionPlan insertion = plan_reference_insertion(
+                        ctx, target_file_index, target_patch, inserted_statement, true);
                     PreparedEdit edit;
                     edit.change = &change;
                     edit.input_ordinal = input_ordinal;
                     edit.operation = "insert";
-                    edit.target.statement_index = origin_index;
+                    edit.target.statement_index = insertion.anchor_statement_index;
                     edit.target.row_kind = change.row_kind;
                     edit.target.element_index = 0;
                     edit.target.elements_for_statement = 1;
                     edit.source_file_index = target_file_index;
-                    edit.source_range = range;
+                    edit.source_range = {insertion.offset, insertion.offset};
                     edit.removal_range = {};
-                    const size_t source_line_start = offset_from_line_column(
-                        target_patch.text, target_patch.line_starts, origin.source.line, 1);
-                    if (source_line_start != std::string::npos &&
-                        source_line_start <= range.first) {
-                        std::string indent = target_patch.text.substr(
-                            source_line_start, range.first - source_line_start);
-                        if (std::all_of(indent.begin(), indent.end(), [](char ch) {
-                                return ch == ' ' || ch == '\t';
-                            })) {
-                            edit.source_indent = std::move(indent);
-                        }
+                    edit.replacement_statement = insertion.statement;
+                    edit.has_custom_identity_range = true;
+                    edit.identity_range_begin = insertion.identity_begin;
+                    edit.identity_range_end = insertion.identity_end;
+                    ++report.insert_count;
+                    prepared.push_back(std::move(edit));
+                    continue;
+                }
+                const std::string target_text = normalized_number_arg(
+                    field_text_or(change, "distance", ""));
+                double target_distance = 0.0;
+                if (!parse_finite_number(target_text, target_distance)) {
+                    throw std::runtime_error("invalid numeric edit value: " + target_text);
+                }
+                SourceSpan insert_context;
+                insert_context.source_file_index = target_file_index;
+                for (const auto& entry : ctx.source_context_environments) {
+                    if (entry.first.first != file.source_key) continue;
+                    auto invocation = ctx.include_invocation_indices.find(entry.first.second);
+                    if (invocation != ctx.include_invocation_indices.end()) {
+                        insert_context.include_invocation_index = invocation->second;
                     }
+                    break;
+                }
+                const auto& context_statements =
+                    get_distance_index().statements_for(ctx, insert_context);
+                if (!context_statements.empty()) {
+                    insert_context = ctx.parsed_statements[context_statements.front()].source;
+                }
+                const auto& context_anchors = get_distance_index().anchors_for(ctx, insert_context);
+                if (context_anchors.size() <= 1 &&
+                    map_source_keys.find(file.source_key) != map_source_keys.end()) {
+                    PreparedEdit edit;
+                    edit.change = &change;
+                    edit.input_ordinal = input_ordinal;
+                    edit.operation = "insert";
+                    edit.target.statement_index = context_statements.empty()
+                        ? k_no_source_ref : context_statements.front();
+                    edit.target.row_kind = change.row_kind;
+                    edit.target.element_index = 0;
+                    edit.target.elements_for_statement = 1;
+                    edit.source_file_index = target_file_index;
+                    edit.source_range = {target_patch.text.size(), target_patch.text.size()};
                     edit.replacement_statement = std::move(inserted_statement);
                     edit.target_distance = target_distance;
                     edit.moves_distance = true;
                     edit.suggested_distance_expression =
-                        suggested_distance_expression_for_target(origin, target_distance, change);
-                    edit.section = std::move(selected_section);
+                        trim_field_copy(change.distance_expression).empty()
+                            ? canonical_number(target_distance)
+                            : trim_field_copy(change.distance_expression);
+                    edit.section.context_source = insert_context;
+                    edit.section.anchor_indices = &context_anchors;
+                    edit.section.includes_initial_block = true;
+                    edit.section.resolved = true;
+                    edit.section.direction = "increasing";
                     ++report.insert_count;
                     prepared.push_back(std::move(edit));
-                } catch (const std::exception& e) {
-                    report.blocking_errors.push_back(
-                        std::string("edit change failed for ") + change.edit_id + ": " + e.what());
+                    continue;
                 }
+                // The insert has no existing map element to anchor to. Pick
+                // only a parser-recognized numeric distance statement in the
+                // target physical file. Other statements carry the current
+                // distance as metadata too, but are not valid source
+                // boundaries for a new distance block.
+                struct TargetCounts {
+                    std::vector<size_t> exact, up_gap, down_gap;
+                };
+                std::map<const std::vector<size_t>*, TargetCounts> counts_by_context;
+                auto section_can_place_target = [&](const DistanceSectionAnalysis& section) {
+                    const auto& anchors = section.anchors();
+                    if (!section.resolved || anchors.empty()) return false;
+                    auto entry = counts_by_context.try_emplace(&anchors);
+                    auto& counts = entry.first->second;
+                    if (entry.second) {
+                        counts.exact.resize(anchors.size() + 1);
+                        counts.up_gap.resize(anchors.size());
+                        counts.down_gap.resize(anchors.size());
+                        for (size_t pos = 0; pos < anchors.size(); ++pos) {
+                            const double value = ctx.parsed_statements[anchors[pos]].distance_value;
+                            counts.exact[pos + 1] = counts.exact[pos] +
+                                static_cast<size_t>(exact_distance_value(value, target_distance));
+                            if (pos == 0) continue;
+                            const double before = ctx.parsed_statements[anchors[pos - 1]].distance_value;
+                            counts.up_gap[pos] = counts.up_gap[pos - 1] +
+                                static_cast<size_t>(before < target_distance && target_distance < value);
+                            counts.down_gap[pos] = counts.down_gap[pos - 1] +
+                                static_cast<size_t>(before > target_distance && target_distance > value);
+                        }
+                    }
+                    const size_t first = section.first_position;
+                    const size_t last = section.last_position;
+                    const size_t exact_count = counts.exact[last + 1] - counts.exact[first];
+                    if (exact_count > 1) return false;
+                    if (exact_count == 1) return true;
+                    const auto& gaps = section.direction == "increasing" ? counts.up_gap : counts.down_gap;
+                    return gaps[last] - gaps[first] == 1;
+                };
+
+                size_t origin_index = k_no_source_ref;
+                DistanceSectionAnalysis selected_section;
+                size_t fallback_origin_index = k_no_source_ref;
+                DistanceSectionAnalysis fallback_section;
+                double best_gap = std::numeric_limits<double>::max();
+                double best_resolved_gap = std::numeric_limits<double>::max();
+                for (size_t i : get_distance_index().anchors_by_file[target_file_index]) {
+                    const ParsedStatement& candidate = ctx.parsed_statements[i];
+                    const double gap = std::fabs(candidate.distance_value - target_distance);
+                    const DistanceSectionAnalysis section = analyze_distance_section(
+                        ctx, i, get_distance_index(), true);
+                    const auto tie_breaks_before = [&](size_t current_index) {
+                        return candidate.source.byte_start <
+                                ctx.parsed_statements[current_index].source.byte_start ||
+                            (candidate.source.byte_start ==
+                                 ctx.parsed_statements[current_index].source.byte_start &&
+                             source_context_identity(ctx, candidate.source) <
+                                 source_context_identity(
+                                     ctx, ctx.parsed_statements[current_index].source));
+                    };
+                    if (fallback_origin_index == k_no_source_ref ||
+                        gap < best_gap ||
+                        (gap == best_gap && tie_breaks_before(fallback_origin_index))) {
+                        fallback_origin_index = i;
+                        fallback_section = section;
+                        best_gap = gap;
+                    }
+                    if (!section_can_place_target(section)) continue;
+                    if (origin_index == k_no_source_ref ||
+                        gap < best_resolved_gap ||
+                        (gap == best_resolved_gap && tie_breaks_before(origin_index))) {
+                        origin_index = i;
+                        selected_section = section;
+                        best_resolved_gap = gap;
+                    }
+                }
+                if (origin_index == k_no_source_ref && !context_anchors.empty()) {
+                    const size_t tail_index = context_anchors.back();
+                    const auto tail = analyze_distance_section(
+                        ctx, tail_index, get_distance_index(), true);
+                    const double tail_distance = ctx.parsed_statements[tail_index].distance_value;
+                    if (tail.resolved &&
+                        (tail.direction == "increasing" ? target_distance > tail_distance
+                                                         : target_distance < tail_distance)) {
+                        origin_index = tail_index;
+                        selected_section = tail;
+                    }
+                }
+                if (origin_index == k_no_source_ref && !context_anchors.empty() &&
+                    target_distance < ctx.parsed_statements[context_anchors.front()].distance_value) {
+                    origin_index = context_anchors.front();
+                    selected_section = analyze_distance_section(
+                        ctx, origin_index, get_distance_index(), true);
+                    selected_section.includes_initial_block = true;
+                }
+                if (origin_index == k_no_source_ref) {
+                    origin_index = fallback_origin_index;
+                    selected_section = fallback_section;
+                }
+                if (origin_index == k_no_source_ref) {
+                    report.blocking_errors.push_back(
+                        "insert target file contains no numeric distance statements: " +
+                        file.file_path);
+                    continue;
+                }
+                /*
+                 * The selected section is either a parser-confirmed unique
+                 * placement window or the nearest local window, which lets
+                 * the existing manual-boundary workflow explain the
+                 * ambiguity without scanning the whole source file.
+                 */
+                const ParsedStatement& origin = ctx.parsed_statements[origin_index];
+                auto range = source_range_in_text(target_patch, origin.source);
+                PreparedEdit edit;
+                edit.change = &change;
+                edit.input_ordinal = input_ordinal;
+                edit.operation = "insert";
+                edit.target.statement_index = origin_index;
+                edit.target.row_kind = change.row_kind;
+                edit.target.element_index = 0;
+                edit.target.elements_for_statement = 1;
+                edit.source_file_index = target_file_index;
+                edit.source_range = range;
+                edit.removal_range = {};
+                const size_t source_line_start = offset_from_line_column(
+                    target_patch.text, target_patch.line_starts, origin.source.line, 1);
+                if (source_line_start != std::string::npos &&
+                    source_line_start <= range.first) {
+                    std::string indent = target_patch.text.substr(
+                        source_line_start, range.first - source_line_start);
+                    if (std::all_of(indent.begin(), indent.end(), [](char ch) {
+                            return ch == ' ' || ch == '\t';
+                        })) {
+                        edit.source_indent = std::move(indent);
+                    }
+                }
+                edit.replacement_statement = std::move(inserted_statement);
+                edit.target_distance = target_distance;
+                edit.moves_distance = true;
+                edit.suggested_distance_expression =
+                    suggested_distance_expression_for_target(origin, target_distance, change);
+                edit.section = std::move(selected_section);
+                ++report.insert_count;
+                prepared.push_back(std::move(edit));
                 continue;
             }
             auto range = source_range_in_text(*patch, statement->source);
@@ -7603,7 +7426,8 @@ static MapEditReport build_edit_report(MapContext& ctx, EditChangesView effectiv
             }
             edit.operation = operation;
             if (operation == "delete") {
-                if (target.gradient && target.gradient->method == "Gradient.Interpolate") {
+                if (target.row_kind == "gradient" &&
+                    static_cast<const GradientEditRow*>(target.row)->method == "Gradient.Interpolate") {
                     report.blocking_errors.push_back("Gradient.Interpolate supports distance edits only");
                     continue;
                 }
@@ -7641,7 +7465,7 @@ static MapEditReport build_edit_report(MapContext& ctx, EditChangesView effectiv
                         const std::string target_text = normalized_number_arg(
                             field_text_or(change, "distance",
                                           fallback_edit_number(statement->distance_value)));
-                        if (!parse_edit_number(target_text, edit.target_distance)) {
+                        if (!parse_finite_number(target_text, edit.target_distance)) {
                             throw std::runtime_error("invalid numeric edit value: " + target_text);
                         }
                         edit.moves_distance =
@@ -7701,9 +7525,19 @@ static MapEditReport build_edit_report(MapContext& ctx, EditChangesView effectiv
             targeted_distance_statement_indices.insert(edit.target.statement_index);
         }
     }
+    std::map<std::string, std::vector<DistanceBoundaryPlan>> section_boundaries;
     for (auto& group_entry : distance_groups) {
         DistanceEditGroup& group = group_entry.second;
-        SourcePatch& patch = patches[group.source_file_index];
+        SourcePatch& patch = patches.at(group.source_file_index);
+        const auto& section = group.section;
+        const std::string section_key = std::to_string(group.source_file_index) + "\n" +
+            source_context_identity(ctx, section.context_source) + "\n" +
+            std::to_string(section.first_position) + ":" + std::to_string(section.last_position) +
+            (section.resolved ? ":resolved" : ":unresolved") +
+            (section.includes_initial_block ? ":initial" : "");
+        auto [cached_boundaries, created] = section_boundaries.try_emplace(section_key);
+        if (created) cached_boundaries->second = distance_boundary_plans(ctx, patch, section);
+        group.boundaries = &cached_boundaries->second;
         ResolvedDistanceGroup resolved;
         if (resolve_distance_group(
                 ctx, patch, group, prepared, get_distance_index(), resolved, report)) {
@@ -7723,17 +7557,20 @@ static MapEditReport build_edit_report(MapContext& ctx, EditChangesView effectiv
         // Report only physical gaps accepted in every Include invocation.
         // This is a cheap source/environment check, not one full reparse per
         // candidate. The selected edit still undergoes complete semantic proof.
-        const auto candidate_plans = distance_boundary_plans(ctx, patch, group.section);
-        std::unordered_map<std::string, const DistanceBoundaryPlan*> plans_by_token;
-        for (const auto& plan : candidate_plans) plans_by_token.emplace(plan.token, &plan);
+        const bool has_request = std::any_of(
+            report.resolution_requests.begin(), report.resolution_requests.end(),
+            [&](const auto& request) { return request.resolution_key == group.key; });
+        if (!has_request) continue;
+        bool expression_conflict = false;
+        const auto expression = common_group_expression(group, prepared, false, expression_conflict);
+        if (expression.empty() || expression_conflict) continue;
+        const auto manual_expression = common_group_expression(group, prepared, true, expression_conflict);
+        if (expression_conflict) continue;
+        std::unordered_map<std::string_view, const DistanceBoundaryPlan*> plans_by_token;
+        for (const auto& plan : *group.boundaries) plans_by_token.emplace(plan.token, &plan);
         for (auto request = report.resolution_requests.begin();
              request != report.resolution_requests.end();) {
             if (request->resolution_key != group.key) { ++request; continue; }
-            bool conflict = false;
-            const auto expression = common_group_expression(group, prepared, false, conflict);
-            if (expression.empty() || conflict) { ++request; continue; }
-            const auto manual_expression = common_group_expression(group, prepared, true, conflict);
-            if (conflict) { ++request; continue; }
             bool rejected = false;
             auto& boundaries = request->allowed_boundaries;
             boundaries.erase(std::remove_if(boundaries.begin(), boundaries.end(),
@@ -7972,19 +7809,13 @@ static MapEditReport build_edit_report(MapContext& ctx, EditChangesView effectiv
         TextReplacement insertion;
         insertion.begin = offset;
         insertion.end = offset;
-        insertion.text = statement_insertion_text(
-            patch.text, offset, insertion_body, *patch.record);
-        const size_t body_offset = insertion.text.find(insertion_body);
-        if (body_offset == std::string::npos) {
-            report.blocking_errors.push_back(
-                "failed to retain edit identity in a generated source insertion");
-        } else {
-            for (TextReplacementIdentity& identity : identities) {
-                identity.relative_begin += body_offset;
-                identity.relative_end += body_offset;
-            }
-            insertion.identities = std::move(identities);
+        auto generated = statement_insertion_text(patch.text, offset, insertion_body, *patch.record);
+        insertion.text = std::move(generated.text);
+        for (auto& identity : identities) {
+            identity.relative_begin += generated.body_offset;
+            identity.relative_end += generated.body_offset;
         }
+        insertion.identities = std::move(identities);
         patch.replacements.push_back(std::move(insertion));
     }
 
@@ -8231,19 +8062,13 @@ static MapEditReport build_edit_report(MapContext& ctx, EditChangesView effectiv
         TextReplacement insertion;
         insertion.begin = offset;
         insertion.end = offset;
-        insertion.text = statement_insertion_text(
-            patch.text, offset, insertion_body, *patch.record);
-        const size_t body_offset = insertion.text.find(insertion_body);
-        if (body_offset == std::string::npos) {
-            report.blocking_errors.push_back(
-                "failed to retain edit identity in a generated distance insertion");
-        } else {
-            for (TextReplacementIdentity& identity : insertion_identities) {
-                identity.relative_begin += body_offset;
-                identity.relative_end += body_offset;
-            }
-            insertion.identities = std::move(insertion_identities);
+        auto generated = statement_insertion_text(patch.text, offset, insertion_body, *patch.record);
+        insertion.text = std::move(generated.text);
+        for (auto& identity : insertion_identities) {
+            identity.relative_begin += generated.body_offset;
+            identity.relative_end += generated.body_offset;
         }
+        insertion.identities = std::move(insertion_identities);
         patch.replacements.push_back(std::move(insertion));
     }
 
@@ -8364,6 +8189,17 @@ static MapEditReport build_edit_report(MapContext& ctx, EditChangesView effectiv
     return report;
 }
 
+static void update_committed_disk_baseline(MapContext& ctx) {
+    ctx.disk_native_element_edit_id_to_stable =
+        ctx.native_element_edit_id_to_stable;
+    ctx.disk_source_hashes_for_stable_ids.clear();
+    ctx.disk_source_hashes_for_stable_ids.reserve(ctx.source_files.size());
+    for (const SourceFileRecord& file : ctx.source_files) {
+        ctx.disk_source_hashes_for_stable_ids.emplace(
+            file.source_key, file.source_hash);
+    }
+}
+
 void finalize_direct_disk_apply(MapContext& ctx, MapEditReport& report) {
     if (std::any_of(ctx.source_overrides.begin(), ctx.source_overrides.end(),
                     [](const auto& entry) { return entry.second.dirty; })) {
@@ -8394,14 +8230,7 @@ void finalize_direct_disk_apply(MapContext& ctx, MapEditReport& report) {
 
     replace_context_and_advance_revisions(
         ctx, std::move(*report.validated_context));
-    ctx.disk_native_element_edit_id_to_stable =
-        ctx.native_element_edit_id_to_stable;
-    ctx.disk_source_hashes_for_stable_ids.clear();
-    ctx.disk_source_hashes_for_stable_ids.reserve(ctx.source_files.size());
-    for (const SourceFileRecord& file : ctx.source_files) {
-        ctx.disk_source_hashes_for_stable_ids.emplace(
-            file.source_key, file.source_hash);
-    }
+    update_committed_disk_baseline(ctx);
     ctx.source_overrides.clear();
     ctx.edit_validation_current = false;
     ctx.edit_validation_fingerprint.clear();
@@ -8550,17 +8379,8 @@ void reparse_context_with_overrides(MapContext& ctx,
     MapTiming::Stage timing(kme::timing::MapStage::ResetReparse);
     const auto disk_identities = ctx.disk_native_element_edit_id_to_stable;
     const auto disk_source_hashes = ctx.disk_source_hashes_for_stable_ids;
-    std::string entry_file_path = ctx.entry_file_path;
-    if (entry_file_path.empty()) {
-        if (!ctx.include_stack.empty()) entry_file_path = ctx.include_stack.front();
-        else if (!ctx.source_files.empty()) entry_file_path = ctx.source_files.front().file_path;
-    }
-    if (entry_file_path.empty()) throw std::runtime_error("map entry file is not known");
-    double unit_distance = ctx.unit_distance;
-    MapParseOptions options = ctx.parse_options;
-    options.collect_edit_metadata = true;
-    auto next = parse_map_context(path_from_utf8(entry_file_path), unit_distance, std::move(overrides),
-                                  has_arbitrary_distribution, arbitrary_distribution, options);
+    auto next = reparse_edit_context(ctx, std::move(overrides), has_arbitrary_distribution,
+                                     arbitrary_distribution);
     timing.next(kme::timing::MapStage::ResetDiskIdentityCheck);
     if (!disk_identities.empty() && !disk_source_hashes.empty()) {
         bool disk_baseline_matches = next->source_files.size() == disk_source_hashes.size();
@@ -8763,7 +8583,7 @@ MapEditReport commit_memory_edits(MapContext& ctx) {
         }
         std::string disk_hash = hex64(stable_hash64(disk_bytes));
         if (!source.base_hash.empty() && disk_hash != source.base_hash) {
-            report.blocking_errors.push_back("source file changed externally: " + source.file_path);
+            report.blocking_errors.push_back(std::string(kme::edit_diagnostics::source_changed) + source.file_path);
             continue;
         }
 
@@ -8819,14 +8639,7 @@ MapEditReport commit_memory_edits(MapContext& ctx) {
     ctx.edit_validation_current = false;
     ctx.edit_validation_fingerprint.clear();
     if (!writes.empty()) {
-        ctx.disk_native_element_edit_id_to_stable =
-            ctx.native_element_edit_id_to_stable;
-        ctx.disk_source_hashes_for_stable_ids.clear();
-        ctx.disk_source_hashes_for_stable_ids.reserve(ctx.source_files.size());
-        for (const SourceFileRecord& file : ctx.source_files) {
-            ctx.disk_source_hashes_for_stable_ids.emplace(
-                file.source_key, file.source_hash);
-        }
+        update_committed_disk_baseline(ctx);
         populate_committed_edit_state(ctx, report);
         invalidate_map_snapshot(ctx, true, false);
         invalidate_scene_geometry_snapshot(ctx, false);

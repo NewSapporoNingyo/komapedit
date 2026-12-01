@@ -380,7 +380,7 @@ set_target_properties(komapedit PROPERTIES
 )
 set(komapedit_toolbar_pngs)
 foreach(icon IN ITEMS
-        move measure select mileage-select translate rotate edit apply
+        move measure select mileage-select translate rotate edit
         open reload reload-geometry add-map-element save undo redo revert
         grid-fixed grid-movable grid-none clear copy find find-unused
         model-list background-color reload-scene-models close)

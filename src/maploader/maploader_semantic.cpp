@@ -1541,42 +1541,6 @@ struct FakeInsertSnapshotState {
     KvMapSnapshot snapshot{};
 };
 
-// Mirrors the container names emitted by build_semantic_map_snapshot() for the
-// row kinds the new-element wizard can insert. Container identity is part of
-// the element canonical, so it must match the reparser output exactly.
-std::string insert_semantic_container(const std::string& row_kind) {
-    if (row_kind == "creator.message") return "creator.message";
-    if (row_kind == "structure.put") return "structure.data";
-    if (row_kind == "structure.between") return "structure.between_data";
-    if (row_kind == "repeater") return "repeater";
-    if (row_kind == "station.put") return "station.put";
-    if (row_kind == "signal.put") return "signal.data";
-    if (row_kind == "curve") return "curve";
-    if (row_kind == "gradient") return "gradient";
-    if (row_kind == "otherTrack.change") return "otherTrack.change";
-    if (row_kind == "irregularity.change") return "irregularity";
-    if (row_kind == "beacon.put") return "beacon";
-    if (row_kind == "preTrain.pass") return "preTrain";
-    if (row_kind == "mapSound.play") return "mapSound";
-    if (row_kind == "mapSound3D.put") return "mapSound3D";
-    if (row_kind == "rollingNoise.change") return "rollingNoise";
-    if (row_kind == "flangeNoise.change") return "flangeNoise";
-    if (row_kind == "jointNoise.play") return "jointNoise";
-    if (row_kind == "background.change") return "background";
-    if (row_kind == "adhesion.change") return "adhesion";
-    if (row_kind == "cabIlluminance.change") return "cabIlluminance";
-    if (row_kind == "fog.change") return "fog";
-    if (row_kind == "legacyFog.change") return "legacyFog";
-    if (row_kind == "light.ambient") return "light.ambient";
-    if (row_kind == "light.diffuse") return "light.diffuse";
-    if (row_kind == "light.direction") return "light.direction";
-    if (row_kind == "drawDistance.change") return "drawDistance";
-    if (row_kind == "speedlimit") return "speedlimit";
-    if (row_kind == "section.begin") return "section.begin";
-    if (row_kind == "section.speedLimit") return "section.speedLimit";
-    throw std::runtime_error("unsupported semantic insert container: " + row_kind);
-}
-
 bool is_resource_list_content_insert_kind(const std::string& row_kind) {
     return row_kind == "station.list" ||
         row_kind == "structure.model" ||
@@ -1648,7 +1612,6 @@ std::string expected_resource_list_content_insert_semantic(
 
 std::string expected_insert_semantic(MapContext& ctx,
                                      const MapEditChange& change) {
-    validate_insert_change(change);
     const size_t target_index = find_source_file_index(ctx, change.target_file_path);
     if (target_index == k_no_source_ref) {
         throw std::runtime_error(
@@ -1708,7 +1671,7 @@ std::string expected_insert_semantic(MapContext& ctx,
     fake.snapshot.string_data = fake.arena.data();
     fake.snapshot.string_size = fake.arena.size();
     SemanticWriter out;
-    begin_element(out, target.file_path, insert_semantic_container(row_kind), row_kind);
+    begin_element(out, target.file_path, editable_row_semantic_container(row_kind), row_kind);
     if (row_kind == "creator.message") {
         KvCreatorMessageRow row{};
         path_row(row);

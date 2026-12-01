@@ -124,27 +124,29 @@ std::string format_distance_range(const std::string& start, const std::string& e
     return start + "~" + end;
 }
 
-std::string format_changed_distance(const std::string& start, int next_display_index) {
-    return format_distance_range(start, "Changed to #" + std::to_string(next_display_index));
-}
-
-std::string format_repeater_file_path(const std::string& begin_path, const std::string& end_path = {}) {
-    std::string begin_name = display_name_from_path(begin_path);
-    std::string end_name = display_name_from_path(end_path);
-    if (!end_path.empty() && !begin_path.empty() && end_path != begin_path) {
-        return "Begin:" + begin_name + ", End:" + end_name;
-    }
-    return begin_path.empty() ? end_name : begin_name;
-}
-
-std::string format_repeater_file_path_tooltip(const std::string& begin_path, const std::string& end_path = {}) {
-    if (!end_path.empty() && !begin_path.empty() && end_path != begin_path) {
-        return "Begin:" + begin_path + ", End:" + end_path;
-    }
-    return begin_path.empty() ? end_path : begin_path;
+std::string format_repeater_source(const std::string& begin, const std::string& end,
+                                   std::string begin_format, std::string end_format) {
+    replace_all(begin_format, "{file}", begin);
+    replace_all(end_format, "{file}", end);
+    return begin_format + ", " + end_format;
 }
 
 } // namespace
+
+static void fill_creator_message_table_cache(TableUiCache& cache,
+                                              const std::vector<TableRow>& messages) {
+    cache.creator_message_rows.clear();
+    cache.creator_message_rows.reserve(messages.size());
+    for (const TableRow& row : messages) {
+        CachedTableRow cached;
+        copy_table_row_metadata(row, cached);
+        cached.open_path = row.source.file_path;
+        cached.tooltip_text = row.source.file_path;
+        cached.cells = {display_name_from_path(row.source.file_path) + ":" +
+            std::to_string(row.source.line), table_cell(row, "content")};
+        cache.creator_message_rows.push_back(std::move(cached));
+    }
+}
 
 void App::ensure_table_cache() {
     const ImFont* font = ImGui::GetFont();
@@ -165,16 +167,7 @@ void App::ensure_table_cache() {
     cache.dpi_scale = dpi_scale_;
     cache.language = lang_;
 
-    cache.creator_message_rows.reserve(model_.creator_messages.size());
-    for (const TableRow& row : model_.creator_messages) {
-        CachedTableRow cached;
-        copy_table_row_metadata(row, cached);
-        cached.open_path = row.source.file_path;
-        cached.tooltip_text = row.source.file_path;
-        cached.cells = {display_name_from_path(row.source.file_path) + ":" +
-            std::to_string(row.source.line), table_cell(row, "content")};
-        cache.creator_message_rows.push_back(std::move(cached));
-    }
+    fill_creator_message_table_cache(cache, model_.creator_messages);
 
     append_station_table_rows(model_.station_list_rows, k_station_position_columns,
                               cache.station_position_rows);
@@ -442,16 +435,27 @@ void App::ensure_table_cache() {
             const TableRow& end = model_.repeaters[*segment.boundary_source_index];
             const std::string& end_path = table_cell(end, "filePath");
             cached.cells[k_repeater_distance_column] = format_distance_range(begin_distance, table_cell(end, "distance"));
-            cached.cells[k_repeater_file_path_column] = format_repeater_file_path(begin_path, end_path);
             cached.open_path = begin_path.empty() ? end_path : begin_path;
-            cached.tooltip_text = format_repeater_file_path_tooltip(begin_path, end_path);
+            if (!begin_path.empty() && !end_path.empty() && begin_path != end_path) {
+                const auto& begin_format = tr("repeater.begin_source");
+                const auto& end_format = tr("repeater.end_source");
+                cached.cells[k_repeater_file_path_column] = format_repeater_source(
+                    display_name_from_path(begin_path), display_name_from_path(end_path),
+                    begin_format, end_format);
+                cached.tooltip_text = format_repeater_source(begin_path, end_path, begin_format, end_format);
+            } else {
+                cached.tooltip_text = begin_path.empty() ? end_path : begin_path;
+                cached.cells[k_repeater_file_path_column] = display_name_from_path(cached.tooltip_text);
+            }
         } else {
-            cached.cells[k_repeater_distance_column] =
-                segment.boundary_kind == repeater_linkage::BoundaryKind::NextBegin
-                    ? format_changed_distance(begin_distance, static_cast<int>(*segment.next_begin_display_index))
-                    : format_distance_range(begin_distance, "NO END");
-            cached.cells[k_repeater_file_path_column] = format_repeater_file_path(begin_path);
-            cached.tooltip_text = format_repeater_file_path_tooltip(begin_path);
+            std::string end_label = tr("repeater.no_end");
+            if (segment.boundary_kind == repeater_linkage::BoundaryKind::NextBegin) {
+                end_label = tr("repeater.changed_to");
+                replace_all(end_label, "{index}", std::to_string(*segment.next_begin_display_index));
+            }
+            cached.cells[k_repeater_distance_column] = format_distance_range(begin_distance, end_label);
+            cached.cells[k_repeater_file_path_column] = display_name_from_path(begin_path);
+            cached.tooltip_text = begin_path;
         }
         expand_width_for_text(cache.repeater_distance_width, cached.cells[k_repeater_distance_column]);
         expand_width_for_text(cache.repeater_file_path_width, cached.cells[k_repeater_file_path_column]);
@@ -635,7 +639,11 @@ void App::refresh_speed_limit_table_cache() {
                              table_cache_.speed_limit_rows,
                              table_cache_.speed_limit_distance_width,
                              table_cache_.speed_limit_file_path_width);
-    speed_limit_list_scroll_row_ = -1;
-    speed_limit_list_highlight_row_ = -1;
-    plan_context_menu_entries_.clear();
+    reset_speed_limit_navigation();
+}
+
+void App::refresh_creator_message_table_cache() {
+    if (table_cache_.valid) fill_creator_message_table_cache(table_cache_, model_.creator_messages);
+    table_cache_.creator_message_layout.valid = false;
+    datatable_internal::reset_table_find_results(creator_message_find_);
 }

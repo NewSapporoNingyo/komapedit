@@ -38,9 +38,9 @@
 using namespace datatable_internal;
 
 void App::render_othertracks_window() {
-    if (!show_othertracks_window_) return;
+    if (!window_visibility_.show_othertracks_window) return;
     std::string title = tr("frame.othertracks") + "###OtherTracks";
-    const ScopedTableWindow window(title, show_othertracks_window_, dock_right_id_);
+    const ScopedTableWindow window(title, window_visibility_.show_othertracks_window, dock_right_id_);
     if (window) {
         if (!has_model_) {
             ImGui::TextDisabled("-");
@@ -110,7 +110,7 @@ void App::render_othertracks_window() {
 }
 
 void App::render_structure_rows_window(bool put_between) {
-    bool& show_window = put_between ? show_structures_between_window_ : show_structures_window_;
+    bool& show_window = put_between ? window_visibility_.show_structures_between_window : window_visibility_.show_structures_window;
     if (!show_window) return;
     bool& focus_next = put_between ? focus_structures_between_next_ : focus_structures_next_;
     std::string title = tr(put_between ? "frame.structures_put_between" : "frame.structures") +
@@ -266,9 +266,9 @@ void App::render_structures_between_window() {
 }
 
 void App::render_other_trains_window() {
-    if (!show_other_trains_window_) return;
+    if (!window_visibility_.show_other_trains_window) return;
     std::string title = tr("frame.other_trains") + "###OtherTrains";
-    const ScopedTableWindow window(title, show_other_trains_window_, dock_right_id_, &focus_other_trains_next_);
+    const ScopedTableWindow window(title, window_visibility_.show_other_trains_window, dock_right_id_, &focus_other_trains_next_);
     if (!window.show_map_rows(has_model_)) return;
     sync_marker_visibility_sizes();
     bool all_visible = all_flags_set(other_train_path_visible_);
@@ -434,9 +434,9 @@ void App::render_other_trains_window() {
 }
 
 void App::render_repeaters_window() {
-    if (!show_repeaters_window_) return;
+    if (!window_visibility_.show_repeaters_window) return;
     std::string title = tr("frame.repeaters") + "###Repeaters";
-    const ScopedTableWindow window(title, show_repeaters_window_, dock_right_id_, &focus_repeaters_next_);
+    const ScopedTableWindow window(title, window_visibility_.show_repeaters_window, dock_right_id_, &focus_repeaters_next_);
     if (!window) return;
     sync_marker_visibility_sizes();
     bool all_visible = all_flags_set(repeater_row_visible_);
@@ -554,9 +554,9 @@ void App::render_repeaters_window() {
 }
 
 void App::render_signals_window() {
-    if (!show_signals_window_) return;
+    if (!window_visibility_.show_signals_window) return;
     std::string title = tr("frame.signals") + "###Signals";
-    const ScopedTableWindow window(title, show_signals_window_, dock_right_id_, &focus_signals_next_);
+    const ScopedTableWindow window(title, window_visibility_.show_signals_window, dock_right_id_, &focus_signals_next_);
     if (!window) return;
     sync_marker_visibility_sizes();
     bool all_visible = all_flags_set(signal_row_visible_);
@@ -658,9 +658,9 @@ void App::render_signals_window() {
 }
 
 void App::render_sections_window() {
-    if (!show_sections_window_) return;
+    if (!window_visibility_.show_sections_window) return;
     std::string title = tr("frame.sections") + "###Sections";
-    const ScopedTableWindow window(title, show_sections_window_, dock_right_id_, &focus_sections_next_);
+    const ScopedTableWindow window(title, window_visibility_.show_sections_window, dock_right_id_, &focus_sections_next_);
     if (!window.show_map_rows(has_model_)) return;
     ensure_table_cache();
     const bool can_locate_scene = can_locate_scene_preview_row();
@@ -771,9 +771,9 @@ void App::render_sections_window() {
 }
 
 void App::render_variables_window() {
-    if (!show_variables_window_) return;
+    if (!window_visibility_.show_variables_window) return;
     std::string title = tr("frame.variables") + "###Variables";
-    const ScopedTableWindow window(title, show_variables_window_, dock_right_id_);
+    const ScopedTableWindow window(title, window_visibility_.show_variables_window, dock_right_id_);
     if (!window.show_map_rows(has_model_)) return;
     ensure_table_cache();
     if (ImGui::BeginTable(

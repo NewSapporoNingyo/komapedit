@@ -445,10 +445,7 @@ void run_table_find(TableFindState& state,
 }
 
 void set_exact_table_find_query(TableFindState& state, const std::string& query) {
-    const size_t capacity = IM_ARRAYSIZE(state.query);
-    const size_t copy_size = std::min(capacity - 1, query.size());
-    std::copy_n(query.data(), copy_size, state.query);
-    state.query[copy_size] = '\0';
+    state.query = query;
     state.exact = true;
     state.panel_expanded = true;
 }
@@ -695,7 +692,9 @@ std::string wrap_table_cell_text(std::string_view text, float width) {
             unsigned int codepoint = 0;
             const int count = ImTextCharFromUtf8(&codepoint, cursor, end);
             if (count <= 0) return wrapped;
-            const float advance = font->GetCharAdvance(static_cast<ImWchar>(codepoint)) * scale;
+            const float advance = (codepoint <= IM_UNICODE_CODEPOINT_MAX
+                ? font->GetCharAdvance(static_cast<ImWchar>(codepoint))
+                : font->FallbackAdvanceX) * scale;
             if (codepoint != '\n' && line_width > 0.0f && line_width + advance > width) {
                 wrapped += '\n';
                 line_width = 0.0f;
@@ -843,14 +842,10 @@ std::string join_table_values(const std::vector<std::string>& values,
 
 namespace datatable_internal {
 
-bool is_scene_table_own_track_key(const std::string& normalized_key) {
-    return is_own_track_placement_key(normalized_key);
-}
-
 bool is_scene_table_track_key_valid(const std::string& raw_key,
                                     const std::unordered_set<std::string>& other_track_keys) {
     std::string normalized_key = normalize_track_lookup_key(raw_key);
-    return is_scene_table_own_track_key(normalized_key) ||
+    return is_own_track_placement_key(normalized_key) ||
         other_track_keys.find(normalized_key) != other_track_keys.end();
 }
 
@@ -902,7 +897,7 @@ void annotate_scene_track_key_warnings(MapModel& model) {
     other_track_keys.reserve(model.other_tracks.size() * 2 + 1);
     for (const OtherTrack& track : model.other_tracks) {
         std::string key = normalize_track_lookup_key(track.key);
-        if (!is_scene_table_own_track_key(key)) other_track_keys.insert(std::move(key));
+        if (!is_own_track_placement_key(key)) other_track_keys.insert(std::move(key));
     }
 
     size_t structure_display_row = 1;

@@ -14,7 +14,36 @@
 #ifndef NDEBUG
 #include <chrono>
 #include <filesystem>
+#include <streambuf>
 #include <thread>
+
+struct ImGuiContext;
+struct ImPlotContext;
+
+class HeadlessGuiContext {
+public:
+    HeadlessGuiContext();
+    ~HeadlessGuiContext();
+    HeadlessGuiContext(const HeadlessGuiContext&) = delete;
+    HeadlessGuiContext& operator=(const HeadlessGuiContext&) = delete;
+private:
+    ImGuiContext* imgui_;
+    ImPlotContext* implot_;
+};
+
+class HeadlessFailingOutputBuffer final : public std::streambuf {
+public:
+    explicit HeadlessFailingOutputBuffer(bool fail_on_flush) : fail_on_flush_(fail_on_flush) {}
+private:
+    bool fail_on_flush_;
+    std::streamsize xsputn(const char*, std::streamsize count) override {
+        return fail_on_flush_ ? count : 0;
+    }
+    int_type overflow(int_type value) override {
+        return fail_on_flush_ ? traits_type::not_eof(value) : traits_type::eof();
+    }
+    int sync() override { return -1; }
+};
 
 enum class HeadlessOutputMode { Binary, TextWithBom, BinaryWithBom, QuietBinary };
 std::ostream* open_headless_output(std::ofstream& file, const std::string& path,

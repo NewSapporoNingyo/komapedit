@@ -712,6 +712,7 @@ bool Canvas3D::Impl::debug_check_scene_rotation_gizmo() {
     for (size_t i = 0; i < axes.size(); ++i) {
         fixture.scene_structure_edit.dragging_gizmo = SceneGizmoTarget::Rotation;
         fixture.scene_structure_edit.dragging_axis = structure_drag_axis_from_index(i);
+        fixture.scene_structure_edit.drag_value_field = angle_fields[i];
         fixture.scene_structure_edit.drag_start_value = target.*angle_fields[i];
         Canvas3DPlacementEditTarget expected = target;
         expected.*angle_fields[i] += delta;

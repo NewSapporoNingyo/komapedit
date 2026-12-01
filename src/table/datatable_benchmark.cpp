@@ -34,13 +34,6 @@ namespace fs = std::filesystem;
 
 constexpr int k_hot_cache_calls = 100000;
 
-struct BenchmarkHandleGuard {
-    void*& handle;
-    ~BenchmarkHandleGuard() {
-        if (handle) kv_free(handle);
-    }
-};
-
 struct CacheSummary {
     std::uint64_t hash = 0;
     size_t rows = 0;
@@ -354,15 +347,7 @@ int App::run_debug_headless_table_cache_benchmark(
         require_benchmark(create_headless_d3d_device(
                               *device.GetAddressOf(), *context.GetAddressOf(), driver),
                           "D3D11CreateDevice failed");
-        ImGui::CreateContext();
-        ImPlot::CreateContext();
-        ImGuiIO& io = ImGui::GetIO();
-        io.DisplaySize = ImVec2(1280.0f, 720.0f);
-        io.DeltaTime = 1.0f / 60.0f;
-        io.IniFilename = nullptr;
-        io.MousePos = ImVec2(-10000.0f, -10000.0f);
-        io.Fonts->AddFontDefault();
-        io.Fonts->Build();
+        const HeadlessGuiContext gui;
         *out << "stage=context-ready\n";
         out->flush();
 
@@ -371,7 +356,6 @@ int App::run_debug_headless_table_cache_benchmark(
                 options.path, options.unit_distance,
                 false, 0.0, 0.0, options.unit_distance,
                 LoadModelOptions{true, "edit"});
-            BenchmarkHandleGuard loaded_guard{loaded.handle};
             *out << "stage=load-returned ok=" << (loaded.ok ? 1 : 0)
                  << "\n";
             out->flush();
@@ -388,18 +372,8 @@ int App::run_debug_headless_table_cache_benchmark(
             App app(device.Get(), settings, 1.0f, false, false);
             *out << "stage=app-created\n";
             out->flush();
-            app.handle_ = loaded.handle;
-            loaded.handle = nullptr;
-            app.model_ = std::move(loaded.model);
-            app.file_path_ = options.path;
-            app.has_model_ = true;
-            app.edit_mode_enabled_ = true;
-            app.edit_registry_loaded_ = true;
-            app.edit_memory_matches_pending_ledger_ = true;
-            app.unit_distance_ = options.unit_distance;
+            app.adopt_headless_map(loaded, options.unit_distance);
             app.cp_interval_ = options.unit_distance;
-            app.dmin_ = app.model_.default_min;
-            app.dmax_ = app.model_.default_max;
 
             auto render_all_table_windows = [&]() {
                 auto render_window = [&](bool& visible,
@@ -413,63 +387,63 @@ int App::run_debug_headless_table_cache_benchmark(
                 };
 
                 ImGui::NewFrame();
-                render_window(app.show_othertracks_window_,
+                render_window(app.window_visibility_.show_othertracks_window,
                               &App::render_othertracks_window);
-                render_window(app.show_station_list_window_,
+                render_window(app.window_visibility_.show_station_list_window,
                               &App::render_station_list_window);
-                render_window(app.show_structures_window_,
+                render_window(app.window_visibility_.show_structures_window,
                               &App::render_structures_window);
-                render_window(app.show_structures_between_window_,
+                render_window(app.window_visibility_.show_structures_between_window,
                               &App::render_structures_between_window);
-                render_window(app.show_structure_models_window_,
+                render_window(app.window_visibility_.show_structure_models_window,
                               &App::render_structure_models_window);
-                render_window(app.show_other_trains_window_,
+                render_window(app.window_visibility_.show_other_trains_window,
                               &App::render_other_trains_window);
-                render_window(app.show_sound_list_window_,
+                render_window(app.window_visibility_.show_sound_list_window,
                               &App::render_sound_list_window);
-                render_window(app.show_sound_3d_list_window_,
+                render_window(app.window_visibility_.show_sound_3d_list_window,
                               &App::render_sound_3d_list_window);
-                render_window(app.show_repeaters_window_,
+                render_window(app.window_visibility_.show_repeaters_window,
                               &App::render_repeaters_window);
-                render_window(app.show_signal_aspects_window_,
+                render_window(app.window_visibility_.show_signal_aspects_window,
                               &App::render_signal_aspects_window);
-                render_window(app.show_signals_window_,
+                render_window(app.window_visibility_.show_signals_window,
                               &App::render_signals_window);
-                render_window(app.show_sections_window_,
+                render_window(app.window_visibility_.show_sections_window,
                               &App::render_sections_window);
-                render_window(app.show_variables_window_,
+                render_window(app.window_visibility_.show_variables_window,
                               &App::render_variables_window);
                 render_window(app.show_scenario_file_window_,
                               &App::render_scenario_file_window);
-                render_window(app.show_beacons_window_,
+                render_window(app.window_visibility_.show_beacons_window,
                               &App::render_beacons_window);
-                render_window(app.show_irregularities_window_,
+                render_window(app.window_visibility_.show_irregularities_window,
                               &App::render_irregularities_window);
-                render_window(app.show_map_sounds_window_,
+                render_window(app.window_visibility_.show_map_sounds_window,
                               &App::render_map_sounds_window);
-                render_window(app.show_map_sound_3d_window_,
+                render_window(app.window_visibility_.show_map_sound_3d_window,
                               &App::render_map_sound_3d_window);
-                render_window(app.show_rolling_noises_window_,
+                render_window(app.window_visibility_.show_rolling_noises_window,
                               &App::render_rolling_noises_window);
-                render_window(app.show_flange_noises_window_,
+                render_window(app.window_visibility_.show_flange_noises_window,
                               &App::render_flange_noises_window);
-                render_window(app.show_joint_noises_window_,
+                render_window(app.window_visibility_.show_joint_noises_window,
                               &App::render_joint_noises_window);
-                render_window(app.show_backgrounds_window_,
+                render_window(app.window_visibility_.show_backgrounds_window,
                               &App::render_backgrounds_window);
-                render_window(app.show_adhesions_window_,
+                render_window(app.window_visibility_.show_adhesions_window,
                               &App::render_adhesions_window);
-                render_window(app.show_cab_illuminance_window_,
+                render_window(app.window_visibility_.show_cab_illuminance_window,
                               &App::render_cab_illuminance_window);
-                render_window(app.show_fogs_window_,
+                render_window(app.window_visibility_.show_fogs_window,
                               &App::render_fogs_window);
-                render_window(app.show_legacy_fogs_window_,
+                render_window(app.window_visibility_.show_legacy_fogs_window,
                               &App::render_legacy_fogs_window);
-                render_window(app.show_lighting_window_,
+                render_window(app.window_visibility_.show_lighting_window,
                               &App::render_lighting_window);
-                render_window(app.show_draw_distances_window_,
+                render_window(app.window_visibility_.show_draw_distances_window,
                               &App::render_draw_distances_window);
-                render_window(app.show_speed_limits_window_,
+                render_window(app.window_visibility_.show_speed_limits_window,
                               &App::render_speed_limits_window);
                 ImGui::Render();
             };
@@ -566,7 +540,7 @@ int App::run_debug_headless_table_cache_benchmark(
             constexpr size_t key_column = datatable_internal::k_structure_model_key_column;
             const auto check_find = [&](const std::vector<CachedTableRow>& models, std::ostream& log) {
                 const auto model = std::find_if(models.begin(), models.end(), [&](const CachedTableRow& row) {
-                    return !blank_ascii(row.cells[key_column]) && row.cells[key_column].size() < sizeof(find.query);
+                    return !blank_ascii(row.cells[key_column]);
                 });
                 if (model == models.end()) {
                     log << "structure_model_find=SKIP reason="
@@ -588,7 +562,7 @@ int App::run_debug_headless_table_cache_benchmark(
                 find.exact = false;
                 app.run_structure_model_find();
                 const bool partial_match = matched();
-                find.query[0] = '\0';
+                find.query.clear();
                 app.run_structure_model_find();
                 const bool query_reset = find.has_run && find.matches.empty() && find.current == -1;
                 ImGui::EndFrame();
@@ -598,15 +572,23 @@ int App::run_debug_headless_table_cache_benchmark(
             };
             require_benchmark(check_find(app.table_cache_.structure_model_rows, *out),
                               "structure table search differed");
+            std::ostringstream empty;
+            require_benchmark(check_find({}, empty) &&
+                empty.str() == "structure_model_find=SKIP reason=no_structure_rows\n",
+                "empty structure table search differed");
+            *out << "structure_model_find_skip_contract=PASS\n";
             std::vector<CachedTableRow> long_key(1);
             long_key.front().cells.resize(key_column + 1);
-            long_key.front().cells[key_column].assign(sizeof(find.query), 'A');
-            std::ostringstream skipped;
-            require_benchmark(check_find({}, skipped) && check_find(long_key, skipped) &&
-                skipped.str() == "structure_model_find=SKIP reason=no_structure_rows\n"
-                                 "structure_model_find=SKIP reason=no_queryable_key\n",
-                "structure table search skip differed");
-            *out << "structure_model_find_skip_contract=PASS\n";
+            for (const auto& key : {std::string(255, 'A'), std::string(256, 'A'),
+                                    std::string(255, 'A') + u8"軌道"}) {
+                long_key.front().cells[key_column] = key;
+                datatable_internal::set_exact_table_find_query(find, key);
+                datatable_internal::run_table_find(find,
+                    datatable_internal::TableFindRowsView(long_key), {key_column});
+                require_benchmark(find.query == key && find.matches == std::vector<size_t>{0},
+                                  "long structure key did not match exactly");
+            }
+            *out << "structure_model_find_long_key_contract=PASS\n";
         }
 
         source_integrity = verify_sources(protected_sources, *out);
@@ -628,8 +610,6 @@ int App::run_debug_headless_table_cache_benchmark(
         }
     }
 
-    if (ImPlot::GetCurrentContext()) ImPlot::DestroyContext();
-    if (ImGui::GetCurrentContext()) ImGui::DestroyContext();
     *out << "result=" << (exit_code == 0 ? "PASS" : "FAIL") << "\n";
     out->flush();
     return exit_code;

@@ -542,16 +542,6 @@ bool Canvas3D::Impl::update_scene_structure_gizmo_projections(const SceneViewPro
     return placement || repeater_end || rotation;
 }
 
-SceneGizmoHandle* Canvas3D::Impl::scene_gizmo_handle(SceneGizmoTarget target) {
-    if (target == SceneGizmoTarget::Placement) {
-        return &scene_structure_edit.placement_gizmo;
-    }
-    if (target == SceneGizmoTarget::RepeaterEndDistance) {
-        return &scene_structure_edit.repeater_end_gizmo;
-    }
-    return nullptr;
-}
-
 std::optional<DVec3> Canvas3D::Impl::scene_rotation_radial(ImVec2 mouse_local,
                                                         int width, int height) const {
     DVec3 ray_origin;
@@ -577,7 +567,8 @@ std::optional<Canvas3DPlacementDragUpdate> Canvas3D::Impl::begin_scene_rotation_
     edit.drag_axis_origin = edit.rotation_gizmo.origin;
     edit.drag_axis_direction = edit.rotation_gizmo.axes[index];
     edit.drag_start_mouse = mouse_local;
-    edit.drag_start_value = edit.current.*k_scene_rotation_fields[index];
+    edit.drag_value_field = k_scene_rotation_fields[index];
+    edit.drag_start_value = edit.current.*edit.drag_value_field;
     edit.rotation_drag = {};
     if (ring.edge_on) {
         const float length = std::hypot(screen_tangent.x, screen_tangent.y);
@@ -605,8 +596,7 @@ bool Canvas3D::Impl::write_scene_placement_gizmo_preview() {
 
 bool Canvas3D::Impl::write_scene_rotation_angle(double angle) {
     SceneStructureEditState& edit = scene_structure_edit;
-    const size_t index = static_cast<size_t>(structure_drag_axis_index(edit.dragging_axis));
-    double& current = edit.current.*k_scene_rotation_fields[index];
+    double& current = edit.current.*edit.drag_value_field;
     if (current == angle) return false;
     const double previous = current;
     current = angle;
@@ -618,13 +608,12 @@ bool Canvas3D::Impl::write_scene_rotation_angle(double angle) {
 Canvas3DPlacementDragUpdate Canvas3D::Impl::scene_rotation_drag_result(
     Canvas3DSceneDragPhase phase) const {
     const SceneStructureEditState& edit = scene_structure_edit;
-    const size_t index = static_cast<size_t>(structure_drag_axis_index(edit.dragging_axis));
     Canvas3DPlacementDragUpdate result;
     result.kind = edit.kind;
     result.edit_id = edit.edit_id;
     result.target = Canvas3DSceneDragTarget::PlacementRotation;
     result.axis = edit.dragging_axis;
-    result.angle_degrees = edit.current.*k_scene_rotation_fields[index];
+    result.angle_degrees = edit.current.*edit.drag_value_field;
     result.phase = phase;
     return result;
 }
@@ -739,46 +728,43 @@ std::optional<Canvas3DPlacementDragUpdate> Canvas3D::Impl::handle_scene_structur
             if (scene_structure_edit.hovered_gizmo == SceneGizmoTarget::Rotation) {
                 return begin_scene_rotation_drag(mouse_local, width, height, rotation_tangent);
             }
-            const int axis_index = structure_drag_axis_index(scene_structure_edit.hovered_axis);
-            SceneGizmoHandle* gizmo =
-                scene_gizmo_handle(scene_structure_edit.hovered_gizmo);
-            if (!gizmo || axis_index < 0) return std::nullopt;
-            const SceneGizmoAxisProjection& projection =
-                gizmo->projection[static_cast<size_t>(axis_index)];
-            scene_structure_edit.dragging_gizmo =
-                scene_structure_edit.hovered_gizmo;
+            const size_t axis_index = static_cast<size_t>(
+                structure_drag_axis_index(scene_structure_edit.hovered_axis));
+            const auto target = scene_structure_edit.hovered_gizmo;
+            const bool repeater_end = target == SceneGizmoTarget::RepeaterEndDistance;
+            const SceneGizmoHandle& gizmo = repeater_end
+                ? scene_structure_edit.repeater_end_gizmo : scene_structure_edit.placement_gizmo;
+            const SceneGizmoAxisProjection& projection = gizmo.projection[axis_index];
+            scene_structure_edit.dragging_gizmo = target;
             scene_structure_edit.dragging_axis = scene_structure_edit.hovered_axis;
             started = true;
-            scene_structure_edit.drag_axis_origin = gizmo->origin;
+            scene_structure_edit.drag_axis_origin = gizmo.origin;
             scene_structure_edit.drag_axis_direction = projection.world_direction;
             scene_structure_edit.drag_start_mouse = mouse_local;
             scene_structure_edit.drag_screen_direction = projection.direction;
             scene_structure_edit.drag_parameter_units_per_pixel =
                 projection.parameter_units_per_pixel;
             scene_structure_edit.drag_parameter_sign = projection.parameter_sign;
-            if (scene_structure_edit.dragging_gizmo ==
-                SceneGizmoTarget::RepeaterEndDistance) {
-                scene_structure_edit.drag_start_value =
-                    scene_structure_edit.current.repeater_end_distance;
-            } else if (scene_structure_edit.kind ==
-                       Canvas3DSceneEditKind::StructurePutBetween) {
-                scene_structure_edit.drag_start_value =
-                    scene_structure_edit.current.distance;
-            } else if (scene_structure_edit.kind ==
-                       Canvas3DSceneEditKind::Sound3D &&
-                       scene_structure_edit.dragging_axis ==
-                       Canvas3DSceneDragAxis::Z) {
-                scene_structure_edit.drag_start_value =
-                    scene_structure_edit.current.distance;
-            } else if (scene_structure_edit.current.placement_distance_gizmo) {
-                scene_structure_edit.drag_start_value =
-                    scene_structure_edit.current.distance;
+            constexpr std::array<double Canvas3DPlacementEditTarget::*, 3> coordinate_fields{
+                &Canvas3DPlacementEditTarget::x, &Canvas3DPlacementEditTarget::y,
+                &Canvas3DPlacementEditTarget::z};
+            if (repeater_end) {
+                scene_structure_edit.drag_result_target = Canvas3DSceneDragTarget::RepeaterEndDistance;
+                scene_structure_edit.drag_value_field = &Canvas3DPlacementEditTarget::repeater_end_distance;
+            } else if (scene_structure_edit.kind == Canvas3DSceneEditKind::StructurePutBetween) {
+                scene_structure_edit.drag_result_target = Canvas3DSceneDragTarget::PutBetweenDistance;
+                scene_structure_edit.drag_value_field = &Canvas3DPlacementEditTarget::distance;
+            } else if (scene_structure_edit.current.placement_distance_gizmo ||
+                       (scene_structure_edit.kind == Canvas3DSceneEditKind::Sound3D &&
+                        scene_structure_edit.dragging_axis == Canvas3DSceneDragAxis::Z)) {
+                scene_structure_edit.drag_result_target = Canvas3DSceneDragTarget::PlacementDistance;
+                scene_structure_edit.drag_value_field = &Canvas3DPlacementEditTarget::distance;
             } else {
-                scene_structure_edit.drag_start_value = axis_index == 0
-                    ? scene_structure_edit.current.x
-                    : axis_index == 1 ? scene_structure_edit.current.y
-                                      : scene_structure_edit.current.z;
+                scene_structure_edit.drag_result_target = Canvas3DSceneDragTarget::Placement;
+                scene_structure_edit.drag_value_field = coordinate_fields[axis_index];
             }
+            scene_structure_edit.drag_start_value =
+                scene_structure_edit.current.*scene_structure_edit.drag_value_field;
             DVec3 ray_origin;
             DVec3 ray_direction;
             scene_structure_edit.drag_uses_ray =
@@ -825,45 +811,22 @@ std::optional<Canvas3DPlacementDragUpdate> Canvas3D::Impl::handle_scene_structur
     }
     delta *= scene_structure_edit.drag_parameter_sign;
 
-    const bool put_between_distance_drag =
-        scene_structure_edit.dragging_gizmo == SceneGizmoTarget::Placement &&
-        scene_structure_edit.kind ==
-        Canvas3DSceneEditKind::StructurePutBetween;
-    const bool repeater_end_distance_drag =
-        scene_structure_edit.dragging_gizmo ==
-        SceneGizmoTarget::RepeaterEndDistance;
-    const bool placement_distance_drag =
-        scene_structure_edit.dragging_gizmo == SceneGizmoTarget::Placement &&
-        scene_structure_edit.current.placement_distance_gizmo;
-    const bool sound3d_distance_drag =
-        scene_structure_edit.dragging_gizmo == SceneGizmoTarget::Placement &&
-        scene_structure_edit.kind == Canvas3DSceneEditKind::Sound3D &&
-        scene_structure_edit.dragging_axis == Canvas3DSceneDragAxis::Z;
-    const bool distance_drag =
-        put_between_distance_drag || repeater_end_distance_drag ||
-        placement_distance_drag || sound3d_distance_drag;
+    const auto target = scene_structure_edit.drag_result_target;
+    const bool distance_drag = target != Canvas3DSceneDragTarget::Placement;
     const double candidate = distance_drag
         ? std::round(scene_structure_edit.drag_start_value + delta)
         : truncate_gui_thousandths(scene_structure_edit.drag_start_value + delta);
-    const int axis_index = structure_drag_axis_index(scene_structure_edit.dragging_axis);
-    double* current_value = repeater_end_distance_drag
-        ? &scene_structure_edit.current.repeater_end_distance
-        : put_between_distance_drag || placement_distance_drag ||
-        sound3d_distance_drag
-        ? &scene_structure_edit.current.distance
-        : axis_index == 0 ? &scene_structure_edit.current.x
-        : axis_index == 1 ? &scene_structure_edit.current.y
-                          : &scene_structure_edit.current.z;
+    double& current_value = scene_structure_edit.current.*scene_structure_edit.drag_value_field;
     const auto phase = started ? Canvas3DSceneDragPhase::Begin :
         cancelled ? Canvas3DSceneDragPhase::Cancel :
         released ? Canvas3DSceneDragPhase::Finish : Canvas3DSceneDragPhase::Update;
     const double value = cancelled ? scene_structure_edit.drag_start_value : candidate;
     const double change_threshold = distance_drag ? 0.5 : 0.000999999;
-    if (!started && std::abs(value - *current_value) >= change_threshold) {
-        const double previous_value = *current_value;
-        *current_value = value;
+    if (!started && std::abs(value - current_value) >= change_threshold) {
+        const double previous_value = current_value;
+        current_value = value;
         bool wrote = false;
-        if (put_between_distance_drag) {
+        if (target == Canvas3DSceneDragTarget::PutBetweenDistance) {
             const std::uint64_t sequence = queue_scene_put_between_preview(
                 scene_structure_edit.current);
             wrote = sequence != 0;
@@ -881,7 +844,7 @@ std::optional<Canvas3DPlacementDragUpdate> Canvas3D::Impl::handle_scene_structur
             wrote = write_scene_placement_gizmo_preview();
         }
         if (!wrote) {
-            *current_value = previous_value;
+            current_value = previous_value;
             if (phase == Canvas3DSceneDragPhase::Update) return std::nullopt;
         }
     } else if (phase == Canvas3DSceneDragPhase::Update) {
@@ -891,13 +854,7 @@ std::optional<Canvas3DPlacementDragUpdate> Canvas3D::Impl::handle_scene_structur
     Canvas3DPlacementDragUpdate result;
     result.kind = scene_structure_edit.kind;
     result.edit_id = scene_structure_edit.edit_id;
-    result.target = repeater_end_distance_drag
-        ? Canvas3DSceneDragTarget::RepeaterEndDistance
-            : put_between_distance_drag
-            ? Canvas3DSceneDragTarget::PutBetweenDistance
-            : placement_distance_drag || sound3d_distance_drag
-                ? Canvas3DSceneDragTarget::PlacementDistance
-                : Canvas3DSceneDragTarget::Placement;
+    result.target = target;
     result.axis = scene_structure_edit.dragging_axis;
     result.phase = phase;
     result.distance = scene_structure_edit.current.distance;

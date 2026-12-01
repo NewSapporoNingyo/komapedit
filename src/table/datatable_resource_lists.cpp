@@ -99,7 +99,7 @@ void render_table_find_panel(toolbar_icons::Cache& icons,
                                                   all_controls_width,
                                                   step_controls_width);
         ImGui::SetNextItemWidth(input_width);
-        const bool submit = ImGui::InputText(input_id.c_str(), state.query, IM_ARRAYSIZE(state.query),
+        const bool submit = ImGui::InputText(input_id.c_str(), &state.query,
                                              ImGuiInputTextFlags_EnterReturnsTrue);
         if (state.has_run && state.committed != state.query) {
             reset_ordinary_table_find_results(state);
@@ -782,8 +782,8 @@ bool App::render_resource_list_header(ResourceListKind kind, NewFileKind new_fil
 }
 
 void App::render_station_list_window() {
-    if (!show_station_list_window_) return;
-    const ScopedTableWindow window(tr("frame.station_list") + "###StationList", show_station_list_window_, dock_right_id_);
+    if (!window_visibility_.show_station_list_window) return;
+    const ScopedTableWindow window(tr("frame.station_list") + "###StationList", window_visibility_.show_station_list_window, dock_right_id_);
     if (!window || !render_resource_list_header(ResourceListKind::Station, NewFileKind::Station)) return;
     ensure_table_cache();
     auto render_station_table = [&](const char* table_id,
@@ -860,8 +860,8 @@ void App::render_station_list_window() {
 }
 
 void App::render_structure_models_window() {
-    if (!show_structure_models_window_) return;
-    const ScopedTableWindow window(tr("frame.structure_models") + "###StructureModels", show_structure_models_window_, dock_right_id_);
+    if (!window_visibility_.show_structure_models_window) return;
+    const ScopedTableWindow window(tr("frame.structure_models") + "###StructureModels", window_visibility_.show_structure_models_window, dock_right_id_);
     if (!window || !render_resource_list_header(ResourceListKind::Structure, NewFileKind::Structure)) return;
     ensure_table_cache();
 
@@ -903,8 +903,8 @@ void App::render_sound_file_find_panel(bool is_3d) {
 }
 
 void App::render_sound_list_window() {
-    if (!show_sound_list_window_) return;
-    const ScopedTableWindow window(tr("frame.sound_list") + "###SoundList", show_sound_list_window_, dock_right_id_);
+    if (!window_visibility_.show_sound_list_window) return;
+    const ScopedTableWindow window(tr("frame.sound_list") + "###SoundList", window_visibility_.show_sound_list_window, dock_right_id_);
     if (!window || !render_resource_list_header(ResourceListKind::Sound, NewFileKind::Sound)) return;
     ensure_table_cache();
     render_sound_file_find_panel(false);
@@ -916,8 +916,8 @@ void App::render_sound_list_window() {
 }
 
 void App::render_sound_3d_list_window() {
-    if (!show_sound_3d_list_window_) return;
-    const ScopedTableWindow window(tr("frame.sound_3d_list") + "###Sound3DList", show_sound_3d_list_window_, dock_right_id_);
+    if (!window_visibility_.show_sound_3d_list_window) return;
+    const ScopedTableWindow window(tr("frame.sound_3d_list") + "###Sound3DList", window_visibility_.show_sound_3d_list_window, dock_right_id_);
     if (!window || !render_resource_list_header(ResourceListKind::Sound3D, NewFileKind::Sound3D)) return;
     ensure_table_cache();
     render_sound_file_find_panel(true);
@@ -931,8 +931,8 @@ void App::render_sound_3d_list_window() {
 }
 
 void App::render_signal_aspects_window() {
-    if (!show_signal_aspects_window_) return;
-    const ScopedTableWindow window(tr("frame.signal_aspects") + "###SignalAspects", show_signal_aspects_window_, dock_right_id_, &focus_signal_aspects_next_);
+    if (!window_visibility_.show_signal_aspects_window) return;
+    const ScopedTableWindow window(tr("frame.signal_aspects") + "###SignalAspects", window_visibility_.show_signal_aspects_window, dock_right_id_, &focus_signal_aspects_next_);
     if (!window || !render_resource_list_header(ResourceListKind::Signal, NewFileKind::Signal)) return;
     ensure_table_cache();
     render_table_find_panel(

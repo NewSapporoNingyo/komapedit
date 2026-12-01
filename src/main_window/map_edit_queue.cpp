@@ -448,24 +448,38 @@ void App::start_map_commit(bool refresh_inspector) {
     if (refresh_inspector && inspector_.open && !row_is_pending_delete(inspector_.edit_id)) {
         intent.inspector = make_inspector_reload_request(inspector_);
     }
-    active_map_edit_.emplace(ActiveMapEdit{std::move(intent), {}, {},
-        edit_document_generation_, edit_working_revision_});
-    auto working = std::make_shared<MapEditHandle>(std::exchange(handle_, nullptr));
-    std::promise<PreparedMapEdit> promise;
-    auto future = promise.get_future();
+    std::shared_ptr<MapHandle> working;
+    const auto report_start_failure = [&](const char* message) {
+        if (working && *working) handle_ = working->release();
+        active_map_edit_.reset();
+        queued_document_save_.reset();
+        set_program_status("status.edit.save_failed");
+        KME_ADD_LOG("[error]failed to start map save worker: " + std::string(message));
+    };
     try {
+        working = std::make_shared<MapHandle>();
+        std::promise<PreparedMapEdit> promise;
+        auto future = promise.get_future();
+        active_map_edit_.emplace(ActiveMapEdit{std::move(intent), {}, {},
+            edit_document_generation_, edit_working_revision_});
+        working->reset(std::exchange(handle_, nullptr));
+#ifndef NDEBUG
+        if (std::exchange(debug_fail_map_commit_start_, false)) {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        }
+#endif
         map_edit_worker_ = std::thread([working, promise = std::move(promise)]() mutable {
             promise.set_value(prepare_map_commit(std::move(*working)));
             wake_main_window();
         });
+        map_edit_future_ = std::move(future);
     } catch (const std::system_error& error) {
-        handle_ = working->release();
-        active_map_edit_.reset();
-        queued_document_save_.reset();
-        KME_ADD_LOG("[error]failed to start map save worker: " + std::string(error.what()));
+        report_start_failure(error.what());
+        return;
+    } catch (const std::bad_alloc& error) {
+        report_start_failure(error.what());
         return;
     }
-    map_edit_future_ = std::move(future);
     map_commit_running_ = true;
     set_program_status("status.edit.saving");
 }

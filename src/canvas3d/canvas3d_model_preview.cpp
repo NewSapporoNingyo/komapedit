@@ -132,11 +132,7 @@ bool Canvas3D::Impl::upload_model(const MlMeshData& data, const std::string& pat
         return false;
     }
 
-    parts.reserve(data.part_count);
-    for (size_t i = 0; i < data.part_count; ++i) {
-        const MlMeshPart& part = data.parts[i];
-        parts.push_back({part.start_index, part.index_count, part.material_index});
-    }
+    parts = copy_model_parts(data);
 
     materials.resize(data.material_count);
     for (size_t i = 0; i < data.material_count; ++i) {
