@@ -13,6 +13,14 @@ S1–S10 记录已完成阶段，S11–S28 按默认开发顺序列出待办。
 
 各阶段首步确定该功能的交付范围。涉及项目文件格式、持久身份、公共 ABI、依赖或保存生命周期的设计，在对应阶段实施前完成确认。
 
+<a id="dependency-setup"></a>
+
+## 候选依赖的安装与验收
+
+将 `VCPKG_ROOT` 设为本机 vcpkg 根目录。各阶段使用 vcpkg classic 模式，安装命令中的 `vcpkg` 可替换为 cmd 中的 `"%VCPKG_ROOT%\vcpkg.exe"` 或 PowerShell 中的 `& "$env:VCPKG_ROOT\vcpkg.exe"`。MinGW 将 `<triplet>` 替换为默认的 `x64-mingw-dynamic`。使用 MSVC 时改用 `x64-windows`，并将 `VCPKG_DEFAULT_TRIPLET` 设为 `x64-windows`，使安装与构建使用同一 triplet。 [开发环境配置](dev_zhcn.md)
+
+本机 `vcpkg install --dry-run` 已为 DirectXTK、CLI11、nlohmann/json 和 NLopt 核心包解析两种 triplet 的安装清单。各阶段采用候选库时，用 `build_dev.bat` 和 `build_release.bat` 验证相应构建及功能，检查动态依赖的发行布局与加载，并同步开发指南、`THIRD_PARTY_NOTICES.md` 及随发行物提供的许可证。
+
 ## 现有基础与改动位置
 
 | 位置 | 现有基础 | 后续开发重点 |
@@ -226,8 +234,10 @@ Debug 和 Release 均通过六语空白界面验收。在独立工作区切换�
 
 2D 平面图以 ImGui 绘制，纵断面图和曲线半径图使用 ImPlot。3D 场景和布景模型预览已各自从 DirectX 11 渲染目标显示画布，并在 ImGui 中绘制场景叠加内容或模型轴向标注。
 
+候选库 DirectXTK ScreenGrab（MIT）负责 Direct3D 11 纹理读回和 WIC 编码。MinGW 安装前将 Windows SDK 的 `fxc.exe` 所在目录加入 `PATH`。执行 `vcpkg install directxtk:<triplet>`，使用 `find_package(directxtk CONFIG REQUIRED)`，在 `komapedit` 中私有链接 `Microsoft::DirectXTK`。 [ScreenGrab 文档](https://github.com/microsoft/DirectXTK/wiki/ScreenGrab) · [vcpkg 安装配方](https://github.com/microsoft/vcpkg/blob/master/ports/directxtk/portfile.cmake)
+
 1. 在五种视图提供「导出 PNG」操作和六语文案。按当前构图和画布的实际像素尺寸导出，输出范围以画布为界，保留视图使用的背景、坐标轴和已启用的常驻标注。
-2. 从 2D 视图复用 ImGui／ImPlot 绘制，从 3D 视图复用渲染目标和画布内标注的合成。将画布像素从离屏目标读回，统一由 WIC 写入 PNG。按指定视图完成数据和模型加载后再导出。
+2. 从 2D 视图复用 ImGui／ImPlot 绘制，从 3D 视图复用渲染目标和画布内标注的合成。完成指定视图的数据和模型加载后，将画布合成到离屏渲染目标。验证候选库后用 `DirectX::SaveWICTextureToFile` 将该目标写成 PNG。
 3. 离屏导出接收视图、输出路径及像素尺寸。2D 平面图用里程和比例定位，两种图表用中心里程和可见里程跨度定位。3D 场景按线路里程和相机视场角取景，模型预览按模型路径或布景资源键定位并指定观察角度和缩放。该接口供 [S12](#s12) 复用。
 
 **完成条件**
@@ -239,6 +249,8 @@ Debug 和 Release 均通过六语空白界面验收。在独立工作区切换�
 ## S12 统一 CLI 与日常地图编辑
 
 [Win32 启动入口](../src/main_window/win32_dx11_bootstrap.cpp)在 Debug 中识别多组 `--headless-*` 与 `--debug-headless-*` 参数。独立的地图加载、类型化快照和编辑接口可供日常命令调用，地图和资源列表的保存契约沿用 [S9](#s9)。
+
+候选库 CLI11（BSD-3-Clause）为交互和单次执行提供共用的子命令、参数校验和帮助。执行 `vcpkg install cli11:<triplet>`，使用 `find_package(CLI11 CONFIG REQUIRED)`，在 `komapedit` 中私有链接 `CLI11::CLI11`。Win32 入口提供 Unicode 参数，并负责控制台连接和重定向。 [CLI11 安装文档](https://github.com/CLIUtils/CLI11/blob/main/book/chapters/installation.md) · [Unicode 支持](https://cliutils.github.io/CLI11/book-unicode.html)
 
 1. 在现有 `komapedit.exe` 创建 GUI 窗口前派发 `--cli`。无子命令时进入交互会话，有子命令时执行一次并退出。两种模式共用命令解析，支持带空格和 Unicode 的路径。结果写入标准输出，错误写入标准错误，退出码指示成功或失败。在 PowerShell 和 cmd 中验证终端连接、进程等待与重定向。 [Windows 控制台连接](https://learn.microsoft.com/en-us/windows/console/attachconsole) · [PowerShell 进程启动](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/start-process) · [cmd 等待参数](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/start)
 2. 支持打开地图或选定 Scenario 中的线路候选，并查询当前地图、元素、五类资源列表和 Scenario 文档。交互模式在当前会话中查询与预览已应用修改的工作副本。
@@ -256,7 +268,7 @@ Debug 和 Release 均通过六语空白界面验收。在独立工作区切换�
 
 **主要位置：** 地图解析与编辑、类型化快照、他列车表格、检查器与新建元素向导。
 
-编辑与新建通过 [S9](#s9) 的队列更新工作副本。
+复用 `maploader` 的启用时刻解析、停止点字段和源码记录。编辑与新建通过 [S9](#s9) 的队列更新工作副本，并由完整重解析验证目标值。 [BVE 地图规范](https://bvets.net/jp/edit/formats/route/map.html)
 
 1. 先接通 `Train[trainKey].Enable` 的编辑目标、字段、源码生成与新建入口，覆盖时刻和秒数两种官方形式，以及启用里程。
 2. 再接通 `Train[trainKey].Stop` 的减速度、停站时长、加速度、后续速度和停止里程，沿用既有距离移动与插入链。
@@ -269,7 +281,7 @@ Debug 和 Release 均通过六语空白界面验收。在独立工作区切换�
 
 ## S14 2D／3D 他轨道变化点编辑
 
-现有平面图和场景已显示他轨道变化点，地图加载组件支持变化点的类型化编辑。复用 [S3](#s3) 的工具栏和画布草稿流程，以及 [S9](#s9) 的后台编辑队列。
+现有平面图和场景已显示他轨道变化点，地图加载组件支持变化点的类型化编辑。复用 2D 标记命中、3D 操纵器交互、[S3](#s3) 的画布草稿和 [S9](#s9) 的后台编辑队列。 [3D 操纵器实现](../src/canvas3d/canvas3d_scene_gizmo.cpp)
 
 1. 在 2D 平面图编辑模式中拖动变化点，根据目标可编辑字段更新里程和横向位置。复用标记缓存的命中和编辑身份。
 2. 在 2D 纵断面图编辑模式中拖动变化点，根据目标可编辑字段更新里程和纵位置。
@@ -287,6 +299,8 @@ Debug 和 Release 均通过六语空白界面验收。在独立工作区切换�
 
 复用 2D 画布的坐标变换和背景图显示。折线、圆曲线生成与里程重算在独立草稿中完成。
 
+候选库 nlohmann/json（MIT）负责独立草稿文件的 JSON 解析与写出。执行 `vcpkg install nlohmann-json:<triplet>`，使用 `find_package(nlohmann_json CONFIG REQUIRED)`，在承载草稿读写的 `komapedit` 目标中私有链接 `nlohmann_json::nlohmann_json`。 [vcpkg 与 CMake 接入文档](https://json.nlohmann.me/integration/package_managers/#vcpkg)
+
 1. 在“新建文件向导→地图”分类中添加“草稿”选项，用户可通过此选项新建线形草稿文件。
 2. 在 2D 草稿中绘制和调整折线顶点，按转角半径生成与相邻直线段相切的圆曲线。可用直线段长度不足或相邻切点重叠时，标出对应转角。
 3. 预览生成的线形，沿直线与圆弧的长度计算草稿总长和里程。调整折线后可重新生成。
@@ -303,6 +317,8 @@ Debug 和 Release 均通过六语空白界面验收。在独立工作区切换�
 
 **主要位置：** 外部他列车文件解析、类型化文档接口、编辑界面与文件创建流程。
 
+复用 `maploader` 已有的他列车文件读取、编码识别和资源键提取。在同一解析组件中补齐段落、字段和源码位置，供类型化文档编辑及保存使用。 [他列车文件规范](https://bvets.net/jp/edit/formats/route/train.html)
+
 1. 确定外部文档的草稿、显式保存流程和共享文件修改范围。确定外部保存与地图 `Train.Add`、`Train[trainKey].Load` 引用更新的顺序，地图引用修改接入 [S9](#s9) 的编辑队列。
 2. 在地图加载组件中完整表示 `BveTs Train 1.01` 的布景段和三维声音段，保留段顺序、字段、源码归属、注释及编码信息。
 3. 同步类型化接口与界面，实现字段编辑、段落增补、文件新建和地图引用接入，并验证资源键及路径关系。
@@ -315,6 +331,8 @@ Debug 和 Release 均通过六语空白界面验收。在独立工作区切换�
 ## S17 项目元数据与地图元素标记
 
 **主要位置：** 项目元数据读写、地图注释解析、源码身份与保存协调。
+
+候选库 nlohmann/json（MIT）负责 `kme.json` 的解析与写出。执行 `vcpkg install nlohmann-json:<triplet>`，使用 `find_package(nlohmann_json CONFIG REQUIRED)`，在承载项目元数据读写的 `komapedit` 目标中私有链接 `nlohmann_json::nlohmann_json`。地图注释和源码身份由 `maploader` 按类型化编辑契约处理。 [vcpkg 与 CMake 接入文档](https://json.nlohmann.me/integration/package_managers/#vcpkg)
 
 1. 确定项目根、`kme.json` 的结构与版本、路径基准、保存时机和并发规则，明确文件类型、用途、语句组合及预设的存储职责。
 2. 确定 `//--kme--` 元素标记的具体语法、行位置、物理语句与引用实例的归属，以及复制、删除和重复标识的处理规则。标记使用官方地图注释形式。
@@ -333,7 +351,7 @@ Debug 和 Release 均通过六语空白界面验收。在独立工作区切换�
 2. 在“快速放置”模式下单击选定里程，用 `Structure.Put0` 将当前模型放在参考轨道的坐标原点。
 3. 在“快速连续布景放置”模式下，第一点设为起点，第二点设为终点。沿用 Repeater 模板的必填字段与区间校验，将 `Repeater.Begin0` 和 `End` 作为一个类型化事务提交。
 4. 确定首批预设支持的语句类型、字段及资源键映射，以同里程语句组交付。定义预设副本及持续关联源码成员的组合，供跨里程组复用。
-5. 在模型预览中加载多个成员，支持分别平移、旋转并设置组合基准。在 `kme.json` 中保存成员类型、结构化字段、资源键映射和成员顺序，布景组合同时保存成员相对位姿。
+5. 在模型预览中加载多个成员，支持分别平移、旋转并设置组合基准。通过 [S17](#s17) 基于 nlohmann/json 的元数据接口将成员类型、结构化字段、资源键映射和成员顺序写入 `kme.json`，布景组合同时保存成员相对位姿。
 6. 将整组放到场景选定的里程与参考轨道，预览成员相对位姿。沿用组合模板和结构化插入链，将生成普通 BVE 地图语句的批次提交队列。
 7. 验收单体、连续布景和整组预览与重解析后的位姿一致，覆盖取消选点、终点早于起点、缺少资源、键冲突、重复放置、整批失败回滚、还原和保存重开。
 
@@ -348,7 +366,7 @@ Debug 和 Release 均通过六语空白界面验收。在独立工作区切换�
 **主要位置：** 解析器求值、编辑字段契约、目标位置变量环境与参数输入控件。
 
 1. 列出可输入表达式的字段，分别确定数值参数、距离、字符串和键的输入规则，以及表达式字段被操纵器修改时的交互。
-2. 在地图加载组件中使用目标语句或插入位置的实际变量环境求值，复用官方运算符、变量与数学函数规则。
+2. 复用 `maploader` 的 BVE 表达式求值器，在目标语句或插入位置的实际变量环境中求值，并沿用随机求值重放。
 3. 将输入原式和求值结果沿 [S9](#s9) 的类型化队列传递，按字段校验类型、有限值和范围。在工作副本中写入原式并保留其他参数的源码。
 4. 验证变量重赋值前后、嵌套与重复引用、未定义变量、无效表达式、函数参数、随机求值重放及保存重开。
 
@@ -358,7 +376,7 @@ Debug 和 Release 均通过六语空白界面验收。在独立工作区切换�
 
 ## S20 变量编辑与新建
 
-表达式输入与目标位置求值复用 [S19](#s19)。
+表达式输入与目标位置求值复用 [S19](#s19)。使用 `maploader` 的变量赋值记录和环境快照定位赋值，并通过完整重解析验证下游影响。
 
 **主要位置：** 变量赋值源码记录、类型化赋值身份、语义比较、变量表格与插入链。
 
@@ -373,7 +391,7 @@ Debug 和 Release 均通过六语空白界面验收。在独立工作区切换�
 
 ## S21 跨里程相对位置组
 
-预设与批次复用 [S18](#s18)，持久关联复用 [S17](#s17)，表达式基准复用 [S19](#s19)。
+预设与批次复用 [S18](#s18)，组成员、相对里程和持久关联通过 [S17](#s17) 基于 nlohmann/json 的元数据接口保存，表达式基准复用 [S19](#s19)。
 
 **主要位置：** 预设成员模型、距离解析与插入、共享链关联、整组预览。
 
@@ -388,7 +406,7 @@ Debug 和 Release 均通过六语空白界面验收。在独立工作区切换�
 
 ## S22 C++ 插件系统
 
-现有程序从固定目录加载地图和模型组件，运行时检查接口版本。为用户编写的 C++ 插件建设独立的宿主接口和 SDK。
+复用地图和模型组件使用的 Win32 DLL 路径与加载机制。由宿主定义用户 C++ 插件的版本化 SDK、类型化接口和加载生命周期。 [运行时 DLL 加载](../src/main_window/runtime_paths.cpp)
 
 1. 定义插件入口、接口版本与结构大小、数据所有权和加载生命周期。宿主检查接口版本并提供对应的加载诊断。
 2. 支持插件注册工具命令，通过类型化接口获取所需设计输入和地图数据，返回计算结果、候选几何或检查报告。宿主负责结果展示和地图预览，将地图编辑批次交给 [S9](#s9) 的队列完整重解析并更新工作副本，显式保存提交磁盘。
@@ -404,7 +422,7 @@ Debug 和 Release 均通过六语空白界面验收。在独立工作区切换�
 
 ## S23 纵曲线、缓和曲线与超高计算插件
 
-依赖 [S22](#s22) 的插件接口。现有曲线与坡度向导提供设计字段，轨道几何可按给定参数生成和取样。
+依赖 [S22](#s22) 的插件接口。复用现有曲线与坡度向导、轨道几何和取样。插件按所选工程规范维护设计公式、适用条件和独立例题。
 
 1. 确定首批规范及版本、线路用途、设计速度来源、单位、取整规则和适用条件，为每类计算准备独立例题。
 2. 由插件根据前后坡度和规范所需设计输入计算纵曲线长度，返回控制条件、坡变点位置及相邻过渡关系。
@@ -421,6 +439,8 @@ Debug 和 Release 均通过六语空白界面验收。在独立工作区切换�
 
 依赖 [S22](#s22) 的插件接口。现有轨道快照提供自轨道和他轨道几何，新建向导支持类型化批次。
 
+需要约束数值求解时，采用 NLopt 的 COBYLA 处理候选几何的端点、切向和曲率约束。执行 `vcpkg install "nlopt[core]:<triplet>"`，使用 `find_package(NLopt CONFIG REQUIRED)`，仅在道岔插件中私有链接 `NLopt::nlopt`。vcpkg 将核心包标为 MIT，发行时携带上游 `COPYING` 并验收动态 DLL 的打包与插件加载。插件定义道岔几何并判断候选可行性，宿主以 BVE 重解析验证生成结果。 [NLopt 算法文档](https://nlopt.readthedocs.io/en/latest/NLopt_Algorithms/) · [vcpkg 包与可选特性](https://vcpkg.io/en/package/nlopt.html)
+
 1. 确定中心线布置或完整工程道岔的交付范围，明确前后里程、相对位置、切向、曲率、设计参数和轨道姿态的输入约束。
 2. 插件读取相对位置及设计约束，求解单开与 Y 形道岔，返回候选几何、可行性和计算误差。
 3. 宿主预览候选方案，由用户选择，再将生成普通 BVE 自轨道与他轨道语句的结构化批次提交后台队列。
@@ -434,7 +454,7 @@ Debug 和 Release 均通过六语空白界面验收。在独立工作区切换�
 
 ## S25 多地区工程规范检查插件
 
-依赖 [S22](#s22) 的插件接口。宿主提供类型化的轨道取样和补充标注，插件执行版本化规则并返回检查报告。
+依赖 [S22](#s22) 的插件接口。宿主复用轨道几何与类型化取样并提供补充标注。插件按正式条文维护地区规范版本、适用条件和独立例题，执行规则并返回检查报告。
 
 1. 确定日本、中国和欧洲地区的具体标准、版本、适用线路及首批条文，以一套规范完成验证后扩展多种预设。
 2. 明确道岔、曲线区间、到发线、站台和股道的工程实体及所需输入。补充信息通过 [S17](#s17) 的元数据与标记保存。
@@ -453,6 +473,8 @@ Debug 和 Release 均通过六语空白界面验收。在独立工作区切换�
 
 本阶段交付编辑器内的线路发行功能：向独立目录输出可分发的线路文件、资源和报告。
 
+复用 `maploader` 的类型化引用记录、`model_loader` 已接入的 Assimp 与 C++17 的 `std::filesystem`。现有模型加载实现提取各材质的第一张漫反射纹理。发行流程按支持的模型格式核查并补齐所需资源引用。 [模型纹理读取](../src/model_loader/model_loader.cpp) · [Assimp 安装与接入](dev_zhcn.md)
+
 1. 确定从磁盘还是已应用工作副本导出，明确场景、车辆、地图、模型及声音的覆盖范围，以及随机求值、缺失资源和“实际使用”的判断规则。
 2. 先交付只读依赖清单与预检，再交付保守复制、相对路径处理及报告。依赖收集覆盖模型纹理、信号辉光、车站音效、他列车和共享资源。他列车资源清单复用 [S16](#s16) 的类型化定义数据。
 3. 实现 `Include` 展开，保持文件局部里程、变量执行顺序和相对路径语义；随后增加距离与变量表达式常量化、实际使用资源筛选。
@@ -466,6 +488,16 @@ Debug 和 Release 均通过六语空白界面验收。在独立工作区切换�
 ## S27 MCP 服务器
 
 GUI 持有已发布的类型化数据和编辑账本。MCP 使用当前编辑器的工作副本，编辑请求接入 [S9](#s9) 的后台队列。
+
+待验证候选为 C++17 社区 SDK cxxmcp v1.3.0（MIT），负责本机适配器的 `stdio` 传输、MCP 消息处理和工具注册。安装要求 CMake 3.23 或以上。设置 `VCPKG_ROOT` 后，在 PowerShell 中检出固定版本并使用上游 vcpkg overlay 安装核心包。
+
+```powershell
+$sdkPath = Join-Path $env:USERPROFILE 'cxxmcp-v1.3.0'
+git clone --branch v1.3.0 --depth 1 https://github.com/caomengxuan666/cxxmcp.git $sdkPath
+& "$env:VCPKG_ROOT\vcpkg.exe" install 'cxxmcp-sdk[core]:x64-mingw-dynamic' "--overlay-ports=$sdkPath\packaging\vcpkg\ports"
+```
+
+MSVC 按本计划的依赖安装说明使用 `x64-windows`。使用 `find_package(cxxmcp CONFIG REQUIRED)`，仅在本机适配器目标中私有链接 `cxxmcp::server`。上游 MinGW 持续集成使用 MSYS2，发行版的 overlay 打包验证使用 Ubuntu。采用前在 Windows 验证 overlay 安装与适配器构建，覆盖本机 TDM-GCC 和 MSVC，并验证 MCP `2025-11-25` 的初始化、`tools/list` 和 `tools/call`。 [接入说明](https://github.com/caomengxuan666/cxxmcp/blob/v1.3.0/README.md) · [发行验证范围](https://github.com/caomengxuan666/cxxmcp/releases/tag/v1.3.0) · [MinGW 验证配置](https://github.com/caomengxuan666/cxxmcp/blob/v1.3.0/.github/workflows/compiler-compat.yml)
 
 1. AI 客户端启动本机 MCP 适配器并通过 `stdio` 通信。适配器经本机进程间通道连接用户选定的 komapedit 实例。协议依据见 [MCP 传输规范](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)和 [MCP 工具规范](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)。
 2. 提供查询当前地图和元素、验证编辑批次、应用、保存和还原工具。查询读取已发布的工作副本。验证、应用、保存和还原请求转为类型化命令，与 GUI 请求在同一队列串行执行，并核对当前地图及工作副本版本。过期请求返回当前状态供客户端重新查询。
@@ -481,6 +513,8 @@ AI 客户端和 GUI 可交替操作同一工作副本。应用在界面可见，
 ## S28 自定义工作区
 
 **主要位置：** 配置读写、布局序列化、窗口显隐与主菜单。
+
+复用现有 Dear ImGui 布局读写入口 `SaveIniSettingsToMemory` 和 `LoadIniSettingsFromMemory`，在应用的配置层管理具名工作区。 [布局序列化实现](../src/main_window/app_settings.cpp)
 
 1. 确定工作区包含的布局、窗口显隐和视图参数范围，以及启动恢复规则。
 2. 按现有配置分工确定具名预设的存储结构：应用偏好使用 `settings/settings.ini`，最近打开与地图历史使用 `settings/history.ini`，Dear ImGui 布局使用 `settings/imgui.ini`。
