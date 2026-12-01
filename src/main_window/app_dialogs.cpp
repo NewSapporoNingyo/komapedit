@@ -627,47 +627,28 @@ void App::render_popups() {
         ImGui::EndPopup();
     }
 
-    if (inspector_.open && inspector_.z_rebase_prompt_requested) {
-        ImGui::OpenPopup(tr("dialog.structure_z_rebase_title").c_str());
-        inspector_.z_rebase_prompt_requested = false;
+    const std::string z_rebase_title = tr("dialog.structure_z_rebase_title") + "###ZRebase";
+    if (inspector_.pending_z_rebase && !ImGui::IsPopupOpen(z_rebase_title.c_str())) {
+        ImGui::OpenPopup(z_rebase_title.c_str());
     }
-    bool apply_z_rebase_after_popup = false;
-    if (ImGui::BeginPopupModal(tr("dialog.structure_z_rebase_title").c_str(), nullptr,
-                               ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 480.0f);
-        ImGui::TextUnformatted(tr("dialog.structure_z_rebase_message").c_str());
-        ImGui::PopTextWrapPos();
-        ImGui::Separator();
-        if (ImGui::Button(tr("button.ok").c_str())) {
-            MapElementEditFieldState* distance_field = find_inspector_field(inspector_, "distance");
-            MapElementEditFieldState* z_field = find_inspector_field(inspector_, "z");
-            double distance = 0.0;
-            double z = 0.0;
-            if (!distance_field || !z_field ||
-                !parse_gui_edit_number(edit_field_buffer_text(*distance_field), &distance) ||
-                !parse_gui_edit_number(edit_field_buffer_text(*z_field), &z)) {
-                set_program_status("status.edit.invalid_number");
-                ImGui::CloseCurrentPopup();
-            } else {
-                z = truncate_gui_thousandths(z);
-                const double distance_part = std::trunc(z);
-                set_edit_field_buffer(*distance_field,
-                                      format_double(distance + distance_part, 12));
-                set_edit_field_buffer(*z_field,
-                                      format_gui_transform_number(z - distance_part));
-                ImGui::CloseCurrentPopup();
-                apply_z_rebase_after_popup = true;
-            }
+    std::optional<bool> adjust_distance;
+    if (ImGui::BeginPopupModal(z_rebase_title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        if (inspector_.pending_z_rebase) {
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 480.0f);
+            ImGui::TextUnformatted(tr("dialog.structure_z_rebase_message").c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::Separator();
+            if (ImGui::Button(tr("button.yes").c_str())) adjust_distance = true;
+            ImGui::SameLine();
+            if (ImGui::Button(tr("button.no").c_str())) adjust_distance = false;
         }
-        ImGui::SameLine();
-        if (ImGui::Button(tr("button.cancel").c_str())) {
+        if (adjust_distance.has_value() || !inspector_.pending_z_rebase) {
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
     }
-    if (apply_z_rebase_after_popup) {
-        request_edit_ui_operation(PendingEditUiOperation::ApplyInspector);
-        return;
+    if (adjust_distance.has_value()) {
+        resolve_inspector_z_rebase(*adjust_distance);
     }
 
     bool cancel_distance_resolution = false;

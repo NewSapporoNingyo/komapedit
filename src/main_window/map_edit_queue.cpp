@@ -378,10 +378,12 @@ void App::poll_map_edit_queue() {
         }
         intent.step = edit_step(pending_edit_changes_, ledger);
         if ((action == MapEditAction::Undo || action == MapEditAction::Redo) && inspector_.open) {
-            const auto selected = std::find_if(intent.step.begin(), intent.step.end(),
-                [&](const auto& item) { return item.id == inspector_.edit_id; });
-            if (selected != intent.step.end() &&
-                (!selected->after || selected->after->operation != "delete")) {
+            const auto selected = ledger.find(inspector_.edit_id);
+            const auto& owned_ids = inspector_.owned_edit_ids;
+            if ((selected == ledger.end() || selected->second.operation != "delete") &&
+                std::any_of(intent.step.begin(), intent.step.end(), [&](const auto& item) {
+                    return std::find(owned_ids.begin(), owned_ids.end(), item.id) != owned_ids.end();
+                })) {
                 intent.inspector = MapElementInspectorRequest{inspector_.edit_id, inspector_.row_kind};
             }
         }
@@ -421,7 +423,7 @@ void App::poll_map_edit_queue() {
     }
     if (queued_document_save_ && !hot_edit_gesture_active_) {
         flush_hot_edit(true);
-        if (map_edit_queue_.empty()) {
+        if (map_edit_queue_.empty() && !inspector_.pending_z_rebase) {
             start_map_commit(*queued_document_save_ != PendingEditUiOperation::SaveAndResolveClose);
         }
     }

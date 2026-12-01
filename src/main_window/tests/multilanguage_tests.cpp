@@ -57,7 +57,7 @@ std::multiset<std::string> placeholders(std::string_view text) {
 }
 
 bool complete_translations(const Translation& translation) {
-    constexpr std::size_t expected_key_count = 614;
+    constexpr std::size_t expected_key_count = 616;
     struct LanguageTable {
         const char* name;
         Language language;
@@ -106,6 +106,8 @@ bool complete_translations(const Translation& translation) {
 int main() {
     const Translation translation;
     bool ok = complete_translations(translation);
+    ok = expect_value(translation.zh, "button.yes", "是") && ok;
+    ok = expect_value(translation.zh, "button.no", "否") && ok;
     ok = expect_value(translation.ko, "menu.lang", "언어") && ok;
     ok = expect_value(translation.ko, "button.save", "저장") && ok;
     ok = expect_value(translation.ko, "button.apply", "적용") && ok;

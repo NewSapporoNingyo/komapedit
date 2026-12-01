@@ -1381,7 +1381,8 @@ struct MapElementInspectorState {
     bool source_zero_offset_method = false;
     bool coordinate_offsets_enabled = false;
     bool coordinate_offset_discard_prompt_requested = false;
-    bool z_rebase_prompt_requested = false;
+    double reviewed_z_offset = 0.0;
+    std::optional<double> pending_z_rebase;
     bool source_signal_short_form = false;
     bool signal_full_form_conversion_draft = false;
     bool signal_full_form_prompt_requested = false;
@@ -2152,7 +2153,6 @@ private:
     std::string program_status_elapsed_suffix_;
     enum class PendingEditUiOperation {
         None,
-        ApplyInspector,
         ApplyPlanAlignment,
         ApplyNewElement,
         ApplyOtherTrackRename,
@@ -2194,6 +2194,7 @@ private:
         std::set<std::string> kinds;
         bool full = false;
         bool alignment = false;
+        bool repeater_links = false;
     };
     class MapEditLogCapture {
     public:
@@ -2206,6 +2207,7 @@ private:
         MapHandle handle;
         std::shared_ptr<const KvEditReportSnapshot> report;
         std::optional<MapModel> model;
+        std::vector<TableRow> repeater_rows;
         std::optional<std::vector<TableRow>> signal_aspects;
         std::optional<std::vector<TableRow>> creator_messages;
         std::vector<std::string> logs;
@@ -2743,6 +2745,7 @@ private:
     void discard_edit_drafts();
     bool revert_all_pending_edits();
     void apply_inspector_changes();
+    void resolve_inspector_z_rebase(bool adjust_distance);
     bool apply_lighting_changes(const std::string& target = {});
     void sync_lighting_edit_state();
     bool has_unsaved_edit_state() const;
@@ -3159,6 +3162,7 @@ bool new_file_resource_list_is_already_referenced(
     const std::map<std::string, MapElementPendingChange>& changes,
     NewFileKind kind);
 const char* resource_list_name_translation_key(ResourceListKind kind);
+std::vector<TableRow> hydrate_repeater_rows(const KvMapSnapshot& snapshot);
 std::vector<TableRow> hydrate_signal_aspect_rows(const KvMapSnapshot& snapshot);
 void bind_station_position_edit_ids(MapModel& model);
 void rebuild_speed_limit_runtime_cache(MapModel& model);

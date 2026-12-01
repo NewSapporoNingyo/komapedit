@@ -433,18 +433,27 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
         require_benchmark(!fs::exists(fixture_path), "refresh fixture already exists");
         const std::string fixture_text = "BveTs Map 2.02:utf-8\r\n0;\r\nCurve.SetGauge(1.435);\r\n"
             "Curve.Begin(300);\r\nGradient.Begin(0);\r\n100;\r\nCurve.End();\r\n"
-            "300;\r\n300;\r\n400;\r\nDrawDistance.Change(500);\r\n500;\r\n";
+            "300;\r\n300;\r\n400;\r\nDrawDistance.Change(500);\r\n500;\r\n"
+            "Structure.Load('komapedit-placement-models.csv');\r\n"
+            "600;\r\nRepeater['span'].Begin('0',0,0,7.25,0,0,0,0,0,10,'pole');\r\n"
+            "605;\r\nRepeater['other'].Begin0('0',0,0,10,'pole');\r\n611;\r\n"
+            "615;\r\nRepeater['other'].End();\r\n640;\r\nRepeater['span'].End();\r\n650;\r\n"
+            "693;\r\n700;\r\nStructure['pole'].Put('0',0,0,1,0,0,0,0,0);\r\n800;\r\n";
         {
             std::ofstream fixture(fixture_path, std::ios::binary);
             fixture << fixture_text;
             require_benchmark(static_cast<bool>(fixture), "refresh fixture creation failed");
+            std::ofstream models(copy.root() / "komapedit-placement-models.csv", std::ios::binary);
+            models << "BveTs Structure List 2.00:utf-8\r\npole,komapedit-placement-pole.obj\r\n";
+            std::ofstream pole(copy.root() / "komapedit-placement-pole.obj", std::ios::binary);
+            pole << "v -0.5 0 0\nv 0.5 0 0\nv 0 3 0\nf 1 2 3\n";
         }
         const std::string fixture_name = wide_to_utf8(fixture_path.wstring());
         LoadResult fixture_load = load_map_worker(fixture_name, options.unit_distance,
             false, 0, 0, options.unit_distance, LoadModelOptions{true});
         require_benchmark(fixture_load.ok, "refresh fixture load failed");
         UserSettings fixture_settings;
-        App fixture_app(nullptr, fixture_settings, 1.0f, false, false);
+        App fixture_app(device, fixture_settings, 1.0f, false, false);
         fixture_app.adopt_headless_map(fixture_load, options.unit_distance);
         const auto fixture_check = [&](bool condition, const char* message) {
             if (!condition) {
@@ -648,6 +657,155 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
             benchmark_bytes(fixture_path).find("Curve.Begin(460)") != std::string::npos,
             "Save retry after launch failure failed");
         *out << "hot_edit_queue_contract=PASS debounce history branch validation mileage save_wait save_failure generation launch_retry\n";
+
+        if (options.scene) {
+            const std::string before_placement_edits = benchmark_bytes(fixture_path);
+            const std::string repeater = fixture_app.model_.repeaters.front().edit_id;
+            const std::string structure = fixture_app.model_.structures.front().edit_id;
+            ImGui::NewFrame();
+            fixture_app.start_scene_preview();
+            ImGui::EndFrame();
+            auto& canvas = *fixture_app.scene_preview_canvas_;
+            fixture_check(canvas.has_scene() && !fixture_app.scene_preview_dirty_ &&
+                          canvas.jump_scene_camera_to_distance(590.0),
+                          "placement fixture scene could not start");
+            const auto render_scene = [&] {
+                ImGui::NewFrame();
+                ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
+                ImGui::Begin("PlacementEditContract", nullptr, ImGuiWindowFlags_NoSavedSettings);
+                canvas.render_scene_preview(ImVec2(1260, 680));
+                ImGui::End();
+                ImGui::EndFrame();
+            };
+            const auto warmed = warm_headless_scene(std::chrono::steady_clock::now(), render_scene,
+                [&] { return !canvas.scene_stats().loading; });
+            fixture_check(warmed.completed && canvas.scene_stats().model_ready_count == 1,
+                          "placement fixture model could not load");
+            const auto drag_z = [&](Canvas3DSceneEditKind kind, double value,
+                                    Canvas3DSceneDragTarget target = Canvas3DSceneDragTarget::Placement) {
+                Canvas3DPlacementDragUpdate drag;
+                drag.kind = kind;
+                drag.edit_id = fixture_app.inspector_.edit_id;
+                drag.target = target;
+                drag.axis = Canvas3DSceneDragAxis::Z;
+                drag.z = value;
+                drag.repeater_end_distance = value;
+                drag.phase = Canvas3DSceneDragPhase::Begin;
+                fixture_app.apply_scene_placement_drag_update(drag);
+                drag.phase = Canvas3DSceneDragPhase::Finish;
+                fixture_app.apply_scene_placement_drag_update(drag);
+                fixture_app.flush_hot_edit(false);
+            };
+            const auto publish = [&] {
+                fixture_app.flush_hot_edit(false);
+                drain_queue();
+                fixture_check(!fixture_app.blocked_map_edit_ &&
+                    fixture_app.failed_map_edit_origins_.empty() &&
+                    !fixture_app.inspector_.pending_z_rebase, "placement edit did not publish");
+                fixture_app.sync_scene_placement_edit_from_inspector();
+                render_scene();
+                fixture_app.process_pending_element_inspector();
+            };
+            const auto check_repeater = [&](double begin, double end, double z, size_t count) {
+                const auto& model = fixture_app.model_;
+                const auto link = std::find_if(model.repeater_links.segments.begin(),
+                    model.repeater_links.segments.end(), [&](const auto& segment) {
+                        return model.repeaters[segment.begin_source_index].edit_id == repeater;
+                    });
+                fixture_check(link != model.repeater_links.segments.end(), "Repeater Begin lost its identity");
+                const auto& row = model.repeaters[link->begin_source_index];
+                auto target = scene_edit_target_from_row(row, Canvas3DSceneEditKind::Repeater);
+                target.has_repeater_end_distance = true;
+                target.repeater_end_distance = end;
+                fixture_check(link->begin_distance == begin && link->end_distance == end &&
+                    target.distance == begin && target.z == z &&
+                    fixture_app.repeater_row_visible_.at(link->display_index - 1) == 1 &&
+                    canvas.scene_stats().instance_count == count + 2 &&
+                    canvas.debug_check_scene_edit_target(target), "published Repeater scene differs from the edit");
+            };
+            const auto check_structure = [&](double distance, double z) {
+                const auto& row = fixture_app.model_.structures.front();
+                const auto target = scene_edit_target_from_row(row, Canvas3DSceneEditKind::Structure);
+                fixture_check(row.edit_id == structure && target.distance == distance && target.z == z &&
+                    canvas.debug_check_scene_edit_target(target), "published Structure scene differs from the edit");
+            };
+            const auto repeater_kind = Canvas3DSceneEditKind::Repeater;
+            const auto structure_kind = Canvas3DSceneEditKind::Structure;
+            const auto end_drag = Canvas3DSceneDragTarget::RepeaterEndDistance;
+            fixture_check(fixture_app.open_element_inspector(repeater, "repeater"), "Repeater Inspector did not open");
+            fixture_app.repeater_row_visible_ = {1, 0};
+            drag_z(repeater_kind, 650.0, end_drag);
+            publish();
+            check_repeater(600.0, 650.0, 7.25, 5);
+            fixture_check(fixture_app.pending_edit_changes_.size() == 1 &&
+                fixture_app.pending_edit_changes_.count(repeater) == 0,
+                "End drag edited the Begin statement");
+            fixture_app.request_map_history_action(MapEditAction::Undo);
+            publish();
+            check_repeater(600.0, 640.0, 7.25, 4);
+            fixture_app.request_map_history_action(MapEditAction::Redo);
+            publish();
+            check_repeater(600.0, 650.0, 7.25, 5);
+
+            drag_z(repeater_kind, -6.25);
+            fixture_check(fixture_app.inspector_.pending_z_rebase == -6.25, "Repeater Z prompt did not open");
+            fixture_app.resolve_inspector_z_rebase(false);
+            publish();
+            check_repeater(600.0, 650.0, -6.25, 5);
+            fixture_check(fixture_app.map_edit_history_cursor_ == 2, "Repeater No added more than one edit");
+            drag_z(repeater_kind, 640.0, end_drag);
+            publish();
+            check_repeater(600.0, 640.0, -6.25, 4);
+            fixture_app.request_map_history_action(MapEditAction::Revert);
+            publish();
+            check_repeater(600.0, 640.0, 7.25, 4);
+
+            drag_z(repeater_kind, 11.375);
+            fixture_check(fixture_app.inspector_.pending_z_rebase == 11.375, "Repeater rebase prompt did not open");
+            fixture_app.resolve_inspector_z_rebase(true);
+            publish();
+            check_repeater(611.0, 640.0, 0.375, 3);
+            fixture_check(fixture_app.map_edit_history_cursor_ == 1, "Repeater Yes added more than one edit");
+            fixture_app.request_map_history_action(MapEditAction::Undo);
+            publish();
+            check_repeater(600.0, 640.0, 7.25, 4);
+            fixture_app.request_map_history_action(MapEditAction::Redo);
+            publish();
+            check_repeater(611.0, 640.0, 0.375, 3);
+
+            fixture_check(fixture_app.open_element_inspector(structure, "structure.put"), "Structure Inspector did not open");
+            drag_z(structure_kind, 5.0);
+            publish();
+            check_structure(700.0, 5.0);
+            drag_z(structure_kind, -5.0);
+            publish();
+            check_structure(700.0, -5.0);
+            drag_z(structure_kind, 8.625);
+            fixture_check(fixture_app.inspector_.pending_z_rebase == 8.625, "Structure Z prompt did not open");
+            fixture_app.resolve_inspector_z_rebase(false);
+            publish();
+            check_structure(700.0, 8.625);
+
+            drag_z(structure_kind, -7.625);
+            fixture_check(fixture_app.inspector_.pending_z_rebase == -7.625, "Structure rebase prompt did not open");
+            fixture_app.queued_document_save_ = PendingEditUiOperation::Save;
+            fixture_app.poll_map_edit_queue();
+            fixture_check(fixture_app.queued_document_save_ && !fixture_app.map_commit_running_ &&
+                benchmark_bytes(fixture_path) == before_placement_edits, "pending Z choice did not hold Save");
+            fixture_app.resolve_inspector_z_rebase(true);
+            publish();
+            check_structure(693.0, -0.625);
+            auto reloaded = load_map_worker(fixture_name, options.unit_distance, false, 0, 0,
+                options.unit_distance, LoadModelOptions{true});
+            const auto& saved_span = reloaded.model.repeater_links.segments.at(1);
+            fixture_check(reloaded.ok && fixture_app.pending_edit_changes_.empty() &&
+                saved_span.begin_distance == 611.0 && saved_span.end_distance == 640.0 &&
+                table_cell_number(reloaded.model.repeaters[saved_span.begin_source_index], "z") == 0.375 &&
+                table_cell_number(reloaded.model.structures.front(), "distance") == 693.0 &&
+                table_cell_number(reloaded.model.structures.front(), "z") == -0.625,
+                "saved placement edits did not survive Reload");
+            *out << "placement_z_rebase_contract=PASS end_only yes no threshold scene undo redo revert save_wait reload\n";
+        }
         };
         if (options.ui_frames) {
             for (int iteration = 0; iteration < options.repeat; ++iteration) run(options.path, nullptr, iteration);

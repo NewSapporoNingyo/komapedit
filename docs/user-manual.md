@@ -433,6 +433,7 @@ Open `Properties/Edit` and drag a supported object's gizmo. Release it to submit
   The three rings share a radius. A tilted ring shows its near arc, and a ring facing the camera shows the full circle. At a crossing, the highlighted arc is the one the mouse will drag. If the red and green rings coincide, each occupies half of the visible arc.
 - For `Sound3D[soundKey].Put(x, y)`, X/Y adjust the relative position in 0.001 m steps, and Z adjusts mileage in whole meters.
 - `Structure.Put0` and `Repeater.Begin0` use Z to adjust mileage in whole meters. Add coordinate offsets in `Properties/Edit` to enable translation and rotation. For short-form `Signal.Put`, edit an extended field and confirm the full-form conversion to enable rotation.
+- After editing the Z offset of `Structure.Put` or `Repeater.Begin`, a prompt opens when the resulting offset exceeds 5 m in either direction. **Yes** adds the whole-meter portion of the offset to the mileage and keeps the remainder in Z. **No** keeps the mileage and the full offset. Both choices apply the edit to the preview.
 - A Repeater with an explicit End provides a Z axis at its end position to adjust the end mileage in whole meters.
 - `Structure.PutBetween` uses a Z axis to change whole-meter mileage and recalculates the deformed model live.
 

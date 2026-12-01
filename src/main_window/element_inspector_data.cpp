@@ -1763,6 +1763,9 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
         }
     }
 
+    if (next.row_kind == "structure.put" || next.row_kind == "repeater") {
+        next.reviewed_z_offset = truncate_gui_thousandths(table_cell_number(*row, "z"));
+    }
     const auto failed = failed_inspector_drafts_.find(edit_id);
     if (failed != failed_inspector_drafts_.end()) {
         for (auto& field : next.fields) {
@@ -1771,6 +1774,7 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
         }
         next.coordinate_offsets_enabled = failed->second.coordinate_offsets_enabled;
         next.signal_full_form_conversion_draft = failed->second.signal_full_form_conversion_draft;
+        next.reviewed_z_offset = failed->second.reviewed_z_offset;
     }
     inspector_ = std::move(next);
     inspector_.expected_source_hash =
@@ -1835,6 +1839,7 @@ bool App::sync_scene_placement_edit_from_inspector() {
     const bool repeater_target = inspector_.row_kind == "repeater";
     const bool sound3d_target = inspector_.row_kind == "mapSound3D.put";
     if (!scene_preview_started_ || !scene_preview_canvas_ || !inspector_.open ||
+        (pending_inspector_request_ && pending_inspector_request_->edit_id == inspector_.edit_id) ||
         (!structure_target && !structure_between_target && !signal_target &&
          !repeater_target && !sound3d_target)) {
         clear_scene_placement_edit_target();
@@ -2060,11 +2065,26 @@ void App::apply_scene_placement_drag_update(const Canvas3DPlacementDragUpdate& u
     }
 }
 
+void App::resolve_inspector_z_rebase(bool adjust_distance) {
+    const double z = *inspector_.pending_z_rebase;
+    if (adjust_distance) {
+        auto& distance_field = *find_inspector_field(inspector_, "distance");
+        auto& z_field = *find_inspector_field(inspector_, "z");
+        const double distance = std::stod(edit_field_buffer_text(distance_field));
+        const double whole_meters = std::trunc(z);
+        set_edit_field_buffer(distance_field, format_double(distance + whole_meters, 12));
+        set_edit_field_buffer(z_field, format_gui_transform_number(z - whole_meters));
+    }
+    inspector_.reviewed_z_offset = z;
+    inspector_.pending_z_rebase.reset();
+    stage_inspector_hot_edit(true);
+}
+
 void App::apply_inspector_changes() {
     EditTimingScope operation(*this, "apply");
     GuiTiming::Stage timing(kme::timing::GuiStage::InspectorPrepareApply);
     if (!edit_actions_available()) return;
-    if (!inspector_.open || inspector_.edit_id.empty()) return;
+    if (!inspector_.open || inspector_.edit_id.empty() || inspector_.pending_z_rebase) return;
     if (live_map_edits_) {
         failed_map_edit_origins_.insert(inspector_.edit_id);
         failed_inspector_drafts_[inspector_.edit_id] = inspector_;
@@ -2231,15 +2251,21 @@ void App::apply_inspector_changes() {
         change.field_changes["form"] = "full";
     }
 
-    if (coordinate_offset_inspector &&
-        inspector_.coordinate_offsets_enabled) {
-        const MapElementEditFieldState* z_field = find_inspector_field(inspector_, "z");
+    if (coordinate_offset_inspector) {
+        const auto& z_field = *find_inspector_field(inspector_, "z");
         double z_value = 0.0;
-        if (z_field && parse_gui_edit_number(edit_field_buffer_text(*z_field), &z_value) &&
-            std::abs(truncate_gui_thousandths(z_value)) > 5.0) {
-            inspector_.z_rebase_prompt_requested = true;
+        if (!parse_gui_edit_number(edit_field_buffer_text(z_field), &z_value)) {
+            set_program_status("status.edit.invalid_number");
             return;
         }
+        z_value = truncate_gui_thousandths(z_value);
+        if (inspector_.coordinate_offsets_enabled && z_value != inspector_.reviewed_z_offset &&
+            std::abs(z_value) > 5.0) {
+            inspector_.pending_z_rebase = z_value;
+            wake_main_window();
+            return;
+        }
+        inspector_.reviewed_z_offset = z_value;
     }
 
     // Editing a row that was created by an unfinished insert must merge into

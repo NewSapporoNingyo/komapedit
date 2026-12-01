@@ -128,16 +128,11 @@ void App::finish_edit_timing() noexcept {
 void App::request_edit_ui_operation(PendingEditUiOperation operation) {
     if (operation == PendingEditUiOperation::None || edit_ui_operation_pending()) return;
 
-    const bool apply_operation = operation == PendingEditUiOperation::ApplyInspector ||
-        operation == PendingEditUiOperation::ApplyPlanAlignment ||
+    const bool apply_operation = operation == PendingEditUiOperation::ApplyPlanAlignment ||
         operation == PendingEditUiOperation::ApplyNewElement ||
         operation == PendingEditUiOperation::ApplyCreatorMessages ||
         operation == PendingEditUiOperation::ApplyOtherTrackRename;
     if (apply_operation && !edit_actions_available()) return;
-    if (operation == PendingEditUiOperation::ApplyInspector &&
-        (!inspector_.open || inspector_.edit_id.empty())) {
-        return;
-    }
     if (operation == PendingEditUiOperation::ApplyNewElement && !new_element_wizard_.open) {
         return;
     }
@@ -178,9 +173,6 @@ void App::process_pending_edit_ui_operation() {
     pending_edit_ui_operation_ = PendingEditUiOperationState{};
 
     switch (pending.operation) {
-    case PendingEditUiOperation::ApplyInspector:
-        apply_inspector_changes();
-        break;
     case PendingEditUiOperation::ApplyPlanAlignment:
         apply_plan_alignment_drafts();
         break;
@@ -358,7 +350,7 @@ std::string App::current_document_entry_path() const {
 bool App::has_unsaved_edit_state() const {
     return has_pending_edits() || has_unapplied_editable_list_drafts() ||
         has_scenario_unsaved_changes() || plan_alignment_->dirty() ||
-        map_edit_queue_busy() || !failed_map_edit_origins_.empty();
+        map_edit_queue_busy() || inspector_.pending_z_rebase || !failed_map_edit_origins_.empty();
 }
 
 bool App::row_has_pending_edit(const std::string& edit_id) const {
@@ -758,15 +750,7 @@ void App::refresh_local_preview_after_edits(
                 affects_scene_dynamic = true;
             }
         } else if (row_kind == "repeater") {
-            const auto pending = pending_edit_changes_.find(edit_id);
-            const bool position_only = pending != pending_edit_changes_.end() &&
-                !pending->second.field_changes.empty() &&
-                std::all_of(pending->second.field_changes.begin(),
-                            pending->second.field_changes.end(),
-                            [](const auto& field) {
-                                return field.first == "x" || field.first == "y" || field.first == "z";
-                            });
-            if (!position_only || !update_scene_repeater_segment_from_model(edit_id)) {
+            if (edit_id.empty() || !update_scene_repeater_segment_from_model(edit_id)) {
                 affects_scene_dynamic = true;
             }
         }
@@ -1477,6 +1461,13 @@ void MapHandleDeleter::operator()(void* handle) const {
 
 App::MapEditRefresh App::map_edit_refresh(const MapEditStep& step) {
     MapEditRefresh refresh;
+    const auto field_value = [](const std::optional<MapElementPendingChange>& change,
+                                const char* key) -> std::optional<std::string_view> {
+        if (!change) return std::nullopt;
+        const auto found = change->field_changes.find(key);
+        if (found == change->field_changes.end()) return std::nullopt;
+        return found->second;
+    };
     for (const auto& item : step) {
         for (const auto* change : {&item.before, &item.after}) {
             if (!*change) continue;
@@ -1485,6 +1476,12 @@ App::MapEditRefresh App::map_edit_refresh(const MapEditStep& step) {
             refresh.full = refresh.full || entry.operation == "insert" ||
                 entry.operation == "delete" || entry.row_kind == "include" ||
                 entry.row_kind == "resourceList.load";
+        }
+        const auto& change = item.after ? *item.after : *item.before;
+        if (change.row_kind == "repeater") {
+            refresh.repeater_links = refresh.repeater_links ||
+                field_value(item.before, "distance") != field_value(item.after, "distance") ||
+                field_value(item.before, "repeaterKey") != field_value(item.after, "repeaterKey");
         }
     }
     refresh.alignment = refresh.kinds.count("curve") || refresh.kinds.count("gradient") ||
@@ -1511,7 +1508,8 @@ App::PreparedMapEdit App::prepare_map_edit(KvEditReplay* replay,
         timing.finish();
         const bool signal = refresh.kinds.count("signal.aspect") != 0;
         const bool messages = refresh.kinds.count("creator.message") != 0;
-        if (candidate && (refresh.full || refresh.alignment || signal || messages)) {
+        if (candidate && (refresh.full || refresh.alignment || refresh.repeater_links ||
+                          signal || messages)) {
             GuiTiming::Stage prepare(kme::timing::GuiStage::SnapshotGet);
             KvMapSnapshot snapshot{};
             if (!kv_get_map_snapshot(candidate, KV_MAP_SNAPSHOT_VERSION, &snapshot, sizeof(snapshot))) {
@@ -1524,6 +1522,7 @@ App::PreparedMapEdit App::prepare_map_edit(KvEditReplay* replay,
                 result.model = hydrate_map_snapshot(snapshot, path, 0.0);
                 normalize_station_preview_rows(*result.model);
             } else {
+                if (refresh.repeater_links) result.repeater_rows = hydrate_repeater_rows(snapshot);
                 if (signal) result.signal_aspects = hydrate_signal_aspect_rows(snapshot);
                 if (messages) result.creator_messages = hydrate_creator_message_rows(snapshot);
             }
@@ -1576,15 +1575,20 @@ bool App::publish_map_edit(ActiveMapEdit& edit, PreparedMapEdit& result) {
     };
     const auto uses_projection = [&](const std::string& kind) {
         return refresh.full || kind == "signal.aspect" || kind == "creator.message" ||
-            kind == "curve" || kind == "gradient" || kind == "otherTrack.change";
+            kind == "curve" || kind == "gradient" || kind == "otherTrack.change" ||
+            (kind == "repeater" && refresh.repeater_links);
     };
-    const auto needs_family_refresh = [](const MapElementPendingChange& change) {
+    const auto needs_family_refresh = [](const MapElementPendingChange& change,
+                                         const std::optional<MapElementPendingChange>& other) {
         return change.operation == "delete" ||
             (change.row_kind == "structure.put" && change.field_changes.count("structureKey")) ||
             (change.row_kind == "signal.put" && change.field_changes.count("signalAspectKey")) ||
             (change.row_kind == "repeater" &&
-                std::any_of(change.field_changes.begin(), change.field_changes.end(), [](const auto& field) {
-                    return field.first != "x" && field.first != "y" && field.first != "z";
+                std::any_of(change.field_changes.begin(), change.field_changes.end(), [&](const auto& field) {
+                    if (field.first == "x" || field.first == "y" || field.first == "z") return false;
+                    if (!other) return true;
+                    const auto previous = other->field_changes.find(field.first);
+                    return previous == other->field_changes.end() || previous->second != field.second;
                 }));
     };
     std::vector<std::pair<TableRow*, TableRow>> row_backups;
@@ -1596,8 +1600,8 @@ bool App::publish_map_edit(ActiveMapEdit& edit, PreparedMapEdit& result) {
             note_target(kind, {});
             continue;
         }
-        const bool family = (item.before && needs_family_refresh(*item.before)) ||
-                            (item.after && needs_family_refresh(*item.after));
+        const bool family = (item.before && needs_family_refresh(*item.before, item.after)) ||
+                            (item.after && needs_family_refresh(*item.after, item.before));
         note_target(kind, family ? std::string{} : item.id);
         auto& rows = *inspector_rows_for_kind(model_, kind);
         size_t index = 0;
@@ -1650,6 +1654,37 @@ bool App::publish_map_edit(ActiveMapEdit& edit, PreparedMapEdit& result) {
     } else {
         if (result.signal_aspects) model_.signal_aspects = std::move(*result.signal_aspects);
         if (result.creator_messages) model_.creator_messages = std::move(*result.creator_messages);
+    }
+    if (refresh.repeater_links && !refresh.full) {
+        const auto previous_rows = std::move(model_.repeaters);
+        std::unordered_map<std::string_view, size_t> previous_indices;
+        previous_indices.reserve(model_.repeater_links.segments.size());
+        for (const auto& segment : model_.repeater_links.segments) {
+            previous_indices.emplace(previous_rows[segment.begin_source_index].edit_id,
+                                     segment.display_index - 1);
+        }
+        if (result.model) {
+            model_.repeaters = std::move(result.model->repeaters);
+            model_.repeater_links = std::move(result.model->repeater_links);
+        } else {
+            model_.repeaters = std::move(result.repeater_rows);
+            model_.repeater_links = link_repeater_rows(model_.repeaters);
+        }
+        const auto previous_visibility = std::move(repeater_row_visible_);
+        repeater_row_visible_.assign(model_.repeater_links.segments.size(), 0);
+        const int previous_scroll = std::exchange(repeater_list_scroll_row_, -1);
+        const int previous_highlight = std::exchange(repeater_list_highlight_row_, -1);
+        for (const auto& segment : model_.repeater_links.segments) {
+            const auto previous = previous_indices.find(model_.repeaters[segment.begin_source_index].edit_id);
+            if (previous == previous_indices.end()) continue;
+            const size_t index = segment.display_index - 1;
+            const size_t old_index = previous->second;
+            if (old_index < previous_visibility.size()) {
+                repeater_row_visible_[index] = previous_visibility[old_index];
+            }
+            if (static_cast<int>(old_index) == previous_scroll) repeater_list_scroll_row_ = static_cast<int>(index);
+            if (static_cast<int>(old_index) == previous_highlight) repeater_list_highlight_row_ = static_cast<int>(index);
+        }
     }
     if (refresh.alignment) {
         for (const char* kind : {"curve", "gradient", "otherTrack.change"}) note_target(kind, {});

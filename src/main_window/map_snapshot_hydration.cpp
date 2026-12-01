@@ -376,6 +376,37 @@ static void hydrate_resource_list_comment(TableRow& row, const KvMapSnapshot& sn
     if (!comment.empty()) row.resource_comments.push_back(std::move(comment));
 }
 
+std::vector<TableRow> hydrate_repeater_rows(const KvMapSnapshot& snapshot) {
+    std::vector<TableRow> rows;
+    rows.reserve(static_cast<size_t>(snapshot.repeater_count));
+    for (std::uint64_t i = 0; i < snapshot.repeater_count; ++i) {
+        const KvRepeaterRow& input = snapshot.repeaters[i];
+        TableRow row;
+        put_map_common_event_cells(row, snapshot, input);
+        row.cells["method"] = map_snapshot_string(snapshot, input.method);
+        row.cells["repeaterKey"] = map_snapshot_value_text(snapshot, input.repeater_key);
+        row.cells["trackKey"] = map_snapshot_track_key_text(snapshot, input.track_key);
+        row.cells["x"] = format_double(input.x, 6); row.cells["y"] = format_double(input.y, 6);
+        row.cells["z"] = format_double(input.z, 6); row.cells["rx"] = format_double(input.rx, 6);
+        row.cells["ry"] = format_double(input.ry, 6); row.cells["rz"] = format_double(input.rz, 6);
+        row.cells["tilt"] = format_double(input.tilt, 6);
+        row.cells["span"] = format_double(input.span, 6);
+        row.cells["interval"] = format_double(input.interval, 6);
+        const auto* keys = snapshot_span(snapshot.values, snapshot.value_count,
+            input.structure_keys, "invalid Repeater structure key span");
+        std::vector<std::string> structure_keys;
+        structure_keys.reserve(static_cast<size_t>(input.structure_keys.count));
+        for (std::uint64_t key_index = 0; key_index < input.structure_keys.count; ++key_index) {
+            structure_keys.push_back(map_snapshot_value_text(
+                snapshot, keys[key_index]));
+        }
+        set_repeater_structure_keys(row, structure_keys);
+        apply_map_row_metadata(row, snapshot, input.metadata);
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
 std::vector<TableRow> hydrate_signal_aspect_rows(
     const KvMapSnapshot& snapshot) {
     std::vector<TableRow> rows;
@@ -1105,32 +1136,7 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
         (input.is_3d ? model.sound_3d_list : model.sound_list).push_back(
             std::move(row));
     }
-    model.repeaters.reserve(static_cast<size_t>(snapshot.repeater_count));
-    for (std::uint64_t i = 0; i < snapshot.repeater_count; ++i) {
-        const KvRepeaterRow& input = snapshot.repeaters[i];
-        TableRow row;
-        put_map_common_event_cells(row, snapshot, input);
-        row.cells["method"] = map_snapshot_string(snapshot, input.method);
-        row.cells["repeaterKey"] = map_snapshot_value_text(snapshot, input.repeater_key);
-        row.cells["trackKey"] = map_snapshot_track_key_text(snapshot, input.track_key);
-        row.cells["x"] = format_double(input.x, 6); row.cells["y"] = format_double(input.y, 6);
-        row.cells["z"] = format_double(input.z, 6); row.cells["rx"] = format_double(input.rx, 6);
-        row.cells["ry"] = format_double(input.ry, 6); row.cells["rz"] = format_double(input.rz, 6);
-        row.cells["tilt"] = format_double(input.tilt, 6);
-        row.cells["span"] = format_double(input.span, 6);
-        row.cells["interval"] = format_double(input.interval, 6);
-        const auto* keys = snapshot_span(snapshot.values, snapshot.value_count,
-            input.structure_keys, "invalid Repeater structure key span");
-        std::vector<std::string> structure_keys;
-        structure_keys.reserve(static_cast<size_t>(input.structure_keys.count));
-        for (std::uint64_t key_index = 0; key_index < input.structure_keys.count; ++key_index) {
-            structure_keys.push_back(map_snapshot_value_text(
-                snapshot, keys[key_index]));
-        }
-        set_repeater_structure_keys(row, structure_keys);
-        apply_map_row_metadata(row, snapshot, input.metadata);
-        model.repeaters.push_back(std::move(row));
-    }
+    model.repeaters = hydrate_repeater_rows(snapshot);
     model.signal_aspects =
         hydrate_signal_aspect_rows(snapshot);
     model.signals.reserve(static_cast<size_t>(snapshot.signal_put_count));
