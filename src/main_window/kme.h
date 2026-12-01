@@ -2427,6 +2427,7 @@ private:
         bool revert_all_edits_confirm = false;
         bool edit_mode_warning = false;
         bool resource_list_file_change_confirm = false;
+        std::string about_text;
     };
     enum class PendingReloadAction { None, MapAndModelPreview, GeometryOnly };
     enum class PendingCloseAction { None, DisableEditMode, ExitApplication };

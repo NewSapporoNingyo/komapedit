@@ -115,7 +115,7 @@ Signal markers in the Plan are controlled by the `Show` checkbox in each `Ground
 #### Language and Help
 
 - In `Language`, choose `English`, `日本語`, or `한국어` directly. The `中文` submenu offers `简体` for Simplified Chinese, `台湾繁體` for Traditional Chinese (Taiwan), and `香港繁體` for Traditional Chinese (Hong Kong). A checkmark identifies the active language. The selection is saved for the next launch.
-- `Help`: Opens the online documentation, issue-reporting page, or About window.
+- The `Help` menu opens the online documentation, issue-reporting page, or About window. The About version line shows the application version and, for builds from a Git worktree, the commit hash and branch recorded at build time.
 
 ### 3. Toolbar
 

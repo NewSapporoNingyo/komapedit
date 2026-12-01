@@ -55,6 +55,12 @@ Release 构建：
 .\build_release.bat
 ```
 
+### 构建版本信息
+
+应用版本由 [version.cpp](../src/main_window/version.cpp) 定义。在 Git 工作区构建时，CMake 会将 HEAD 的缩写提交哈希和分支名嵌入 EXE。分离 HEAD 使用 `detached` 作为分支标识。使用源码压缩包构建时显示应用版本。
+
+切换分支或提交后，用 `cmake --build build` 增量构建 Debug，或用 `cmake --build build_release` 增量构建 Release，即可更新「帮助 → 关于」中的版本行。
+
 ### 构建完成通知
 
 `build_dev.bat` 和 `build_release.bat` 在配置、编译、运行时文件检查及许可声明复制步骤完成后发送构建完成通知。

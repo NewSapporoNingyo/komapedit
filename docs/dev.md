@@ -55,6 +55,12 @@ Release build:
 .\build_release.bat
 ```
 
+### Build version information
+
+The application version is defined in [version.cpp](../src/main_window/version.cpp). Each EXE build from a Git worktree embeds the abbreviated HEAD commit and the branch name. A detached HEAD uses `detached` as the branch label. Builds from source archives display the application version alone.
+
+After switching branches or commits, run `cmake --build build` for Debug or `cmake --build build_release` for Release to refresh the version line in `Help → About`.
+
 ### Build completion notifications
 
 `build_dev.bat` and `build_release.bat` send a completion notification after configuration, compilation, runtime-file checks, and the license-notice copy step.

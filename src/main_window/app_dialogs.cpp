@@ -18,6 +18,7 @@
 #include "app_settings.h"
 #include "debug_headless.h"
 #include "touch_input.h"
+#include "version.h"
 
 #include "canvas3D.h"
 #include "maploader.h"
@@ -1316,13 +1317,17 @@ void App::render_popups() {
     }
 
     if (popups_.about) {
+        constexpr std::string_view version_token = "{version}";
+        popups_.about_text = tr("about.text");
+        popups_.about_text.replace(popups_.about_text.find(version_token), version_token.size(),
+                                   kme::version_with_build_info());
         ImGui::OpenPopup(tr("menu.about").c_str());
         popups_.about = false;
     }
     ImGui::SetNextWindowSize(ImVec2(560.0f, 0.0f), ImGuiCond_Appearing);
     if (ImGui::BeginPopupModal(tr("menu.about").c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 520.0f);
-        ImGui::TextUnformatted(tr("about.text").c_str());
+        ImGui::TextUnformatted(popups_.about_text.c_str());
         ImGui::PopTextWrapPos();
         if (ImGui::Button(tr("button.ok").c_str())) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();

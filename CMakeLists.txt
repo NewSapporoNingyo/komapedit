@@ -280,6 +280,21 @@ add_library(implot STATIC
 target_include_directories(implot PUBLIC ${IMPLOT_DIR})
 target_link_libraries(implot PUBLIC imgui)
 
+set(komapedit_git_header "${CMAKE_CURRENT_BINARY_DIR}/komapedit_git_build_info.h")
+add_custom_target(komapedit_git_build_info
+    COMMAND "${CMAKE_COMMAND}"
+        "-DKOMAPEDIT_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+        "-DKOMAPEDIT_GIT_HEADER=${komapedit_git_header}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerateGitBuildInfo.cmake"
+    BYPRODUCTS "${komapedit_git_header}"
+    COMMENT "Checking komapedit Git build information"
+    VERBATIM
+)
+set_source_files_properties(src/main_window/version.cpp PROPERTIES
+    INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}"
+    OBJECT_DEPENDS "${komapedit_git_header}"
+)
+
 add_executable(komapedit
     src/main_window/gui_kme.cpp
     src/main_window/win32_dx11_bootstrap.cpp
@@ -298,6 +313,7 @@ add_executable(komapedit
     src/main_window/new_element_wizard.cpp
     src/main_window/new_project.cpp
     src/main_window/app_dialogs.cpp
+    src/main_window/version.cpp
     src/main_window/ui_elements.cpp
     src/main_window/scene_preview_lifecycle.cpp
     src/main_window/app_settings.cpp
@@ -357,7 +373,7 @@ if(KOMAPEDIT_DEBUG_BUILD)
         src/table/datatable_benchmark.cpp
     )
 endif()
-add_dependencies(komapedit maploader model_loader)
+add_dependencies(komapedit maploader model_loader komapedit_git_build_info)
 set_target_properties(komapedit PROPERTIES
     WIN32_EXECUTABLE TRUE
     RUNTIME_OUTPUT_DIRECTORY "${KOMAPEDIT_RUNTIME_OUTPUT_DIRECTORY}"
