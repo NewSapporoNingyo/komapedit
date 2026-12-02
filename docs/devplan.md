@@ -236,7 +236,7 @@ Debug 和 Release 均通过六语空白界面验收。在独立工作区切换�
 
 候选库 DirectXTK ScreenGrab（MIT）负责 Direct3D 11 纹理读回和 WIC 编码。MinGW 安装前将 Windows SDK 的 `fxc.exe` 所在目录加入 `PATH`。执行 `vcpkg install directxtk:<triplet>`，使用 `find_package(directxtk CONFIG REQUIRED)`，在 `komapedit` 中私有链接 `Microsoft::DirectXTK`。 [ScreenGrab 文档](https://github.com/microsoft/DirectXTK/wiki/ScreenGrab) · [vcpkg 安装配方](https://github.com/microsoft/vcpkg/blob/master/ports/directxtk/portfile.cmake)
 
-1. 在五种视图提供「导出 PNG」操作和六语文案。按当前构图和画布的实际像素尺寸导出，输出范围以画布为界，保留视图使用的背景、坐标轴和已启用的常驻标注。
+1. 在顶部菜单“文件”中新增“导出图像”选项，在其中的二级菜单中提供导出5种画布的选项和六语文案。按当前构图和画布的实际像素尺寸导出，输出范围以画布为界，保留视图使用的背景、坐标轴和已启用的常驻标注。
 2. 从 2D 视图复用 ImGui／ImPlot 绘制，从 3D 视图复用渲染目标和画布内标注的合成。完成指定视图的数据和模型加载后，将画布合成到离屏渲染目标。验证候选库后用 `DirectX::SaveWICTextureToFile` 将该目标写成 PNG。
 3. 离屏导出接收视图、输出路径及像素尺寸。2D 平面图用里程和比例定位，两种图表用中心里程和可见里程跨度定位。3D 场景按线路里程和相机视场角取景，模型预览按模型路径或布景资源键定位并指定观察角度和缩放。该接口供 [S12](#s12) 复用。
 
