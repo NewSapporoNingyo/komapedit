@@ -453,6 +453,17 @@ target_link_libraries(komapedit PRIVATE
     gdi32
 )
 
+add_executable(kme-cli
+    src/main_window/cli_launcher.cpp
+    src/main_window/runtime_paths.cpp
+)
+add_dependencies(kme-cli komapedit)
+set_target_properties(kme-cli PROPERTIES
+    WIN32_EXECUTABLE FALSE
+    RUNTIME_OUTPUT_DIRECTORY "${KOMAPEDIT_RUNTIME_OUTPUT_DIRECTORY}"
+)
+target_compile_definitions(kme-cli PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+
 foreach(komapedit_owned_target IN ITEMS
         kme_text_decoder
         kme_own_track_geometry
@@ -462,7 +473,8 @@ foreach(komapedit_owned_target IN ITEMS
         multilanguage_tests
         canvas3d_camera_tests
         route_value_sampling_tests
-        komapedit)
+        komapedit
+        kme-cli)
     if(TARGET ${komapedit_owned_target})
         komapedit_enable_strict_warnings(${komapedit_owned_target})
     endif()

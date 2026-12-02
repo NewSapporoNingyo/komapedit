@@ -12,7 +12,9 @@ The application has three runtime components:
 
 - `maploader.dll`: parses maps and lists, handles Include and encodings, generates own-track and other-track geometry, and owns versioned typed map/edit snapshots.
 - `model_loader.dll`: reads Structure meshes, materials, and textures through Assimp and exposes the data through a C ABI.
-- `komapedit.exe`: provides the Win32/DirectX 11 GUI, tables, 2D plots, 3D previews, and editing workflows.
+- `komapedit.exe` provides the Win32/DirectX 11 GUI, tables, 2D plots, 3D previews, and command-line editing workflows.
+
+The console launcher `kme-cli.exe` starts the adjacent `komapedit.exe` with `--cli`, forwards its arguments and standard streams, waits for the process, and returns its exit code.
 
 Implemented behavior is defined by the source and user guide. Pending work is listed in [`TODO.md`](../TODO.md), and completed work in [`TODO_done.md`](TODO_done.md).
 
@@ -54,9 +56,9 @@ Release build:
 
 ### Build version information
 
-The application version is defined in [version.cpp](../src/main_window/version.cpp). Each EXE build from a Git worktree embeds the abbreviated HEAD commit and the branch name. A detached HEAD uses `detached` as the branch label. Builds from source archives display the application version alone.
+The version module defines the application version. A `komapedit.exe` build from a Git worktree embeds the abbreviated HEAD commit and branch name. A detached HEAD uses `detached` as the branch label. Builds from source archives display the application version alone. [Version module](../src/main_window/version.cpp)
 
-After switching branches or commits, run `cmake --build build` for Debug or `cmake --build build_release` for Release to refresh the version line in `Help → About`.
+After switching branches or commits, run `cmake --build build` for Debug or `cmake --build build_release` for Release to refresh the version line in `Help → About` and the CLI banner.
 
 ### Build completion notifications
 
@@ -100,7 +102,7 @@ Test executables and headless implementations are compiled only in Debug: `build
 Runtime output layout:
 
 - Debug uses `build\`; Release uses `build_release\`.
-- The output root contains `komapedit.exe`, `LICENSE`, `NOTICE`, and `THIRD_PARTY_NOTICES.md`.
+- The output root contains `komapedit.exe`, `kme-cli.exe`, `LICENSE`, `NOTICE`, and `THIRD_PARTY_NOTICES.md`.
 - `bin\` contains `maploader.dll`, `model_loader.dll`, Assimp, and copied runtime DLLs.
 - `settings\` contains the generated `settings.ini`, `history.ini`, and `imgui.ini`.
 - Build and distribution-cleanup scripts stop immediately if obsolete INI files or DLLs exist in the output root and ask the user to handle them manually.
@@ -745,11 +747,16 @@ Edit timing uses the steady clock in `operation_timing.h`. GUI and maploader rec
 
 Select checks by affected component and record build, contract-test, headless, and manual UI results separately. For disk writeback, compare after Save and reload; assess visual interactions such as rendering, menus, dialogs, and dragging manually.
 
-Daily commands use the standard streams. For Debug reports in PowerShell, launch `--cli debug <command>` with `Start-Process -NoNewWindow -Wait -PassThru`, and use `--headless-output` to write the diagnostic report to a file.
+Run `kme-cli.exe debug <command>` from a Debug build in PowerShell or Command Prompt. Add `--headless-output` to write the diagnostic report to a file.
 
 Pass the file path to every Debug command that loads a Map or Scenario.
 
-Run `python tests/cli_contract.py build/komapedit.exe` and repeat with `build_release/komapedit.exe` to verify serial CLI sessions and one-shot commands. The test creates temporary UTF-8 and Shift-JIS fixtures. It covers named fields, grouped edits, all five resource lists, Scenario drafts, and external-file conflicts. The user manual documents the supported daily command syntax. [Command-line guide](user-manual.md#command-line)
+Run the CLI contract in Windows PowerShell 5.1 or later. The test verifies argument forwarding, redirection and exit codes, and uses temporary UTF-8 and Shift-JIS fixtures to cover grouped edits, all five resource lists, Scenario drafts, and external-file conflicts. [Command-line guide](user-manual.md#command-line)
+
+```powershell
+powershell.exe -NoProfile -File .\tests\cli_contract.ps1 -Executable .\build\kme-cli.exe
+powershell.exe -NoProfile -File .\tests\cli_contract.ps1 -Executable .\build_release\kme-cli.exe
+```
 
 Win32 tries hardware device creation first and uses WARP when creation returns `DXGI_ERROR_UNSUPPORTED`. Debug headless uses process-wide `SetErrorMode` to suppress system error dialogs. Persistence contracts use isolated INI directories.
 
@@ -760,7 +767,7 @@ Win32 tries hardware device creation first and uses WARP when creation returns `
 Run the Debug validation with a real map that has stations and a readable X-format Structure model. Supply an existing output directory for the decoded-image, model-selector, and write-failure checks.
 
 ```bat
-build\komapedit.exe --cli debug canvas-export <map-path> --output-dir <existing-directory> --headless-output build\canvas-export.txt
+build\kme-cli.exe debug canvas-export <map-path> --output-dir <existing-directory> --headless-output build\canvas-export.txt
 ```
 
 ### Performance benchmarks
@@ -769,11 +776,11 @@ Use the same route, parameters, build type, and load profile for before/after co
 
 #### Scene and loader
 
-`--cli debug scene3d-bench` defaults to 300 fixed-camera frames, 25 m sampling, a 100 m rear/1200 m forward window, and a 16.67 ms CPU-frame p95 limit. `--interaction moving` advances 2 m per frame with normal end clamping. Timing starts after model loading and five warm-up frames; reports include the adapter, workload, slowest frames, and visible-instance fingerprints.
+`kme-cli.exe debug scene3d-bench` defaults to 300 fixed-camera frames, 25 m sampling, a 100 m rear/1200 m forward window, and a 16.67 ms CPU-frame p95 limit. `--interaction moving` advances 2 m per frame with normal end clamping. Timing starts after model loading and five warm-up frames; reports include the adapter, workload, slowest frames, and visible-instance fingerprints.
 
 `--profile-stages` records nested CPU stages and asynchronous GPU timestamps. Queries are preallocated and read across frames; only valid, ready samples count. GPU intervals include command gaps, and CPU parent stages include their children. Stage data locates bottlenecks; whole-frame CPU p95 determines acceptance.
 
-After timing, scene contracts compare double-precision instance fingerprints, pixels, and picking between direct computation and cached paths. Cases cover camera movement and rotation, chunk jumps and returns, window changes, fog, and track guides. The contracts also render the model preview reference grid and exercise PutBetween worker recovery with a loaded route model when available. `--cli debug scene-loader-contract` uses temporary models and headless D3D to check:
+After timing, scene contracts compare double-precision instance fingerprints, pixels, and picking between direct computation and cached paths. Cases cover camera movement and rotation, chunk jumps and returns, window changes, fog, and track guides. The contracts also render the model preview reference grid and exercise PutBetween worker recovery with a loaded route model when available. `kme-cli.exe debug scene-loader-contract` uses temporary models and headless D3D to check:
 
 - Repeater distance/model sequences, typed-list hydration, Include order, missing entries, zero-length segments, geometry jump anchors, tilt/span, invalid intervals, edit/restore invalidation, track replacement, and cache budgets.
 - Model-copy and PutBetween-worker failures, cancellation, request coordination, balanced DLL allocations/frees, and same-path model reuse/reload.
@@ -782,19 +789,19 @@ After timing, scene contracts compare double-precision instance fingerprints, pi
 
 #### Plan and tables
 
-`--cli debug plan-bench` defaults to `--interaction pan` and compares cached/direct curve, transition-curve, and Interpolate endpoints. Measurement modes compare hit results against exhaustive search: small point sets use linear scans, large sets a spatial grid. `measure-stationary` fixes the pointer; `measure-moving` follows a deterministic path.
+`kme-cli.exe debug plan-bench` defaults to `--interaction pan` and compares cached/direct curve, transition-curve, and Interpolate endpoints. Measurement modes compare hit results against exhaustive search: small point sets use linear scans, large sets a spatial grid. `measure-stationary` fixes the pointer; `measure-moving` follows a deterministic path.
 
 `edit-stationary`, `edit-drag`, and `edit-wheel` measure the draft renderer, input-to-preview latency, worker runs, and reused rows. The drag benchmark also checks Esc cancellation. The own-track edit command checks draft coalescing, Include source fidelity, and agreement between shared preview geometry, memory Apply, and Save/reopen.
 
 Plan, scene, and own-track-edit share temporary Map/Include contracts for Interpolate's 0/1/2-argument forms, Apply/Delete/Reset, source identity, and unique editable markers. Real routes are checked against available targets; empty row, event, and marker sets must agree, and instance-dependent checks are reported as not applicable. Own-track-edit also checks Preview→Edit merging, including maps that select source files through `rand()`.
 
-`--cli debug table-cache-bench` uses Edit metadata, a D3D11 device for toolbar textures, and an ImGui/ImPlot context with INI persistence disabled. Each sample measures a cold-cache rebuild, the mean time per hit across 100,000 warm-cache calls, and one frame drawing all tables. The benchmark verifies fingerprints for rows, cells, identity, dynamic headers, and widths. Source byte and hash checks run outside the timed interval. Defaults are 5 repeats (range 1–100) and 25 m sampling. Structure search reports `PASS`, `FAIL`, or `SKIP` with the reason for a skip.
+`kme-cli.exe debug table-cache-bench` uses Edit metadata, a D3D11 device for toolbar textures, and an ImGui/ImPlot context with INI persistence disabled. Each sample measures a cold-cache rebuild, the mean time per hit across 100,000 warm-cache calls, and one frame drawing all tables. The benchmark verifies fingerprints for rows, cells, identity, dynamic headers, and widths. Source byte and hash checks run outside the timed interval. Defaults are 5 repeats (range 1–100) and 25 m sampling. Structure search reports `PASS`, `FAIL`, or `SKIP` with the reason for a skip.
 
-`--cli debug diagnostics-popup-bench` uses 100,000 mixed log entries to check concurrent ordering, snapshot-revision caching, and clipped rendering.
+`kme-cli.exe debug diagnostics-popup-bench` uses 100,000 mixed log entries to check concurrent ordering, snapshot-revision caching, and clipped rendering.
 
 #### Editing
 
-`--cli debug edit-bench` calls production Apply, deferred Delete, Save, Revert, and refresh paths. The input map must contain editable `Structure.Put`, `Repeater.Begin`, and `Curve.SetGauge`; it selects the first valid targets in source order and applies fixed coordinate/gauge increments. The input route is used for in-memory operations and byte/hash checks; Save uses regular-file copies in an exclusive temporary directory with relative dependencies preserved, path boundaries and reparse points checked, and cleanup afterward.
+`kme-cli.exe debug edit-bench` calls production Apply, deferred Delete, Save, Revert, and refresh paths. The input map must contain editable `Structure.Put`, `Repeater.Begin`, and `Curve.SetGauge`; it selects the first valid targets in source order and applies fixed coordinate/gauge increments. The input route is used for in-memory operations and byte/hash checks; Save uses regular-file copies in an exclusive temporary directory with relative dependencies preserved, path boundaries and reparse points checked, and cleanup afterward.
 
 Defaults are `--scene off`, `--repeat 5` (1–100), and `--unit-distance 25`. With scenes enabled, the benchmark uses a 1260×680 canvas, a 100 m rear/1200 m forward window, and a camera at the route's minimum distance + 500 m, clamped through the normal API. Each repeat restores the copies and creates a new App; timing starts after initial model loading and includes the required first scene frame. Reports cover target identity, nested stages, overall median/p95/maximum, source checks, and refresh/rollback contracts. Run three processes with five repeats each for each 3D state.
 
@@ -805,49 +812,49 @@ The default workload reports `hot_edit_queue_contract` for the serial queue, deb
 ### Command entry points
 
 ```bat
-build\komapedit.exe --cli debug load-map <map-path> --headless-output build\headless-load-map.txt
-build\komapedit.exe --cli debug load-scenario <scenario-path> [--scenario-index N] [--expect-no-map] [--scenario-edit-roundtrip] --headless-output build\headless-load-scenario.txt
-build\komapedit.exe --cli debug scenario-lifecycle <scenario-path> [--scenario-index N] [--unit-distance M] --headless-output build\scenario-lifecycle.txt
-build\komapedit.exe --cli debug plan-bench <map-path> --interaction pan|measure-stationary|measure-moving|edit-stationary|edit-drag|edit-wheel --headless-output build\headless-plan-bench.txt
-build\komapedit.exe --cli debug open-bench <map-path> --repeat 3 --headless-output build\headless-open-bench.txt
-build\komapedit.exe --cli debug table-cache-bench <map-path> --repeat 5 --unit-distance 25 --headless-output build\table-cache-bench.txt
-build\komapedit.exe --cli debug scene3d-bench <map-path> --window-back-m 100 --window-forward-m 1200 [--interaction stationary|moving] [--profile-stages] --headless-output build\headless-scene3d-bench.txt
-build\komapedit.exe --cli debug scene-loader-contract --headless-output build\scene-loader-contract.txt
-build\komapedit.exe --cli debug diagnostics-popup-bench --headless-output build\diagnostics-popup-bench.txt
-build\komapedit.exe --cli debug scene-camera-transfer <map-path> --headless-output build\scene-camera-transfer.txt
-build\komapedit.exe --cli debug source-anchors <map-path> --headless-output build\source-anchors.txt
-build\komapedit.exe --cli debug station-list-edit <map-path> --headless-output build\station-list-edit.txt
-build\komapedit.exe --cli debug station-put-margin-edit <map-path> --headless-output build\station-put-margin-edit.txt
-build\komapedit.exe --cli debug edit-roundtrip <map-path> --headless-output build\edit-roundtrip.txt
-build\komapedit.exe --cli debug edit-bench <map-path> --scene off|on --repeat 5 --unit-distance 25 --headless-output build\edit-bench.txt
-build\komapedit.exe --cli debug own-track-edit <map-path> --headless-output build\own-track-edit.txt
-build\komapedit.exe --cli debug other-track-edit <map-path> [--commit] --headless-output build\other-track-edit.txt
-build\komapedit.exe --cli debug distance-edit-batch <map-path> --headless-output build\distance-edit-batch.txt
-build\komapedit.exe --cli debug auto-insert-diagnostics <fixture-directory> [--unit-distance M] --headless-output build\auto-insert-diagnostics.txt
-build\komapedit.exe --cli debug repeater-edit-batch <map-path> --headless-output build\repeater-edit-batch.txt
-build\komapedit.exe --cli debug repeater-key-edit <map-path> [--commit] --headless-output build\repeater-key-edit.txt
-build\komapedit.exe --cli debug other-track-key-edit <map-path> [--commit] --headless-output build\other-track-key-edit.txt
-build\komapedit.exe --cli debug insert-edit <map-path> --repeater-only [--commit] --headless-output build\repeater-insert-edit.txt
-build\komapedit.exe --cli debug include-delete <map-path> [--index N] [--commit] --headless-output build\include-delete.txt
-build\komapedit.exe --cli debug include-replace <map-path> --new-path <file> [--index N] [--commit] --headless-output build\include-replace.txt
-build\komapedit.exe --cli debug resource-list-replace <map-path> --headless-output build\resource-list-replace.txt
-build\komapedit.exe --cli debug resource-list-insert <map-path> --kind structure|signal --headless-output build\resource-list-insert.txt
-build\komapedit.exe --cli debug signal-aspect-columns <map-or-scenario-path> --headless-output build\signal-aspect-columns.txt
-build\komapedit.exe --cli debug new-file-wizard <nonexistent-map-path-under-tests> --headless-output build\new-file-wizard.txt
-build\komapedit.exe --cli debug new-project <existing-test-directory> --headless-output build\new-project.txt
-build\komapedit.exe --cli debug scenario-create <nonexistent-scenario-path-under-tests> --route <existing-map-path> --headless-output build\scenario-create.txt
-build\komapedit.exe --cli debug fresh-resource-list-workflow <map-path> --headless-output build\fresh-resource-list.txt
-build\komapedit.exe --cli debug include-import-create <map-path> --headless-output build\include-import-create.txt
-build\komapedit.exe --cli debug new-element-edit <map-path> [--commit] --headless-output build\new-element-edit.txt
-build\komapedit.exe --cli debug light-edit <map-path> --headless-output build\headless-light-edit.txt
-build\komapedit.exe --cli debug pretrain-edit <map-path> --headless-output build\headless-pretrain-edit.txt
-build\komapedit.exe --cli debug legacy-fog-edit <map-path> --unit-distance 25 --headless-output build\headless-legacy-fog-edit.txt
-build\komapedit.exe --cli debug sparse-new-element <map-path> --headless-output build\sparse-new-element.txt
-build\komapedit.exe --cli debug section-edit-batch <map-path> [--commit] --headless-output build\section-edit-batch.txt
-build\komapedit.exe --cli debug table-find --headless-output build\headless-table-find.txt
-build\komapedit.exe --cli debug touch-input --headless-output build\headless-touch-input.txt
-build\komapedit.exe --cli debug settings-persistence --headless-output build\settings-persistence.txt
-build\komapedit.exe --cli debug curve-parameter-edit <map-path> --headless-output build\curve-parameter-edit.txt
+build\kme-cli.exe debug load-map <map-path> --headless-output build\headless-load-map.txt
+build\kme-cli.exe debug load-scenario <scenario-path> [--scenario-index N] [--expect-no-map] [--scenario-edit-roundtrip] --headless-output build\headless-load-scenario.txt
+build\kme-cli.exe debug scenario-lifecycle <scenario-path> [--scenario-index N] [--unit-distance M] --headless-output build\scenario-lifecycle.txt
+build\kme-cli.exe debug plan-bench <map-path> --interaction pan|measure-stationary|measure-moving|edit-stationary|edit-drag|edit-wheel --headless-output build\headless-plan-bench.txt
+build\kme-cli.exe debug open-bench <map-path> --repeat 3 --headless-output build\headless-open-bench.txt
+build\kme-cli.exe debug table-cache-bench <map-path> --repeat 5 --unit-distance 25 --headless-output build\table-cache-bench.txt
+build\kme-cli.exe debug scene3d-bench <map-path> --window-back-m 100 --window-forward-m 1200 [--interaction stationary|moving] [--profile-stages] --headless-output build\headless-scene3d-bench.txt
+build\kme-cli.exe debug scene-loader-contract --headless-output build\scene-loader-contract.txt
+build\kme-cli.exe debug diagnostics-popup-bench --headless-output build\diagnostics-popup-bench.txt
+build\kme-cli.exe debug scene-camera-transfer <map-path> --headless-output build\scene-camera-transfer.txt
+build\kme-cli.exe debug source-anchors <map-path> --headless-output build\source-anchors.txt
+build\kme-cli.exe debug station-list-edit <map-path> --headless-output build\station-list-edit.txt
+build\kme-cli.exe debug station-put-margin-edit <map-path> --headless-output build\station-put-margin-edit.txt
+build\kme-cli.exe debug edit-roundtrip <map-path> --headless-output build\edit-roundtrip.txt
+build\kme-cli.exe debug edit-bench <map-path> --scene off|on --repeat 5 --unit-distance 25 --headless-output build\edit-bench.txt
+build\kme-cli.exe debug own-track-edit <map-path> --headless-output build\own-track-edit.txt
+build\kme-cli.exe debug other-track-edit <map-path> [--commit] --headless-output build\other-track-edit.txt
+build\kme-cli.exe debug distance-edit-batch <map-path> --headless-output build\distance-edit-batch.txt
+build\kme-cli.exe debug auto-insert-diagnostics <fixture-directory> [--unit-distance M] --headless-output build\auto-insert-diagnostics.txt
+build\kme-cli.exe debug repeater-edit-batch <map-path> --headless-output build\repeater-edit-batch.txt
+build\kme-cli.exe debug repeater-key-edit <map-path> [--commit] --headless-output build\repeater-key-edit.txt
+build\kme-cli.exe debug other-track-key-edit <map-path> [--commit] --headless-output build\other-track-key-edit.txt
+build\kme-cli.exe debug insert-edit <map-path> --repeater-only [--commit] --headless-output build\repeater-insert-edit.txt
+build\kme-cli.exe debug include-delete <map-path> [--index N] [--commit] --headless-output build\include-delete.txt
+build\kme-cli.exe debug include-replace <map-path> --new-path <file> [--index N] [--commit] --headless-output build\include-replace.txt
+build\kme-cli.exe debug resource-list-replace <map-path> --headless-output build\resource-list-replace.txt
+build\kme-cli.exe debug resource-list-insert <map-path> --kind structure|signal --headless-output build\resource-list-insert.txt
+build\kme-cli.exe debug signal-aspect-columns <map-or-scenario-path> --headless-output build\signal-aspect-columns.txt
+build\kme-cli.exe debug new-file-wizard <nonexistent-map-path-under-tests> --headless-output build\new-file-wizard.txt
+build\kme-cli.exe debug new-project <existing-test-directory> --headless-output build\new-project.txt
+build\kme-cli.exe debug scenario-create <nonexistent-scenario-path-under-tests> --route <existing-map-path> --headless-output build\scenario-create.txt
+build\kme-cli.exe debug fresh-resource-list-workflow <map-path> --headless-output build\fresh-resource-list.txt
+build\kme-cli.exe debug include-import-create <map-path> --headless-output build\include-import-create.txt
+build\kme-cli.exe debug new-element-edit <map-path> [--commit] --headless-output build\new-element-edit.txt
+build\kme-cli.exe debug light-edit <map-path> --headless-output build\headless-light-edit.txt
+build\kme-cli.exe debug pretrain-edit <map-path> --headless-output build\headless-pretrain-edit.txt
+build\kme-cli.exe debug legacy-fog-edit <map-path> --unit-distance 25 --headless-output build\headless-legacy-fog-edit.txt
+build\kme-cli.exe debug sparse-new-element <map-path> --headless-output build\sparse-new-element.txt
+build\kme-cli.exe debug section-edit-batch <map-path> [--commit] --headless-output build\section-edit-batch.txt
+build\kme-cli.exe debug table-find --headless-output build\headless-table-find.txt
+build\kme-cli.exe debug touch-input --headless-output build\headless-touch-input.txt
+build\kme-cli.exe debug settings-persistence --headless-output build\settings-persistence.txt
+build\kme-cli.exe debug curve-parameter-edit <map-path> --headless-output build\curve-parameter-edit.txt
 build\bin\typed_snapshot_tests.exe signal-glare <map-path> [--commit]
 ```
 
@@ -855,19 +862,19 @@ build\bin\typed_snapshot_tests.exe signal-glare <map-path> [--commit]
 
 | Command | Input and write scope | Main checks |
 | --- | --- | --- |
-| `--cli debug resource-list-replace` | Map path; opens the Win32 picker for manual selection of another valid Structure List; in-memory Apply | Preview/Edit metadata merge, stable identity, full reparse, list-cache/path refresh, and source hash after reload. Cancel, same-file selection, or an invalid list returns FAIL |
-| `--cli debug resource-list-insert` | Map path and `--kind structure` or `signal`; in-memory Apply; rejects `--commit` | Structure requires a list loaded through Include and checks 2-field rows and above/below order; Signal checks main/glare insertion blocks, 6-field main rows, and explicit glare addition. Both check Reset and source hashes |
-| `--cli debug signal-aspect-columns` | Map/Scenario; input-route edits stay in memory, Save/reload uses temporary fixtures; rejects `--commit` | Production column operations, confirm/cancel, independent main/glare widths, repeated Apply/Revert, and the display limit |
-| `--cli debug new-file-wizard` | Nonexistent map path under `tests/`; creates files and cleans up afterward | Empty-map reload, exclusive creation, existing-list reuse, staging/saving all five Load types, and empty-list reload |
-| `--cli debug new-project` | Existing test directory, with writes scoped to an exclusive fixture subdirectory that is removed afterward | Eight-file layout and encoding, Unicode relative paths, `Confirm` and `Confirm and Load`, conflicts and rollback, first list row and map element, Save/reopen |
-| `--cli debug scenario-create` | Nonexistent Scenario path under `tests/`, with `--route` pointing to an existing map; deletes the new Scenario afterward | Official key order, duplicate-creation rejection, field-presence bits, relative paths/default weights, Scenario preview, asynchronous map loading, and history preservation |
-| `--cli debug scenario-lifecycle` | Scenario; reads input sources and writes in an exclusive temporary directory | History entries, metadata publication, view restoration on Reload, single/multiple Route selection, creation/loading, saving Map before Scenario, settings/layout retries, CSV export, and file-failure handling |
-| `--cli debug fresh-resource-list-workflow` | Map path; reads the input and creates Map, Structure, Station, and Signal fixtures in a temporary directory | Load targets in a map without distance statements; applying multiple unsaved Loads and first rows of empty lists in one batch; repeated Signal Apply, glare deletion/re-addition, Revert, and adjacent-row Save/reload. Checks `input_map_bytes_unchanged` and `fixture_files_cleaned` |
-| `--cli debug table-find` | Built-in fixtures | Station-draft references to ordinary Sound distinguished from Sound3D; Repeater keys containing commas/spaces; committing the active Signal main/glare cell before find |
+| `kme-cli.exe debug resource-list-replace` | Map path; opens the Win32 picker for manual selection of another valid Structure List; in-memory Apply | Preview/Edit metadata merge, stable identity, full reparse, list-cache/path refresh, and source hash after reload. Cancel, same-file selection, or an invalid list returns FAIL |
+| `kme-cli.exe debug resource-list-insert` | Map path and `--kind structure` or `signal`; in-memory Apply; rejects `--commit` | Structure requires a list loaded through Include and checks 2-field rows and above/below order; Signal checks main/glare insertion blocks, 6-field main rows, and explicit glare addition. Both check Reset and source hashes |
+| `kme-cli.exe debug signal-aspect-columns` | Map/Scenario; input-route edits stay in memory, Save/reload uses temporary fixtures; rejects `--commit` | Production column operations, confirm/cancel, independent main/glare widths, repeated Apply/Revert, and the display limit |
+| `kme-cli.exe debug new-file-wizard` | Nonexistent map path under `tests/`; creates files and cleans up afterward | Empty-map reload, exclusive creation, existing-list reuse, staging/saving all five Load types, and empty-list reload |
+| `kme-cli.exe debug new-project` | Existing test directory, with writes scoped to an exclusive fixture subdirectory that is removed afterward | Eight-file layout and encoding, Unicode relative paths, `Confirm` and `Confirm and Load`, conflicts and rollback, first list row and map element, Save/reopen |
+| `kme-cli.exe debug scenario-create` | Nonexistent Scenario path under `tests/`, with `--route` pointing to an existing map; deletes the new Scenario afterward | Official key order, duplicate-creation rejection, field-presence bits, relative paths/default weights, Scenario preview, asynchronous map loading, and history preservation |
+| `kme-cli.exe debug scenario-lifecycle` | Scenario; reads input sources and writes in an exclusive temporary directory | History entries, metadata publication, view restoration on Reload, single/multiple Route selection, creation/loading, saving Map before Scenario, settings/layout retries, CSV export, and file-failure handling |
+| `kme-cli.exe debug fresh-resource-list-workflow` | Map path; reads the input and creates Map, Structure, Station, and Signal fixtures in a temporary directory | Load targets in a map without distance statements; applying multiple unsaved Loads and first rows of empty lists in one batch; repeated Signal Apply, glare deletion/re-addition, Revert, and adjacent-row Save/reload. Checks `input_map_bytes_unchanged` and `fixture_files_cleaned` |
+| `kme-cli.exe debug table-find` | Built-in fixtures | Station-draft references to ordinary Sound distinguished from Sound3D; Repeater keys containing commas/spaces; committing the active Signal main/glare cell before find |
 
 ### Element editing and insertion
 
-`--cli debug new-element-edit` drives the production wizard, Inspector, and deferred Delete/Cancel flows. It covers resource, Repeater, Structure, other-track, and combined Curve/Gradient templates, checking start/end distances, transition/cant linkage, source order, target files, and subsequent edits. Resource-list keys prefill fields in matching templates.
+`kme-cli.exe debug new-element-edit` drives the production wizard, Inspector, and deferred Delete/Cancel flows. It covers resource, Repeater, Structure, other-track, and combined Curve/Gradient templates, checking start/end distances, transition/cant linkage, source order, target files, and subsequent edits. Resource-list keys prefill fields in matching templates.
 
 By default, the command checks source hashes after Reset/Reload. With `--commit`, Save writes paired curve and gradient statements to the selected source files and leaves the changes for physical diff inspection. Mixed-ledger cases need editable `Structure.Put` and other-track position/X/Y interpolation-parameter rows; they check insertion order, repeated x/y edits, single-field restoration, failed Apply/Revert, and view state. Related Save/fresh Reload checks use four sets of temporary fixtures.
 
@@ -877,13 +884,13 @@ The following commands require explicit input paths, validate production workflo
 
 | Command | Input requirements | Checks |
 | --- | --- | --- |
-| `--cli debug light-edit` | A map with any valid subset of Light declarations, such as `tests\light_valid.txt` | Metadata merge, Apply across all three forms, deferred deletion, all three wizard insertions at distance 0, evaluated values and source forms, and Revert to the original subset with byte checks |
-| `--cli debug pretrain-edit` | A map with an existing `PreTrain.Pass` | `headless_pretrain.cpp` checks repeated time/seconds Apply, distance, invalid input, deletion, wizard creation, edit/cancel after insertion, Revert, 2D identity/labels, and 3D marker data |
-| `--cli debug legacy-fog-edit` | A map with any number of legacy fog rows | `legacy_fog_edit_validation.cpp` checks identity, invalid input, repeated Apply, deletion, wizard creation, and Revert; a WARP scene checks fog refresh, with additional checks for table/plan caches and full-rebuild scheduling |
-| `--cli debug curve-parameter-edit` | A map containing SetGauge, SetCenter, and SetFunction | CG/CC/CF identity, white signs, independent visibility, Inspector distance/parameters, rejection of `SetFunction(2)`, deletion/creation, Revert, and source bytes |
-| `--cli debug station-put-margin-edit` | A map with an editable `Station.Put` | Selects an existing editable placement and reports its distance; checks rejection of zero/wrong-sign margins, wizard defaults `margin1=-5` and `margin2=5`, valid insertion, and Revert |
-| `--cli debug sparse-new-element` | Target source with zero/one numeric distance statement, or nondecreasing anchors ending below 866 | Production `DrawDistance.Change(500)` wizard at distance 25 for sparse sources or 866 for monotonic tails; checks block reuse, insertion before/after, original text, new-row identity/values, and hashes after Reset |
-| `--cli debug auto-insert-diagnostics` | `testmap\auto_insert_failures` fixture directory | Selects targets by physical file, line, type, distance, and identity; checks automatic success, manual recovery, hard rejection, actual Apply of every candidate, second Apply, retry termination, and Reset. Success requires `failed_cases=0` and `result=PASS` |
+| `kme-cli.exe debug light-edit` | A map with any valid subset of Light declarations, such as `tests\light_valid.txt` | Metadata merge, Apply across all three forms, deferred deletion, all three wizard insertions at distance 0, evaluated values and source forms, and Revert to the original subset with byte checks |
+| `kme-cli.exe debug pretrain-edit` | A map with an existing `PreTrain.Pass` | `headless_pretrain.cpp` checks repeated time/seconds Apply, distance, invalid input, deletion, wizard creation, edit/cancel after insertion, Revert, 2D identity/labels, and 3D marker data |
+| `kme-cli.exe debug legacy-fog-edit` | A map with any number of legacy fog rows | `legacy_fog_edit_validation.cpp` checks identity, invalid input, repeated Apply, deletion, wizard creation, and Revert; a WARP scene checks fog refresh, with additional checks for table/plan caches and full-rebuild scheduling |
+| `kme-cli.exe debug curve-parameter-edit` | A map containing SetGauge, SetCenter, and SetFunction | CG/CC/CF identity, white signs, independent visibility, Inspector distance/parameters, rejection of `SetFunction(2)`, deletion/creation, Revert, and source bytes |
+| `kme-cli.exe debug station-put-margin-edit` | A map with an editable `Station.Put` | Selects an existing editable placement and reports its distance; checks rejection of zero/wrong-sign margins, wizard defaults `margin1=-5` and `margin2=5`, valid insertion, and Revert |
+| `kme-cli.exe debug sparse-new-element` | Target source with zero/one numeric distance statement, or nondecreasing anchors ending below 866 | Production `DrawDistance.Change(500)` wizard at distance 25 for sparse sources or 866 for monotonic tails; checks block reuse, insertion before/after, original text, new-row identity/values, and hashes after Reset |
+| `kme-cli.exe debug auto-insert-diagnostics` | `testmap\auto_insert_failures` fixture directory | Selects targets by physical file, line, type, distance, and identity; checks automatic success, manual recovery, hard rejection, actual Apply of every candidate, second Apply, retry termination, and Reset. Success requires `failed_cases=0` and `result=PASS` |
 
 PreTrain `passTime` accepts unquoted `hh:mm:ss` or finite seconds, including times beyond 24 hours and nonincreasing times. Temporary typed-contract fixtures cover PreTrain and Legacy.Fog encoding, BOM/line endings, Include, disk concurrency, and Save/reload; automatic-insertion contracts also cover mixed EOF batches and stale choices.
 
@@ -893,19 +900,19 @@ For the following modes, `--commit` saves the validated working copy and leaves 
 
 | Command | Input requirements and validation scope |
 | --- | --- |
-| `--cli debug repeater-key-edit` | Explicit map path; whole-chain rename validation |
-| `--cli debug other-track-key-edit` | Explicit map path; selects a string-keyed other track with at least two statements and checks whole-track atomicity, map-wide duplicate names, dependent references, Apply/Reset/Reload, and target/file hashes |
-| `--cli debug insert-edit --repeater-only` | Creates separate Begin and Begin0 statements with unique keys, runs dry-run and Apply/Reset, and checks Save/Reload when committing |
-| `--cli debug include-delete` | Explicit map path; `--index` defaults to 0. Checks stale-hash rejection, subtree deletion, non-target semantics, and Reset; blocks deletion when surviving statements depend on the removed subtree |
-| `--cli debug include-replace` | Explicit map path, `--new-path <file>`, and `--index` defaulting to 0. Writes the path as a single-quoted argument and checks whole-map semantics with old/new subtrees excluded, structure refresh, and Reset/Reload; blocks old-variable dependencies or duplicate Load |
+| `kme-cli.exe debug repeater-key-edit` | Explicit map path; whole-chain rename validation |
+| `kme-cli.exe debug other-track-key-edit` | Explicit map path; selects a string-keyed other track with at least two statements and checks whole-track atomicity, map-wide duplicate names, dependent references, Apply/Reset/Reload, and target/file hashes |
+| `kme-cli.exe debug insert-edit --repeater-only` | Creates separate Begin and Begin0 statements with unique keys, runs dry-run and Apply/Reset, and checks Save/Reload when committing |
+| `kme-cli.exe debug include-delete` | Explicit map path; `--index` defaults to 0. Checks stale-hash rejection, subtree deletion, non-target semantics, and Reset; blocks deletion when surviving statements depend on the removed subtree |
+| `kme-cli.exe debug include-replace` | Explicit map path, `--new-path <file>`, and `--index` defaulting to 0. Writes the path as a single-quoted argument and checks whole-map semantics with old/new subtrees excluded, structure refresh, and Reset/Reload; blocks old-variable dependencies or duplicate Load |
 
-`--cli debug include-import-create` creates a uniquely named temporary child map beside the explicitly supplied input map. It checks importing existing files, creating files, Include insertion, zero-distance anchors, reparsing, and structure refresh. The child uses UTF-8 without BOM, CRLF, and a `BveTs Map 2.02:utf-8` header; the parent uses in-memory Apply/Reset. The command checks original-file hashes and removes the temporary child afterward.
+`kme-cli.exe debug include-import-create` creates a uniquely named temporary child map beside the explicitly supplied input map. It checks importing existing files, creating files, Include insertion, zero-distance anchors, reparsing, and structure refresh. The child uses UTF-8 without BOM, CRLF, and a `BveTs Map 2.02:utf-8` header; the parent uses in-memory Apply/Reset. The command checks original-file hashes and removes the temporary child afterward.
 
 ### Creator messages and persistence
 
-`--cli debug creator-message <map-or-scenario-path> [--scenario-index N] [--unit-distance M] --headless-output <report>` reads the input, checks source-file bytes, and rejects `--commit`. Separate temporary maps and history configuration validate Preview/Edit metadata, the wizard, raw content, Save blocking for unapplied drafts, Apply/Revert/Save/Reload, Include messages, the document-open popup, and suppression preferences. DLL contracts cover physical deduplication and source expansion order.
+`kme-cli.exe debug creator-message <map-or-scenario-path> [--scenario-index N] [--unit-distance M] --headless-output <report>` reads the input, checks source-file bytes, and rejects `--commit`. Separate temporary maps and history configuration validate Preview/Edit metadata, the wizard, raw content, Save blocking for unapplied drafts, Apply/Revert/Save/Reload, Include messages, the document-open popup, and suppression preferences. DLL contracts cover physical deduplication and source expansion order.
 
-`--cli debug settings-persistence` checks canonical settings/history roundtrips, defaults for invalid entries, and unchanged bytes after loading. Creator-message `has_messages` and `suppressed` values are saved as `0`/`1`; only the exact value `1` loads as true.
+`kme-cli.exe debug settings-persistence` checks canonical settings/history roundtrips, defaults for invalid entries, and unchanged bytes after loading. Creator-message `has_messages` and `suppressed` values are saved as `0`/`1`; only the exact value `1` loads as true.
 
 ### Manual acceptance
 
@@ -915,8 +922,8 @@ Select relevant checks for map/Include loading and reload, plan/profile/radius v
 
 - CMake owns build configuration; batch scripts run the Windows build workflow.
 - Preserve `NINJA_EXE`, `VCPKG_ROOT`, and the `x64-mingw-dynamic` fallback.
-- Place the EXE and notice files at the output root, DLLs in `bin`, and INI files in `settings`.
-- Distribution cleanup retains `bin`, `settings`, `LICENSE`, `NOTICE`, and `THIRD_PARTY_NOTICES.md`.
+- Place both EXEs and the notice files at the output root, DLLs in `bin`, and INI files in `settings`.
+- Distribution cleanup retains `komapedit.exe`, `kme-cli.exe`, `bin`, `settings`, `LICENSE`, `NOTICE`, and `THIRD_PARTY_NOTICES.md`.
 - Development builds, Release builds, and release cleanup share directory-layout checks and abort on legacy INI or DLL files at the root.
 - Use ImGui's docking branch and upstream ImPlot.
 - Preserve license and notice files; new dependencies require synchronized CMake, developer-documentation, and third-party-notice updates.

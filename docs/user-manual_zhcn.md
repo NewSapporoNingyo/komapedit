@@ -502,15 +502,15 @@ Scenario 模板提供 `Title`、`Route`、`RouteTitle`、`Vehicle`、`VehicleTit
 
 ## 命令行
 
-运行 `komapedit.exe --cli` 进入会话。附加 `--input PATH` 和命令可单次执行。任一级命令都支持 `--help`。会话中的路径和值含空格时用双引号包围。Scenario 有多个 Route 候选时，启动时用 `--route-index N` 或在会话中用 `scenario select N`。候选从 `0` 编号。
+在安装目录中打开 PowerShell 或命令提示符，运行 `.\kme-cli.exe` 进入会话。终端在 `>>` 提示符上方显示应用版本和可用的 Git 信息。附加 `--input PATH` 和命令可单次执行。任一级命令都支持 `--help`。路径和值含空格时用双引号包围。Scenario 有多个 Route 候选时，启动时用 `--route-index N` 或在会话中用 `scenario select N`。候选从 `0` 编号。
 
-在 PowerShell 中，用 `Start-Process -NoNewWindow -Wait -PassThru` 启动并读取进程的 `ExitCode`。构造 `-ArgumentList` 时，用双引号包围含空格的路径。`-RedirectStandardInput`、`-RedirectStandardOutput` 和 `-RedirectStandardError` 可分别重定向到文件。在命令提示符中，`start "" /b /wait` 会在当前控制台运行并等待进程结束。
+PowerShell 通过 `$LASTEXITCODE` 提供退出码，命令提示符通过 `%ERRORLEVEL%` 提供退出码。在 `.cmd` 脚本中，用 `exit /b %ERRORLEVEL%` 将退出码传给调用方。
 
-在 `.cmd` 脚本中，调用后执行 `exit /b %ERRORLEVEL%`，将命令的退出状态传给调用进程。
+在 PowerShell 中将文件直接接到标准流时，使用 `Start-Process -NoNewWindow -Wait -PassThru`，并按需指定 `-RedirectStandardInput`、`-RedirectStandardOutput` 或 `-RedirectStandardError`。返回的进程对象提供 `ExitCode`。构造 `-ArgumentList` 时，用双引号包围含空格的路径。
 
-```bat
-start "" /b /wait "build_release\komapedit.exe" --cli --input "C:\BVE Routes\Map.txt" map info
-start "" /b /wait "build_release\komapedit.exe" --cli --input "C:\BVE Routes\Map.txt"
+```powershell
+.\kme-cli.exe
+.\kme-cli.exe --input "C:\BVE Routes\Map.txt" map info
 ```
 
 在提示符下用 `open PATH`、`reload`、`exit` 管理当前文档。`map info` 显示活动地图、里程范围和编辑状态。`element list` 支持按 `--kind`、`--source`、`--from` 和 `--to` 筛选，`element show ID` 显示源码及求值结果。`resource list KIND` 和 `resource show KIND ID` 的类型为 `station`、`structure`、`signal`、`sound`、`sound3d`。`source show PATH` 显示工作副本的指定物理源文件。相对源路径以地图所在目录为起点。

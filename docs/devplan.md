@@ -242,13 +242,15 @@ MinGW 的 Debug、Release 构建和七项 CTest 通过。指定地图的无窗�
 
 ## S12 统一 CLI 与日常地图编辑（已完成）
 
-`komapedit.exe --cli` 在 GUI 初始化前派发，交互会话和单次命令共用静态链接的 CLI11。Windows 控制台使用 Unicode，重定向使用 UTF-8，并通过独立的标准流和退出码反馈结果。原 45 个诊断迁入 Debug 的 `--cli debug`。[命令行操作](user-manual_zhcn.md#命令行)
+`kme-cli.exe` 启动并等待同目录的 `komapedit.exe --cli`。主程序在 GUI 初始化前派发，交互会话和单次命令共用静态链接的 CLI11。终端会话显示共享版本信息和 `>>` 提示符。Windows 控制台使用 Unicode，重定向使用 UTF-8，并通过独立的标准流和退出码反馈结果。原 45 个诊断通过 Debug 的 `kme-cli.exe debug` 运行。[命令行操作](user-manual_zhcn.md#命令行)
 
 地图和五类资源列表使用 Maploader v15 的类型化工作副本，支持查询、批量编辑、还原与显式保存。Scenario 使用独立草稿和源哈希，保存当前 Route 的路径变更后重开线路。单次编辑通过 `--save` 写盘。[S9 工作副本](#s9)
 
 CLI 将位置、缩放和像素尺寸传给 [S11](#s11) 的离屏渲染器。五种视图都经过 `1024 × 640` 同参数对照。平面图、纵断面图、曲线半径图和模型预览逐像素相同，场景在右下角实时 FPS 所在区域之外逐像素相同。工作副本的线形编辑触发了重绘，还原后像素恢复。
 
-MinGW Debug、Release、七项 CTest 和两种构建的 CLI 契约通过。PowerShell 和 cmd 均验证了终端会话、等待、退出码、标准流及 Unicode 路径。指定实图保存后，Debug 从 Map 重开，Release 从 Scenario 重开，均读回信号现示限速 `56` 及车站键 `0` 的验收注释。线路仓库保留这两处差异。
+MinGW Debug、Release、七项 CTest 和两种构建的 Windows PowerShell 5.1 CLI 契约通过。PowerShell 和 cmd 的伪终端验收覆盖了输入、等待、版本行、提示符和 Unicode 路径。隔离发布目录清理后保留两个 EXE，并通过启动器打开地图。
+
+S12 初次验收写入的信号现示限速 `56` 和车站键 `0` 的注释保留在线路仓库中。修复验收用 Debug 终端会话将限速写为 `57`，Release 重开读回 `57` 后用 CLI 恢复 `56`。地图字节、车站列表哈希和线路 Git 差异与测试前一致。
 
 <a id="s13"></a>
 

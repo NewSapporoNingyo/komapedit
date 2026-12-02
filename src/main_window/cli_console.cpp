@@ -187,7 +187,7 @@ std::optional<int> run_at_startup() {
     const StandardHandles handles(cli && args.size() == 1);
     const StandardOutputScope output(handles);
     if (legacy) {
-        std::cerr << "Use komapedit.exe --cli debug --help for Debug commands.\n";
+        std::cerr << "Use kme-cli.exe debug --help for Debug commands.\n";
         return 2;
     }
 

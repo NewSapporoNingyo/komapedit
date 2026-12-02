@@ -12,7 +12,9 @@ komapedit 是使用 C++17 编写的 Windows 桌面应用，用于查看和编辑
 
 - `maploader.dll`：解析地图和列表、处理 Include 与编码、生成自轨道和他轨道几何，并持有带版本的强类型地图/编辑快照。
 - `model_loader.dll`：通过 Assimp 读取 Structure 网格、材质和纹理，并以 C ABI 提供数据。
-- `komapedit.exe`：提供 Win32/DirectX 11 GUI、表格、二维图表、三维预览和编辑流程。
+- `komapedit.exe` 提供 Win32/DirectX 11 GUI、表格、二维图表、三维预览和命令行编辑流程。
+
+控制台启动器 `kme-cli.exe` 用 `--cli` 启动同目录的 `komapedit.exe`，转发参数和标准流，等待进程结束并返回其退出码。
 
 已实现功能以源码和用户指南为准；待办事项见 [`TODO.md`](../TODO.md)，完成记录见 [`TODO_done.md`](TODO_done.md)。
 
@@ -54,9 +56,9 @@ Release 构建：
 
 ### 构建版本信息
 
-应用版本由 [version.cpp](../src/main_window/version.cpp) 定义。在 Git 工作区构建时，CMake 会将 HEAD 的缩写提交哈希和分支名嵌入 EXE。分离 HEAD 使用 `detached` 作为分支标识。使用源码压缩包构建时显示应用版本。
+版本模块定义应用版本。在 Git 工作区构建时，CMake 将 HEAD 的缩写提交哈希和分支名嵌入 `komapedit.exe`。分离 HEAD 使用 `detached` 作为分支标识。使用源码压缩包构建时显示应用版本。[版本模块](../src/main_window/version.cpp)
 
-切换分支或提交后，用 `cmake --build build` 增量构建 Debug，或用 `cmake --build build_release` 增量构建 Release，即可更新「帮助 → 关于」中的版本行。
+切换分支或提交后，用 `cmake --build build` 增量构建 Debug，或用 `cmake --build build_release` 增量构建 Release，即可更新「帮助 → 关于」的版本行和 CLI 启动信息。
 
 ### 构建完成通知
 
@@ -100,7 +102,7 @@ ctest --test-dir build --output-on-failure
 运行时输出布局如下：
 
 - Debug 使用 `build\`，Release 使用 `build_release\`。
-- 输出根目录包含 `komapedit.exe`、`LICENSE`、`NOTICE` 和 `THIRD_PARTY_NOTICES.md`。
+- 输出根目录包含 `komapedit.exe`、`kme-cli.exe`、`LICENSE`、`NOTICE` 和 `THIRD_PARTY_NOTICES.md`。
 - `bin\` 包含 `maploader.dll`、`model_loader.dll`、Assimp 和复制的运行时 DLL。
 - `settings\` 包含应用生成的 `settings.ini`、`history.ini` 和 `imgui.ini`。
 - 构建及发布清理脚本发现输出根目录中有旧 INI 或 DLL 时立即中止，提示用户手动处理。
@@ -745,11 +747,16 @@ Canvas3D 在替换场景时建立放置轨道索引，支持自轨道别名、�
 
 按受影响组件选择检查，分别记录构建、契约测试、headless 和人工界面验收结果。磁盘写回须保存后重载比较；渲染、菜单、对话框和拖动等视觉交互另行验收。
 
-日常 CLI 使用标准流。在 PowerShell 中用 `Start-Process -NoNewWindow -Wait -PassThru` 运行 `--cli debug <命令>`，可用 `--headless-output` 将报告写入文件。
+在 PowerShell 或命令提示符中，用 Debug 构建的 `kme-cli.exe debug <命令>` 运行诊断。附加 `--headless-output` 可将诊断报告写入文件。
 
 载入 Map 或 Scenario 的 Debug 命令需要文件路径。
 
-运行 `python tests/cli_contract.py build/komapedit.exe`，再以 `build_release/komapedit.exe` 重跑，验证串行会话和单次命令。测试创建 UTF-8 和 Shift-JIS 临时夹具，覆盖命名字段、批量编辑、五类资源列表、Scenario 草稿和外部修改冲突。日常命令语法见用户手册。[命令行操作](user-manual_zhcn.md#命令行)
+用 Windows PowerShell 5.1 或更高版本运行 CLI 契约测试。测试验证参数转发、重定向和退出码，并用 UTF-8 和 Shift-JIS 临时夹具覆盖批量编辑、五类资源列表、Scenario 草稿和外部修改冲突。[命令行操作](user-manual_zhcn.md#命令行)
+
+```powershell
+powershell.exe -NoProfile -File .\tests\cli_contract.ps1 -Executable .\build\kme-cli.exe
+powershell.exe -NoProfile -File .\tests\cli_contract.ps1 -Executable .\build_release\kme-cli.exe
+```
 
 Win32 优先创建硬件设备，返回 `DXGI_ERROR_UNSUPPORTED` 时使用 WARP。Debug headless 通过进程级 `SetErrorMode` 抑制系统错误对话框。持久化契约使用隔离的 INI 目录。
 
@@ -760,7 +767,7 @@ Win32 优先创建硬件设备，返回 `DXGI_ERROR_UNSUPPORTED` 时使用 WARP�
 使用带车站和可读取 X 格式布景模型的实图运行 Debug 验证。指定一个已存在的输出目录，用于图像解码检查、模型定位方式对照和写入失败验证。
 
 ```bat
-build\komapedit.exe --cli debug canvas-export <map-path> --output-dir <existing-directory> --headless-output build\canvas-export.txt
+build\kme-cli.exe debug canvas-export <map-path> --output-dir <existing-directory> --headless-output build\canvas-export.txt
 ```
 
 ### 性能基准
@@ -769,11 +776,11 @@ build\komapedit.exe --cli debug canvas-export <map-path> --output-dir <existing-
 
 #### 场景与加载器
 
-`--cli debug scene3d-bench` 默认测量 300 个固定相机帧，采样间距 25 m，后方/前方窗口 100 m/1200 m，CPU 帧耗时 p95 上限 16.67 ms。`--interaction moving` 每帧前进 2 m，使用正常末端钳制。计时在模型加载完成及五个预热帧之后开始，报告适配器、负载、最慢帧和可见实例指纹。
+`kme-cli.exe debug scene3d-bench` 默认测量 300 个固定相机帧，采样间距 25 m，后方/前方窗口 100 m/1200 m，CPU 帧耗时 p95 上限 16.67 ms。`--interaction moving` 每帧前进 2 m，使用正常末端钳制。计时在模型加载完成及五个预热帧之后开始，报告适配器、负载、最慢帧和可见实例指纹。
 
 `--profile-stages` 记录嵌套 CPU 阶段和异步 GPU 时间戳。查询提前分配、跨帧读取，仅统计有效且就绪的样本；GPU 区间包含命令间隙，CPU 父阶段包含子阶段。分段数据用于定位瓶颈，验收依据为整帧 CPU p95。
 
-计时后，场景契约对比直接计算与缓存路径的双精度实例指纹、像素和拾取。用例覆盖相机移动和旋转、分块间跳转及返回、窗口变化、雾和轨道辅助线。契约也渲染模型预览参考网格，并在路线有成功加载的模型时用它验证 PutBetween 工作线程恢复。`--cli debug scene-loader-contract` 使用临时模型和 headless D3D 验证：
+计时后，场景契约对比直接计算与缓存路径的双精度实例指纹、像素和拾取。用例覆盖相机移动和旋转、分块间跳转及返回、窗口变化、雾和轨道辅助线。契约也渲染模型预览参考网格，并在路线有成功加载的模型时用它验证 PutBetween 工作线程恢复。`kme-cli.exe debug scene-loader-contract` 使用临时模型和 headless D3D 验证：
 
 - Repeater 距离/模型序列、类型化列表水合、Include 顺序、缺失项、零长度段、几何跳转锚点、tilt/span、无效间距、编辑/恢复失效、轨道替换及缓存预算。
 - 模型复制与 PutBetween worker 故障、取消、请求协调、DLL 分配/释放平衡，以及同路径模型复用与重载。
@@ -782,19 +789,19 @@ build\komapedit.exe --cli debug canvas-export <map-path> --output-dir <existing-
 
 #### 平面与表格
 
-`--cli debug plan-bench` 默认 `--interaction pan`，比较缓存与直接计算的曲线、缓和曲线和 Interpolate 端点。测量模式将命中结果与穷举对照：小点集线性扫描，大点集使用空间网格；`measure-stationary` 固定指针，`measure-moving` 使用确定轨迹。
+`kme-cli.exe debug plan-bench` 默认 `--interaction pan`，比较缓存与直接计算的曲线、缓和曲线和 Interpolate 端点。测量模式将命中结果与穷举对照：小点集线性扫描，大点集使用空间网格；`measure-stationary` 固定指针，`measure-moving` 使用确定轨迹。
 
 `edit-stationary`、`edit-drag` 和 `edit-wheel` 记录草稿绘制、输入到预览的延迟、后台计算次数和复用采样行数。拖动基准同时检查 Esc 取消。自轨道编辑命令验证连续输入合并、Include 源码保真，以及预览、内存应用和保存重开的几何一致性。
 
 plan、scene 和 own-track-edit 共用临时 Map/Include 契约，覆盖 Interpolate 的 0/1/2 参数、Apply/Delete/Reset、源码身份及唯一可编辑标记。真实线路按实际存在的目标验证；空的行、事件和标记集合须一致，依赖实例的检查记为不适用。own-track-edit 还检查 Preview→Edit 合并，包括通过 `rand()` 选择源码文件的地图。
 
-`--cli debug table-cache-bench` 使用 Edit 元数据、为工具栏提供纹理的 D3D11 设备，以及关闭 INI 持久化的 ImGui/ImPlot 上下文。每个样本测量一次冷缓存重建、10 万次热缓存调用的单次平均耗时和全部表格的一帧绘制，并核对行、单元格、身份、动态标题和宽度的指纹。源码字节及哈希在计时区间外检查。默认重复 5 次（范围 1–100），采样间距 25 m。结构模型查找输出 `PASS`、`FAIL` 或带原因的 `SKIP`。
+`kme-cli.exe debug table-cache-bench` 使用 Edit 元数据、为工具栏提供纹理的 D3D11 设备，以及关闭 INI 持久化的 ImGui/ImPlot 上下文。每个样本测量一次冷缓存重建、10 万次热缓存调用的单次平均耗时和全部表格的一帧绘制，并核对行、单元格、身份、动态标题和宽度的指纹。源码字节及哈希在计时区间外检查。默认重复 5 次（范围 1–100），采样间距 25 m。结构模型查找输出 `PASS`、`FAIL` 或带原因的 `SKIP`。
 
-`--cli debug diagnostics-popup-bench` 使用 100,000 条混合日志检查并发顺序、快照修订缓存和裁剪渲染。
+`kme-cli.exe debug diagnostics-popup-bench` 使用 100,000 条混合日志检查并发顺序、快照修订缓存和裁剪渲染。
 
 #### 编辑
 
-`--cli debug edit-bench` 调用正式 Apply、延迟 Delete、Save、Revert 和刷新路径。输入地图须包含可编辑的 `Structure.Put`、`Repeater.Begin`、`Curve.SetGauge`；按源码顺序选择首个有效目标，以固定坐标/轨距增量编辑。输入线路用于内存操作和字节/哈希核对；Save 使用保留相对依赖布局的独占临时普通文件副本，并检查路径边界与重解析点，结束后清理。
+`kme-cli.exe debug edit-bench` 调用正式 Apply、延迟 Delete、Save、Revert 和刷新路径。输入地图须包含可编辑的 `Structure.Put`、`Repeater.Begin`、`Curve.SetGauge`；按源码顺序选择首个有效目标，以固定坐标/轨距增量编辑。输入线路用于内存操作和字节/哈希核对；Save 使用保留相对依赖布局的独占临时普通文件副本，并检查路径边界与重解析点，结束后清理。
 
 默认 `--scene off`、`--repeat 5`（1–100）、`--unit-distance 25`。启用场景时使用 1260×680 画布、后方/前方 100 m/1200 m 窗口，相机置于线路最小里程 + 500 m 并按正常 API 钳制。每轮恢复副本并新建 App，待模型初始加载完成后计时，计入必要的首个场景帧。报告目标身份、嵌套阶段、总体 median/p95/最大值、源码检查和刷新/回滚契约；每种 3D 状态各运行三个进程、每进程五轮。
 
@@ -805,49 +812,49 @@ plan、scene 和 own-track-edit 共用临时 Map/Include 契约，覆盖 Interpo
 ### 命令入口
 
 ```bat
-build\komapedit.exe --cli debug load-map <map-path> --headless-output build\headless-load-map.txt
-build\komapedit.exe --cli debug load-scenario <scenario-path> [--scenario-index N] [--expect-no-map] [--scenario-edit-roundtrip] --headless-output build\headless-load-scenario.txt
-build\komapedit.exe --cli debug scenario-lifecycle <scenario-path> [--scenario-index N] [--unit-distance M] --headless-output build\scenario-lifecycle.txt
-build\komapedit.exe --cli debug plan-bench <map-path> --interaction pan|measure-stationary|measure-moving|edit-stationary|edit-drag|edit-wheel --headless-output build\headless-plan-bench.txt
-build\komapedit.exe --cli debug open-bench <map-path> --repeat 3 --headless-output build\headless-open-bench.txt
-build\komapedit.exe --cli debug table-cache-bench <map-path> --repeat 5 --unit-distance 25 --headless-output build\table-cache-bench.txt
-build\komapedit.exe --cli debug scene3d-bench <map-path> --window-back-m 100 --window-forward-m 1200 [--interaction stationary|moving] [--profile-stages] --headless-output build\headless-scene3d-bench.txt
-build\komapedit.exe --cli debug scene-loader-contract --headless-output build\scene-loader-contract.txt
-build\komapedit.exe --cli debug diagnostics-popup-bench --headless-output build\diagnostics-popup-bench.txt
-build\komapedit.exe --cli debug scene-camera-transfer <map-path> --headless-output build\scene-camera-transfer.txt
-build\komapedit.exe --cli debug source-anchors <map-path> --headless-output build\source-anchors.txt
-build\komapedit.exe --cli debug station-list-edit <map-path> --headless-output build\station-list-edit.txt
-build\komapedit.exe --cli debug station-put-margin-edit <map-path> --headless-output build\station-put-margin-edit.txt
-build\komapedit.exe --cli debug edit-roundtrip <map-path> --headless-output build\edit-roundtrip.txt
-build\komapedit.exe --cli debug edit-bench <map-path> --scene off|on --repeat 5 --unit-distance 25 --headless-output build\edit-bench.txt
-build\komapedit.exe --cli debug own-track-edit <map-path> --headless-output build\own-track-edit.txt
-build\komapedit.exe --cli debug other-track-edit <map-path> [--commit] --headless-output build\other-track-edit.txt
-build\komapedit.exe --cli debug distance-edit-batch <map-path> --headless-output build\distance-edit-batch.txt
-build\komapedit.exe --cli debug auto-insert-diagnostics <fixture-directory> [--unit-distance M] --headless-output build\auto-insert-diagnostics.txt
-build\komapedit.exe --cli debug repeater-edit-batch <map-path> --headless-output build\repeater-edit-batch.txt
-build\komapedit.exe --cli debug repeater-key-edit <map-path> [--commit] --headless-output build\repeater-key-edit.txt
-build\komapedit.exe --cli debug other-track-key-edit <map-path> [--commit] --headless-output build\other-track-key-edit.txt
-build\komapedit.exe --cli debug insert-edit <map-path> --repeater-only [--commit] --headless-output build\repeater-insert-edit.txt
-build\komapedit.exe --cli debug include-delete <map-path> [--index N] [--commit] --headless-output build\include-delete.txt
-build\komapedit.exe --cli debug include-replace <map-path> --new-path <file> [--index N] [--commit] --headless-output build\include-replace.txt
-build\komapedit.exe --cli debug resource-list-replace <map-path> --headless-output build\resource-list-replace.txt
-build\komapedit.exe --cli debug resource-list-insert <map-path> --kind structure|signal --headless-output build\resource-list-insert.txt
-build\komapedit.exe --cli debug signal-aspect-columns <map-or-scenario-path> --headless-output build\signal-aspect-columns.txt
-build\komapedit.exe --cli debug new-file-wizard <tests目录下尚不存在的地图路径> --headless-output build\new-file-wizard.txt
-build\komapedit.exe --cli debug new-project <已存在的测试目录> --headless-output build\new-project.txt
-build\komapedit.exe --cli debug scenario-create <tests目录下尚不存在的Scenario路径> --route <已存在的地图路径> --headless-output build\scenario-create.txt
-build\komapedit.exe --cli debug fresh-resource-list-workflow <地图路径> --headless-output build\fresh-resource-list.txt
-build\komapedit.exe --cli debug include-import-create <map-path> --headless-output build\include-import-create.txt
-build\komapedit.exe --cli debug new-element-edit <map-path> [--commit] --headless-output build\new-element-edit.txt
-build\komapedit.exe --cli debug light-edit <map-path> --headless-output build\headless-light-edit.txt
-build\komapedit.exe --cli debug pretrain-edit <map-path> --headless-output build\headless-pretrain-edit.txt
-build\komapedit.exe --cli debug legacy-fog-edit <map-path> --unit-distance 25 --headless-output build\headless-legacy-fog-edit.txt
-build\komapedit.exe --cli debug sparse-new-element <map-path> --headless-output build\sparse-new-element.txt
-build\komapedit.exe --cli debug section-edit-batch <map-path> [--commit] --headless-output build\section-edit-batch.txt
-build\komapedit.exe --cli debug table-find --headless-output build\headless-table-find.txt
-build\komapedit.exe --cli debug touch-input --headless-output build\headless-touch-input.txt
-build\komapedit.exe --cli debug settings-persistence --headless-output build\settings-persistence.txt
-build\komapedit.exe --cli debug curve-parameter-edit <map-path> --headless-output build\curve-parameter-edit.txt
+build\kme-cli.exe debug load-map <map-path> --headless-output build\headless-load-map.txt
+build\kme-cli.exe debug load-scenario <scenario-path> [--scenario-index N] [--expect-no-map] [--scenario-edit-roundtrip] --headless-output build\headless-load-scenario.txt
+build\kme-cli.exe debug scenario-lifecycle <scenario-path> [--scenario-index N] [--unit-distance M] --headless-output build\scenario-lifecycle.txt
+build\kme-cli.exe debug plan-bench <map-path> --interaction pan|measure-stationary|measure-moving|edit-stationary|edit-drag|edit-wheel --headless-output build\headless-plan-bench.txt
+build\kme-cli.exe debug open-bench <map-path> --repeat 3 --headless-output build\headless-open-bench.txt
+build\kme-cli.exe debug table-cache-bench <map-path> --repeat 5 --unit-distance 25 --headless-output build\table-cache-bench.txt
+build\kme-cli.exe debug scene3d-bench <map-path> --window-back-m 100 --window-forward-m 1200 [--interaction stationary|moving] [--profile-stages] --headless-output build\headless-scene3d-bench.txt
+build\kme-cli.exe debug scene-loader-contract --headless-output build\scene-loader-contract.txt
+build\kme-cli.exe debug diagnostics-popup-bench --headless-output build\diagnostics-popup-bench.txt
+build\kme-cli.exe debug scene-camera-transfer <map-path> --headless-output build\scene-camera-transfer.txt
+build\kme-cli.exe debug source-anchors <map-path> --headless-output build\source-anchors.txt
+build\kme-cli.exe debug station-list-edit <map-path> --headless-output build\station-list-edit.txt
+build\kme-cli.exe debug station-put-margin-edit <map-path> --headless-output build\station-put-margin-edit.txt
+build\kme-cli.exe debug edit-roundtrip <map-path> --headless-output build\edit-roundtrip.txt
+build\kme-cli.exe debug edit-bench <map-path> --scene off|on --repeat 5 --unit-distance 25 --headless-output build\edit-bench.txt
+build\kme-cli.exe debug own-track-edit <map-path> --headless-output build\own-track-edit.txt
+build\kme-cli.exe debug other-track-edit <map-path> [--commit] --headless-output build\other-track-edit.txt
+build\kme-cli.exe debug distance-edit-batch <map-path> --headless-output build\distance-edit-batch.txt
+build\kme-cli.exe debug auto-insert-diagnostics <fixture-directory> [--unit-distance M] --headless-output build\auto-insert-diagnostics.txt
+build\kme-cli.exe debug repeater-edit-batch <map-path> --headless-output build\repeater-edit-batch.txt
+build\kme-cli.exe debug repeater-key-edit <map-path> [--commit] --headless-output build\repeater-key-edit.txt
+build\kme-cli.exe debug other-track-key-edit <map-path> [--commit] --headless-output build\other-track-key-edit.txt
+build\kme-cli.exe debug insert-edit <map-path> --repeater-only [--commit] --headless-output build\repeater-insert-edit.txt
+build\kme-cli.exe debug include-delete <map-path> [--index N] [--commit] --headless-output build\include-delete.txt
+build\kme-cli.exe debug include-replace <map-path> --new-path <file> [--index N] [--commit] --headless-output build\include-replace.txt
+build\kme-cli.exe debug resource-list-replace <map-path> --headless-output build\resource-list-replace.txt
+build\kme-cli.exe debug resource-list-insert <map-path> --kind structure|signal --headless-output build\resource-list-insert.txt
+build\kme-cli.exe debug signal-aspect-columns <map-or-scenario-path> --headless-output build\signal-aspect-columns.txt
+build\kme-cli.exe debug new-file-wizard <tests目录下尚不存在的地图路径> --headless-output build\new-file-wizard.txt
+build\kme-cli.exe debug new-project <已存在的测试目录> --headless-output build\new-project.txt
+build\kme-cli.exe debug scenario-create <tests目录下尚不存在的Scenario路径> --route <已存在的地图路径> --headless-output build\scenario-create.txt
+build\kme-cli.exe debug fresh-resource-list-workflow <地图路径> --headless-output build\fresh-resource-list.txt
+build\kme-cli.exe debug include-import-create <map-path> --headless-output build\include-import-create.txt
+build\kme-cli.exe debug new-element-edit <map-path> [--commit] --headless-output build\new-element-edit.txt
+build\kme-cli.exe debug light-edit <map-path> --headless-output build\headless-light-edit.txt
+build\kme-cli.exe debug pretrain-edit <map-path> --headless-output build\headless-pretrain-edit.txt
+build\kme-cli.exe debug legacy-fog-edit <map-path> --unit-distance 25 --headless-output build\headless-legacy-fog-edit.txt
+build\kme-cli.exe debug sparse-new-element <map-path> --headless-output build\sparse-new-element.txt
+build\kme-cli.exe debug section-edit-batch <map-path> [--commit] --headless-output build\section-edit-batch.txt
+build\kme-cli.exe debug table-find --headless-output build\headless-table-find.txt
+build\kme-cli.exe debug touch-input --headless-output build\headless-touch-input.txt
+build\kme-cli.exe debug settings-persistence --headless-output build\settings-persistence.txt
+build\kme-cli.exe debug curve-parameter-edit <map-path> --headless-output build\curve-parameter-edit.txt
 build\bin\typed_snapshot_tests.exe signal-glare <map-path> [--commit]
 ```
 
@@ -855,19 +862,19 @@ build\bin\typed_snapshot_tests.exe signal-glare <map-path> [--commit]
 
 | 命令 | 输入与写入范围 | 主要检查 |
 | --- | --- | --- |
-| `--cli debug resource-list-replace` | 地图路径；打开 Win32 选择框，需手动选择另一份有效 Structure List；内存 Apply | Preview/Edit 元数据合并、稳定身份、完整重解析、列表缓存和路径刷新、重载后源哈希。取消、同文件或无效列表返回 FAIL |
-| `--cli debug resource-list-insert` | 地图路径及 `--kind structure` 或 `signal`；内存 Apply，拒绝 `--commit` | structure 要求列表经 Include 加载，检查 2 字段行与上下顺序；signal 检查主行/glare 插入块、6 字段主行及显式新增 glare；均检查 Reset 和源哈希 |
-| `--cli debug signal-aspect-columns` | Map/Scenario；输入线路仅内存编辑，Save/reload 使用临时夹具；拒绝 `--commit` | 正式列操作、确认/取消、主行/glare 独立宽度、多轮 Apply/Revert 和显示上限 |
-| `--cli debug new-file-wizard` | `tests/` 下尚不存在的地图路径；创建文件后清理 | 空地图重载、排他创建、复用已有列表、五类 Load 暂存/保存、空列表重载 |
-| `--cli debug new-project` | 已存在的测试目录，写入限定在结束后移除的排他测试子目录 | 八个文件的布局与编码、Unicode 相对路径、`确定`和`确定并载入`、冲突与回滚、首个资源列表行和地图元素、保存重开 |
-| `--cli debug scenario-create` | `tests/` 下尚不存在的 Scenario 路径，`--route` 指向已有地图；结束后删除新 Scenario | 官方键序、重复创建拒绝、字段存在位、相对路径/默认权重、Scenario 预览与异步地图加载、历史保持 |
-| `--cli debug scenario-lifecycle` | Scenario；输入源码只读，写入使用独占临时目录 | 历史入口、元数据发布、Reload 视图恢复、单/多 Route 选择、新建/加载、先 Map 后 Scenario 保存、设置/布局重试、CSV 导出及文件失败处理 |
-| `--cli debug fresh-resource-list-workflow` | 地图路径；只读输入并在临时目录创建 Map、Structure、Station 和 Signal 夹具 | 无距离地图的 Load 目标、多个未保存 Load 与空列表首行同批 Apply；Signal 多轮 Apply、glare 删除/重加、Revert、相邻行 Save/reload。检查 `input_map_bytes_unchanged`、`fixture_files_cleaned` |
-| `--cli debug table-find` | 内置夹具 | 普通 Sound 的车站草稿引用与 Sound3D 区分；含逗号/空格的 Repeater 键；查找前提交活动 Signal 主行/glare 单元格 |
+| `kme-cli.exe debug resource-list-replace` | 地图路径；打开 Win32 选择框，需手动选择另一份有效 Structure List；内存 Apply | Preview/Edit 元数据合并、稳定身份、完整重解析、列表缓存和路径刷新、重载后源哈希。取消、同文件或无效列表返回 FAIL |
+| `kme-cli.exe debug resource-list-insert` | 地图路径及 `--kind structure` 或 `signal`；内存 Apply，拒绝 `--commit` | structure 要求列表经 Include 加载，检查 2 字段行与上下顺序；signal 检查主行/glare 插入块、6 字段主行及显式新增 glare；均检查 Reset 和源哈希 |
+| `kme-cli.exe debug signal-aspect-columns` | Map/Scenario；输入线路仅内存编辑，Save/reload 使用临时夹具；拒绝 `--commit` | 正式列操作、确认/取消、主行/glare 独立宽度、多轮 Apply/Revert 和显示上限 |
+| `kme-cli.exe debug new-file-wizard` | `tests/` 下尚不存在的地图路径；创建文件后清理 | 空地图重载、排他创建、复用已有列表、五类 Load 暂存/保存、空列表重载 |
+| `kme-cli.exe debug new-project` | 已存在的测试目录，写入限定在结束后移除的排他测试子目录 | 八个文件的布局与编码、Unicode 相对路径、`确定`和`确定并载入`、冲突与回滚、首个资源列表行和地图元素、保存重开 |
+| `kme-cli.exe debug scenario-create` | `tests/` 下尚不存在的 Scenario 路径，`--route` 指向已有地图；结束后删除新 Scenario | 官方键序、重复创建拒绝、字段存在位、相对路径/默认权重、Scenario 预览与异步地图加载、历史保持 |
+| `kme-cli.exe debug scenario-lifecycle` | Scenario；输入源码只读，写入使用独占临时目录 | 历史入口、元数据发布、Reload 视图恢复、单/多 Route 选择、新建/加载、先 Map 后 Scenario 保存、设置/布局重试、CSV 导出及文件失败处理 |
+| `kme-cli.exe debug fresh-resource-list-workflow` | 地图路径；只读输入并在临时目录创建 Map、Structure、Station 和 Signal 夹具 | 无距离地图的 Load 目标、多个未保存 Load 与空列表首行同批 Apply；Signal 多轮 Apply、glare 删除/重加、Revert、相邻行 Save/reload。检查 `input_map_bytes_unchanged`、`fixture_files_cleaned` |
+| `kme-cli.exe debug table-find` | 内置夹具 | 普通 Sound 的车站草稿引用与 Sound3D 区分；含逗号/空格的 Repeater 键；查找前提交活动 Signal 主行/glare 单元格 |
 
 ### 元素编辑与插入
 
-`--cli debug new-element-edit` 驱动正式向导、Inspector 和延迟删除/取消流程，覆盖资源、Repeater、Structure、他轨道及组合 Curve/Gradient 模板，检查起止里程、缓和/cant 联动、源码顺序、目标文件和后续编辑。资源列表 key 仅预填匹配模板的字段。
+`kme-cli.exe debug new-element-edit` 驱动正式向导、Inspector 和延迟删除/取消流程，覆盖资源、Repeater、Structure、他轨道及组合 Curve/Gradient 模板，检查起止里程、缓和/cant 联动、源码顺序、目标文件和后续编辑。资源列表 key 仅预填匹配模板的字段。
 
 此命令默认在 Reset/Reload 后核对源哈希；`--commit` 经 Save 向选定源文件写入成对曲线和坡度，并保留修改供物理 diff 检查。混合账本用例需要可编辑 `Structure.Put` 及他轨道位置/X/Y 插值参数行，检查插入顺序、多轮 x/y 修改、单字段恢复、失败 Apply/Revert 和视图状态；相关 Save/fresh Reload 使用四组临时夹具。
 
@@ -877,13 +884,13 @@ build\bin\typed_snapshot_tests.exe signal-glare <map-path> [--commit]
 
 | 命令 | 输入条件 | 检查内容 |
 | --- | --- | --- |
-| `--cli debug light-edit` | 含任意有效 Light 声明子集的地图，如 `tests\light_valid.txt` | 元数据合并、三组表单 Apply、延迟删除、里程 0 的三类向导新建、求值和源码形式，Revert 到原子集并核对字节 |
-| `--cli debug pretrain-edit` | 含既有 `PreTrain.Pass` 的地图 | `headless_pretrain.cpp` 验证时间/秒数多轮 Apply、里程、非法输入、删除、向导、插入后编辑/取消、Revert，以及 2D 身份/标签和 3D 标记数据 |
-| `--cli debug legacy-fog-edit` | 旧式雾行数量不限的地图 | `legacy_fog_edit_validation.cpp` 验证身份、非法输入、多轮 Apply、删除、向导和 Revert；WARP 场景验证雾刷新，另检查表格/平面缓存和完整重建安排 |
-| `--cli debug curve-parameter-edit` | 同时含 SetGauge、SetCenter、SetFunction 的地图 | CG/CC/CF 身份、白色标牌、独立可见性、Inspector 里程/参数、`SetFunction(2)` 拒绝、删除/新建、Revert 和源字节 |
-| `--cli debug station-put-margin-edit` | 有可编辑 `Station.Put` 的地图 | 选择已有可编辑放置并报告其里程；检查零值/错误符号容差拒绝，向导默认 `margin1=-5`、`margin2=5`，合法插入与 Revert |
-| `--cli debug sparse-new-element` | 目标源有零/一条数值距离语句，或锚点非递减且末值小于 866 | 正式 `DrawDistance.Change(500)` 向导；稀疏源用里程 25，单调尾部用 866，检查块复用/前插/尾插、原文、新行身份和值，Reset 后核对哈希 |
-| `--cli debug auto-insert-diagnostics` | `testmap\auto_insert_failures` 夹具目录 | 按物理文件、行、类型、里程及身份选择目标，验证自动成功、人工恢复、硬拒绝、每个候选的实际 Apply、二次 Apply、重试终止和 Reset；成功条件为 `failed_cases=0`、`result=PASS` |
+| `kme-cli.exe debug light-edit` | 含任意有效 Light 声明子集的地图，如 `tests\light_valid.txt` | 元数据合并、三组表单 Apply、延迟删除、里程 0 的三类向导新建、求值和源码形式，Revert 到原子集并核对字节 |
+| `kme-cli.exe debug pretrain-edit` | 含既有 `PreTrain.Pass` 的地图 | `headless_pretrain.cpp` 验证时间/秒数多轮 Apply、里程、非法输入、删除、向导、插入后编辑/取消、Revert，以及 2D 身份/标签和 3D 标记数据 |
+| `kme-cli.exe debug legacy-fog-edit` | 旧式雾行数量不限的地图 | `legacy_fog_edit_validation.cpp` 验证身份、非法输入、多轮 Apply、删除、向导和 Revert；WARP 场景验证雾刷新，另检查表格/平面缓存和完整重建安排 |
+| `kme-cli.exe debug curve-parameter-edit` | 同时含 SetGauge、SetCenter、SetFunction 的地图 | CG/CC/CF 身份、白色标牌、独立可见性、Inspector 里程/参数、`SetFunction(2)` 拒绝、删除/新建、Revert 和源字节 |
+| `kme-cli.exe debug station-put-margin-edit` | 有可编辑 `Station.Put` 的地图 | 选择已有可编辑放置并报告其里程；检查零值/错误符号容差拒绝，向导默认 `margin1=-5`、`margin2=5`，合法插入与 Revert |
+| `kme-cli.exe debug sparse-new-element` | 目标源有零/一条数值距离语句，或锚点非递减且末值小于 866 | 正式 `DrawDistance.Change(500)` 向导；稀疏源用里程 25，单调尾部用 866，检查块复用/前插/尾插、原文、新行身份和值，Reset 后核对哈希 |
+| `kme-cli.exe debug auto-insert-diagnostics` | `testmap\auto_insert_failures` 夹具目录 | 按物理文件、行、类型、里程及身份选择目标，验证自动成功、人工恢复、硬拒绝、每个候选的实际 Apply、二次 Apply、重试终止和 Reset；成功条件为 `failed_cases=0`、`result=PASS` |
 
 PreTrain 的 `passTime` 接受未加引号的 `hh:mm:ss` 或有限秒数，允许超过 24 小时及非递增时刻。PreTrain 与 Legacy.Fog 的编码、BOM/行尾、Include、磁盘并发及 Save/reload 由类型化契约的临时夹具覆盖；自动插入契约另覆盖混合 EOF 批次和过期选择。
 
@@ -893,19 +900,19 @@ PreTrain 的 `passTime` 接受未加引号的 `hh:mm:ss` 或有限秒数，允�
 
 | 命令 | 输入条件与验证范围 |
 | --- | --- |
-| `--cli debug repeater-key-edit` | 显式地图路径；整链改名验证 |
-| `--cli debug other-track-key-edit` | 显式地图路径；选择至少含两条语句的字符串键他轨道，检查整轨原子性、全图重名、依赖引用、Apply/Reset/Reload 和目标/文件哈希 |
-| `--cli debug insert-edit --repeater-only` | 分别新建唯一 key 的 Begin 和 Begin0，执行 dry-run、Apply/Reset；提交时验证 Save/Reload |
-| `--cli debug include-delete` | 显式地图路径，`--index` 默认 0；检查陈旧哈希拒绝、子树删除、非目标语义和 Reset；存续语句依赖被删子树时阻断 |
-| `--cli debug include-replace` | 显式地图路径、`--new-path <file>`、`--index` 默认 0；路径文本按单引号参数写入，检查新旧子树排除后的整图语义、结构刷新、Reset/Reload；依赖旧变量或重复 Load 时阻断 |
+| `kme-cli.exe debug repeater-key-edit` | 显式地图路径；整链改名验证 |
+| `kme-cli.exe debug other-track-key-edit` | 显式地图路径；选择至少含两条语句的字符串键他轨道，检查整轨原子性、全图重名、依赖引用、Apply/Reset/Reload 和目标/文件哈希 |
+| `kme-cli.exe debug insert-edit --repeater-only` | 分别新建唯一 key 的 Begin 和 Begin0，执行 dry-run、Apply/Reset；提交时验证 Save/Reload |
+| `kme-cli.exe debug include-delete` | 显式地图路径，`--index` 默认 0；检查陈旧哈希拒绝、子树删除、非目标语义和 Reset；存续语句依赖被删子树时阻断 |
+| `kme-cli.exe debug include-replace` | 显式地图路径、`--new-path <file>`、`--index` 默认 0；路径文本按单引号参数写入，检查新旧子树排除后的整图语义、结构刷新、Reset/Reload；依赖旧变量或重复 Load 时阻断 |
 
-`--cli debug include-import-create` 在显式输入地图的同目录创建唯一临时子地图，验证已有文件导入、新建文件、Include 插入、零距离锚点、重解析和结构刷新。子地图使用 UTF-8 无 BOM、CRLF 和 `BveTs Map 2.02:utf-8` 文件头；父地图仅内存 Apply/Reset，结束时核对原文件哈希并清理临时子地图。
+`kme-cli.exe debug include-import-create` 在显式输入地图的同目录创建唯一临时子地图，验证已有文件导入、新建文件、Include 插入、零距离锚点、重解析和结构刷新。子地图使用 UTF-8 无 BOM、CRLF 和 `BveTs Map 2.02:utf-8` 文件头；父地图仅内存 Apply/Reset，结束时核对原文件哈希并清理临时子地图。
 
 ### 作者消息与持久化
 
-`--cli debug creator-message <map-or-scenario-path> [--scenario-index N] [--unit-distance M] --headless-output <report>` 只读加载输入并核对源文件字节，拒绝 `--commit`。独立临时地图和历史配置用于验证 Preview/Edit 元数据、向导、原文内容、未应用草稿阻断 Save、Apply/Revert/Save/Reload、Include 消息、打开时弹窗和抑制偏好；物理去重与源码展开顺序由 DLL 契约覆盖。
+`kme-cli.exe debug creator-message <map-or-scenario-path> [--scenario-index N] [--unit-distance M] --headless-output <report>` 只读加载输入并核对源文件字节，拒绝 `--commit`。独立临时地图和历史配置用于验证 Preview/Edit 元数据、向导、原文内容、未应用草稿阻断 Save、Apply/Revert/Save/Reload、Include 消息、打开时弹窗和抑制偏好；物理去重与源码展开顺序由 DLL 契约覆盖。
 
-`--cli debug settings-persistence` 验证设置与历史的规范往返、无效项默认值和读取后的字节保持。作者消息的 `has_messages`、`suppressed` 以 `0`/`1` 保存，加载时仅精确值 `1` 解析为真。
+`kme-cli.exe debug settings-persistence` 验证设置与历史的规范往返、无效项默认值和读取后的字节保持。作者消息的 `has_messages`、`suppressed` 以 `0`/`1` 保存，加载时仅精确值 `1` 解析为真。
 
 ### 人工验收范围
 
@@ -915,8 +922,8 @@ PreTrain 的 `passTime` 接受未加引号的 `hh:mm:ss` 或有限秒数，允�
 
 - 构建配置以 CMake 为准，批处理脚本负责 Windows 构建流程。
 - 保留 `NINJA_EXE`、`VCPKG_ROOT` 和 `x64-mingw-dynamic` 回退。
-- EXE 与声明文件位于输出根目录，DLL 位于 `bin`，INI 位于 `settings`。
-- 分发清理保留 `bin`、`settings`、`LICENSE`、`NOTICE` 与 `THIRD_PARTY_NOTICES.md`。
+- 两个 EXE 与声明文件位于输出根目录，DLL 位于 `bin`，INI 位于 `settings`。
+- 分发清理保留 `komapedit.exe`、`kme-cli.exe`、`bin`、`settings`、`LICENSE`、`NOTICE` 与 `THIRD_PARTY_NOTICES.md`。
 - 开发构建、Release 构建和发布清理共用目录布局检查，发现根目录旧 INI 或 DLL 时立即中止。
 - ImGui 使用 docking 分支，ImPlot 使用上游版本。
 - 保留许可证与声明文件；新增依赖须同步 CMake、开发者文档和第三方声明。

@@ -7,6 +7,7 @@
 #include "cli.h"
 #include "cli_arguments.h"
 #include "cli_session.h"
+#include "version.h"
 
 #include <array>
 #include <fstream>
@@ -396,7 +397,7 @@ void export_commands(CLI::App& root, ParsedCommand& parsed) {
 }
 
 std::optional<int> parse(const std::vector<std::string>& args, ParsedCommand& parsed, bool batch) {
-    CLI::App root("Open, inspect, edit and export BVE maps. Omit COMMAND for a session.", "komapedit.exe --cli");
+    CLI::App root("Open, inspect, edit and export BVE maps. Omit COMMAND for a session.", "kme-cli.exe");
     root.require_subcommand(0, 1);
     auto* input = root.add_option("--input", parsed.input.path, "Open a Map or Scenario before the command");
     open_options(root, parsed.input, input);
@@ -452,11 +453,12 @@ int run(const std::vector<std::string>& args, bool terminal, const ReadLine& rea
         ParsedCommand initial;
         if (const auto status = parse(args, initial)) return *status;
         if (initial.edit || initial.execute || initial.debug || initial.exit) return execute(initial, session, true);
+        if (terminal) std::cerr << "KoMapEdit v" << kme::version_with_build_info() << '\n' << std::flush;
         if (!initial.input.path.empty()) session.open(initial.input, terminal);
 
         std::string line;
         for (;;) {
-            if (terminal) std::cerr << "komapedit> " << std::flush;
+            if (terminal) std::cerr << ">> " << std::flush;
             if (!read_line(line)) break;
             try {
                 const auto command_line = split_command_line(line);

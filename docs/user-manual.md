@@ -502,15 +502,15 @@ The wizard creates the file immediately. Its `include` or corresponding `*.Load`
 
 ## Command line
 
-Run `komapedit.exe --cli` for a session. Add `--input PATH` and a command for a single run. Use `--help` at any command level. Paths and values with spaces use double quotes in the session. For a Scenario with several Route candidates, use `--route-index N` at startup or `scenario select N` in the session. Candidate indexes start at zero.
+Run `.\kme-cli.exe` from the installation directory in PowerShell or Command Prompt. The terminal displays the application version and available Git information above the `>>` prompt. Add `--input PATH` and a command for a single run. Use `--help` at any command level. Enclose paths and values containing spaces in double quotes. For a Scenario with several Route candidates, use `--route-index N` at startup or `scenario select N` in the session. Candidate indexes start at zero.
 
-In PowerShell, use `Start-Process -NoNewWindow -Wait -PassThru` and read the returned process's `ExitCode`. Put double quotes around paths when building the `-ArgumentList` string. The `-RedirectStandardInput`, `-RedirectStandardOutput`, and `-RedirectStandardError` parameters select files for the corresponding streams. In Command Prompt, `start "" /b /wait` runs the session in the current console and waits for it.
+PowerShell exposes the exit code as `$LASTEXITCODE`. Command Prompt exposes it as `%ERRORLEVEL%`. In a `.cmd` script, use `exit /b %ERRORLEVEL%` to return it to the caller.
 
-In a `.cmd` script, follow the invocation with `exit /b %ERRORLEVEL%` to return the command's status to the calling process.
+To attach files directly to the standard streams in PowerShell, use `Start-Process -NoNewWindow -Wait -PassThru` with `-RedirectStandardInput`, `-RedirectStandardOutput`, or `-RedirectStandardError`. The returned process exposes `ExitCode`. Enclose paths containing spaces in double quotes when building `-ArgumentList`.
 
-```bat
-start "" /b /wait "build_release\komapedit.exe" --cli --input "C:\BVE Routes\Map.txt" map info
-start "" /b /wait "build_release\komapedit.exe" --cli --input "C:\BVE Routes\Map.txt"
+```powershell
+.\kme-cli.exe
+.\kme-cli.exe --input "C:\BVE Routes\Map.txt" map info
 ```
 
 At the prompt, `open PATH`, `reload`, and `exit` manage the current document. `map info` shows the active Map, mileage range, and edit status. `element list` accepts `--kind`, `--source`, `--from`, and `--to`. `element show ID` prints source text and evaluated values. `resource list KIND` and `resource show KIND ID` use `station`, `structure`, `signal`, `sound`, or `sound3d`. `source show PATH` prints a loaded physical source from the working copy. Relative source paths start at the Map's directory.

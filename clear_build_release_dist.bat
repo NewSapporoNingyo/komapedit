@@ -25,9 +25,11 @@ for %%F in ("%TARGET%\*.dll") do (
     )
 )
 
-if not exist "%TARGET%\komapedit.exe" (
-    echo komapedit.exe was not found: %TARGET%\komapedit.exe
-    exit /b 1
+for %%F in (komapedit.exe kme-cli.exe) do (
+    if not exist "%TARGET%\%%F" (
+        echo %%F was not found: %TARGET%\%%F
+        exit /b 1
+    )
 )
 if not exist "%TARGET%\bin\maploader.dll" (
     echo maploader.dll was not found: %TARGET%\bin\maploader.dll
@@ -58,6 +60,7 @@ for %%F in (LICENSE NOTICE THIRD_PARTY_NOTICES.md) do (
 for /f "delims=" %%F in ('dir /b /a-d "%TARGET%" 2^>nul') do (
     set "KEEP="
     if /I "%%F"=="komapedit.exe" set "KEEP=1"
+    if /I "%%F"=="kme-cli.exe" set "KEEP=1"
     if /I "%%F"=="LICENSE" set "KEEP=1"
     if /I "%%F"=="NOTICE" set "KEEP=1"
     if /I "%%F"=="THIRD_PARTY_NOTICES.md" set "KEEP=1"
@@ -102,6 +105,6 @@ for /f "delims=" %%D in ('dir /b /ad "%TARGET%" 2^>nul') do (
 )
 
 echo build_release cleaned for distribution.
-echo Kept: komapedit.exe, bin\*.dll, settings, LICENSE, NOTICE, THIRD_PARTY_NOTICES.md
+echo Kept: komapedit.exe, kme-cli.exe, bin\*.dll, settings, LICENSE, NOTICE, THIRD_PARTY_NOTICES.md
 
 pause
