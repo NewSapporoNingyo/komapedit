@@ -197,7 +197,7 @@ All project skills live under `.agents/skills/<name>/SKILL.md`.
 
 ## Build and validation baseline
 
-Initial third-party setup uses `.\get_3rd_party_packages.bat`; install Assimp for the active compiler/triplet.
+Run `.\get_3rd_party_packages.bat` for third-party setup. See the [developer guide](docs/dev.md#prerequisites) for vcpkg and toolchain settings.
 
 ```bat
 .\build_dev.bat

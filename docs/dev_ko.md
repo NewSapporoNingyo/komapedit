@@ -24,22 +24,19 @@ komapedit는 BVE Trainsim 맵을 보고 편집하는 C++17 Windows 데스크톱 
 - MSVC 또는 MinGW 등 C++17 컴파일러
 - Windows SDK, DirectX 11, WIC 개발 라이브러리
 - Git
-- CMake가 `assimp::assimp`로 찾을 수 있는 Assimp
+- `vcpkg.exe`가 있는 로컬 vcpkg 설치
 
-Dear ImGui와 ImPlot을 가져옵니다.
+`get_3rd_party_packages.bat` 상단의 `VCPKG_ROOT`에 로컬 vcpkg 디렉터리를 지정합니다. 빌드 전에는 터미널의 `VCPKG_ROOT` 환경 변수에도 같은 경로를 설정합니다. 명령 프롬프트에서는 `set "VCPKG_ROOT=C:\path\to\vcpkg"`를 사용합니다.
+
+Assimp는 빌드 트리플릿을 사용하며 기본값은 `x64-mingw-dynamic`입니다. MSVC를 사용하는 경우 설치 전에 터미널에서 `VCPKG_DEFAULT_TRIPLET`을 `x64-windows`로 설정하고 빌드할 때도 같은 값을 사용합니다. MinGW에서 DirectXTK를 소스에서 빌드할 때는 Windows SDK의 x64 `fxc.exe`가 있는 디렉터리를 `PATH`에 추가합니다.
+
+저장소 루트에서 설치 스크립트를 실행합니다.
 
 ```bat
 .\get_3rd_party_packages.bat
 ```
 
-Assimp는 별도로 설치합니다. vcpkg를 사용하는 경우 `VCPKG_ROOT`를 설정하고 도구 모음에 맞는 트리플릿을 설치합니다.
-
-```bat
-set VCPKG_ROOT=C:\path\to\vcpkg
-"%VCPKG_ROOT%\vcpkg.exe" install assimp:x64-mingw-dynamic
-```
-
-빌드 스크립트는 `VCPKG_ROOT`가 설정되어 있으면 vcpkg를 사용합니다. 기본 트리플릿은 `x64-mingw-dynamic`입니다. MSVC에서는 `VCPKG_DEFAULT_TRIPLET`에 `x64-windows` 등 맞는 트리플릿을 지정합니다. MinGW용 `install_Assimp.bat`는 `VCPKG_ROOT`를 사용하여 `assimp:x64-mingw-dynamic`을 설치합니다.
+스크립트는 Dear ImGui의 `docking` 브랜치와 ImPlot을 가져오고 Assimp, 정적 DirectXTK 및 DirectXTK에 필요한 DirectXMath를 설치합니다. 이미 있는 소스와 설치된 패키지는 건너뜁니다. DirectXTK와 DirectXMath에는 MinGW에서 저장소 오버레이의 `x64-mingw-static`을, MSVC에서 `x64-windows-static-md`를 사용합니다.
 
 ## 빌드와 테스트
 

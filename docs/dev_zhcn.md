@@ -24,31 +24,19 @@ komapedit 是使用 C++17 编写的 Windows 桌面应用，用于查看和编辑
 - MSVC、MinGW 等支持 C++17 的编译器
 - Windows SDK、DirectX 11 和 WIC 开发库
 - Git
-- 可被 CMake 发现为 `assimp::assimp` 的 Assimp
-- 用于画布 PNG 导出的静态 DirectXTK 和 DirectXMath
+- 包含 `vcpkg.exe` 的本机 vcpkg 安装
 
-获取 Dear ImGui 和 ImPlot：
+在 `get_3rd_party_packages.bat` 顶部将 `VCPKG_ROOT` 填为本机 vcpkg 根目录。构建前也在终端中将 `VCPKG_ROOT` 设为相同路径。在命令提示符中可运行 `set "VCPKG_ROOT=C:\path\to\vcpkg"`。
+
+Assimp 使用构建 triplet，默认为 `x64-mingw-dynamic`。使用 MSVC 时，运行安装脚本前在终端将 `VCPKG_DEFAULT_TRIPLET` 设为 `x64-windows`，构建时沿用该值。使用 MinGW 从源码构建 DirectXTK 时，将 Windows SDK 中 x64 `fxc.exe` 所在目录加入 `PATH`。
+
+在仓库根目录运行安装脚本。
 
 ```bat
 .\get_3rd_party_packages.bat
 ```
 
-Assimp 需要单独安装。使用 vcpkg 时，设置 `VCPKG_ROOT` 并安装与工具链匹配的 triplet：
-
-```bat
-set VCPKG_ROOT=C:\path\to\vcpkg
-"%VCPKG_ROOT%\vcpkg.exe" install assimp:x64-mingw-dynamic
-```
-
-设置 `VCPKG_ROOT` 后，构建脚本会自动使用 vcpkg，默认 triplet 为 `x64-mingw-dynamic`。MSVC 用户通过 `VCPKG_DEFAULT_TRIPLET` 选择 `x64-windows` 等对应的 triplet。MinGW 辅助脚本 `install_Assimp.bat` 使用 `VCPKG_ROOT` 安装 `assimp:x64-mingw-dynamic`。
-
-在同一套 vcpkg 中安装静态 PNG 导出依赖。MinGW 用户将 Windows SDK 的 x64 `fxc.exe` 所在目录加入 `PATH`，在仓库根目录运行以下命令。overlay 为 DirectXTK 包构建指定 TDM-GCC 提供的 SAL 标注名称。
-
-```bat
-"%VCPKG_ROOT%\vcpkg.exe" install directxtk:x64-mingw-static --overlay-triplets=cmake\vcpkg-triplets
-```
-
-MSVC 用户运行 `vcpkg install directxtk:x64-windows-static-md`。CMake 从静态 triplet 查找 DirectXTK 和 DirectXMath，将 ScreenGrab 链接到 `komapedit.exe`。Assimp 继续使用主 triplet。
+脚本获取 Dear ImGui 的 `docking` 分支和 ImPlot，并安装 Assimp、静态 DirectXTK 及其依赖 DirectXMath。已有源码和已安装的包会自动跳过。MinGW 的 DirectXTK 和 DirectXMath 使用仓库 overlay 中的 `x64-mingw-static` triplet，MSVC 使用 `x64-windows-static-md`。
 
 ## 构建与测试
 

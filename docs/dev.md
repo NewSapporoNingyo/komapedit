@@ -24,31 +24,19 @@ Implemented behavior is defined by the source and user guide. Pending work is li
 - A C++17 compiler such as MSVC or MinGW
 - Windows SDK, DirectX 11, and WIC development libraries
 - Git
-- Assimp discoverable by CMake as `assimp::assimp`
-- Static DirectXTK and DirectXMath for PNG canvas export
+- A local vcpkg installation with `vcpkg.exe`
 
-Fetch Dear ImGui and ImPlot:
+Set `VCPKG_ROOT` at the top of `get_3rd_party_packages.bat` to your local vcpkg directory. Set the same path in the terminal before building. In Command Prompt, use `set "VCPKG_ROOT=C:\path\to\vcpkg"`.
+
+Assimp uses the build triplet, which defaults to `x64-mingw-dynamic`. For MSVC, set `VCPKG_DEFAULT_TRIPLET` to `x64-windows` in the terminal before running the installer and use the same value for the build. To build DirectXTK from source with MinGW, add the Windows SDK directory containing x64 `fxc.exe` to `PATH`.
+
+Run the installer from the repository root.
 
 ```bat
 .\get_3rd_party_packages.bat
 ```
 
-Install Assimp separately. When using vcpkg, set `VCPKG_ROOT` and install the triplet matching your toolchain:
-
-```bat
-set VCPKG_ROOT=C:\path\to\vcpkg
-"%VCPKG_ROOT%\vcpkg.exe" install assimp:x64-mingw-dynamic
-```
-
-Build scripts use vcpkg when `VCPKG_ROOT` is set. The default triplet is `x64-mingw-dynamic`. MSVC users should set `VCPKG_DEFAULT_TRIPLET` to a matching triplet such as `x64-windows`. The MinGW helper `install_Assimp.bat` uses `VCPKG_ROOT` to install `assimp:x64-mingw-dynamic`.
-
-Install the static PNG export dependency in the same vcpkg installation. For MinGW, add the Windows SDK's x64 `fxc.exe` directory to `PATH` and run the following command from the repository root. The overlay supplies the SAL annotation name used by TDM-GCC when building the DirectXTK package.
-
-```bat
-"%VCPKG_ROOT%\vcpkg.exe" install directxtk:x64-mingw-static --overlay-triplets=cmake\vcpkg-triplets
-```
-
-For MSVC, run `vcpkg install directxtk:x64-windows-static-md`. CMake finds DirectXTK and DirectXMath under the static triplet and links ScreenGrab into `komapedit.exe`. The main triplet still selects the Assimp package.
+The script fetches Dear ImGui (`docking`) and ImPlot and installs Assimp, static DirectXTK, and its DirectXMath dependency. It skips existing sources and installed packages. DirectXTK and DirectXMath use `x64-mingw-static` with the repository's overlay for MinGW and `x64-windows-static-md` for MSVC.
 
 ## Build and test
 
