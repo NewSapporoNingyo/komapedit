@@ -40,4 +40,4 @@ Do not reintroduce `kv_get_ir_json()`, GUI-side source reparsing, a fallback dat
 
 ## Validate
 
-Build Debug, run `typed_snapshot_contract` for snapshot changes, `--cli debug table-find` for search semantics, and plan/scene headless modes for connected markers/navigation. When changing Apply-time hydration or invalidation, add `--cli debug edit-bench` to prove batched refresh behavior separately from performance timing. Update all supported UI languages when visible text changes and document any manual table-layout checks still required.
+Build Debug, run `typed_snapshot_contract` for snapshot changes, `kme-cli.exe debug table-find` for search semantics, and the Debug CLI plan/scene commands for connected markers and navigation. When changing Apply-time hydration or invalidation, check batched refresh and timing with `kme-cli.exe debug edit-bench <map-path>`. Update all supported UI languages when visible text changes and document any manual table-layout checks still required.

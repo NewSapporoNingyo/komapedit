@@ -91,7 +91,7 @@ ctest --test-dir build --output-on-failure
 
 `KOMAPEDIT_STRICT_WARNINGS` 默认关闭。CTest 注册了七项契约：`multilanguage_contract`、`typed_snapshot_contract`、`maploader_gradient_projection_contract`、`typed_edit_contract`、`maploader_diagnostics_contract`、`canvas3d_camera_contract` 和 `route_value_sampling_contract`。
 
-测试程序和 headless 实现仅在 Debug 编译：`build_dev.bat` 启用 `BUILD_TESTING`，`build_release.bat` 关闭测试并检查输出中是否残留 `*_tests.exe`。headless 命令须单独运行。诊断契约使用 Git 忽略的本地 `tests/` 夹具，运行前需确认夹具齐全。
+测试程序和 Debug 诊断实现仅在 Debug 编译。`build_dev.bat` 启用 `BUILD_TESTING`。`build_release.bat` 关闭测试并检查输出中是否残留 `*_tests.exe`。在 CTest 之外单独运行 `kme-cli.exe debug` 命令和 PowerShell CLI 契约。运行诊断契约前确认本地 `tests/` 夹具齐全。
 
 `build\bin\typed_snapshot_tests.exe slop` 运行对象键表达式、Section 稀疏索引、有限距离和补丁预览回归，相关用例也纳入 snapshot/edit 契约。
 
@@ -141,7 +141,7 @@ foreach ($size in 16, 20, 24, 28, 32, 40, 48, 64, 80) {
 | 运行时/设置 | `app_settings.cpp/.h`、`runtime_paths.cpp/.h`、`maploader_runtime.cpp`：INI、相对可执行文件路径、DLL 加载、精确 API 检查 |
 | 源码工具 | `file_structure_diagram.cpp`、`text_preview.cpp`：Include 图、工作副本预览、源码操作（更换 Include 文件、解除引用）与距离边界选择 |
 | 触摸输入 | `touch_input.cpp/.h` · Win32 触摸消息与 ImGui 手势 |
-| Debug 验证 | `debug_headless.cpp/.h`、`headless_entrypoints.cpp`、`edit_benchmark.cpp`、`src/table/datatable_benchmark.cpp`：参数解析、无界面契约、正式工作流、编辑与表格缓存基准、相机传递、查找、触摸、编辑与文件创建检查 |
+| CLI 与 Debug 验证 | `cli_launcher.cpp` 启动同目录主程序并传递标准流与退出码。`cli_console.cpp`、`cli_commands.cpp`、`cli_session.cpp` 和 `cli_map.cpp` 管理输入输出、命令和工作副本。`cli_debug.cpp` 注册由 `debug_headless.cpp/.h`、`headless_entrypoints.cpp`、`edit_benchmark.cpp` 和 `src/table/datatable_benchmark.cpp` 实现的诊断。 |
 | 二维视图 | `src/canvas2d/canvas2D.cpp`：平面/profile 数据、缓存化的 `Curve.Interpolate` 端点标记水合与平面绘制编排；`canvas2d_view_state.cpp/.h`：平移/缩放/旋转和坐标转换；`canvas2d_marker_cache.cpp/.h`：轨道采样与 marker/Repeater 叠加缓存；`canvas2d_interaction.cpp/.h`：测量/marker 命中、上下文目标/动作和源码映射；`canvas2d_background.cpp/.h`：图片坐标、绘制和两点对齐；`canvas2d_primitives.cpp/.h`：屏幕变换、裁剪折线、网格、比例尺和标记绘制；`profile_plots.cpp`：纵断面与半径图表 |
 | 三维视图 | `include/canvas3D.h` 与 `src/canvas3d/canvas3D.cpp`：公共预览接口和薄委托；私有 `canvas3d_impl.h` 状态及按职责划分的 `canvas3d_*.cpp` 实现，详见下文三维模块表；`scene_track_sampling.cpp/.h` 与 `scene_route_overlay.cpp/.h`：CPU 采样和纯线路信息格式化 |
 | 表格/导航 | 按功能划分的 `src/table/datatable*.cpp`、`datatable_internal.h` 与 `table_navigation.cpp`：共享单元格/列、单一缓存水合、查找、资源列表行内编辑、线路/效果/Scenario 窗口、Debug 基准及行/平面/场景导航 |
@@ -745,11 +745,11 @@ Canvas3D 在替换场景时建立放置轨道索引，支持自轨道别名、�
 
 ## 验证
 
-按受影响组件选择检查，分别记录构建、契约测试、headless 和人工界面验收结果。磁盘写回须保存后重载比较；渲染、菜单、对话框和拖动等视觉交互另行验收。
+按受影响组件选择检查，记录构建、契约测试、CLI 和人工界面验收结果。磁盘写回须保存后重载比较。在界面中确认渲染、菜单、对话框和拖动效果。
 
-在 PowerShell 或命令提示符中，用 Debug 构建的 `kme-cli.exe debug <命令>` 运行诊断。附加 `--headless-output` 可将诊断报告写入文件。
+在仓库根目录的 PowerShell 或命令提示符中，运行 `.\build\kme-cli.exe debug --help` 查看 Debug 命令。用 `debug <命令> --help` 查看所需输入和选项。将 Map、Scenario 或夹具路径作为所选命令的位置参数传入。
 
-载入 Map 或 Scenario 的 Debug 命令需要文件路径。
+直接调用启动器，在 PowerShell 中用 `$LASTEXITCODE` 检查退出码。报告默认写入标准输出。用 `--headless-output FILE` 将报告写入文件。
 
 用 Windows PowerShell 5.1 或更高版本运行 CLI 契约测试。测试验证参数转发、重定向和退出码，并用 UTF-8 和 Shift-JIS 临时夹具覆盖批量编辑、五类资源列表、Scenario 草稿和外部修改冲突。[命令行操作](user-manual_zhcn.md#命令行)
 
@@ -758,7 +758,7 @@ powershell.exe -NoProfile -File .\tests\cli_contract.ps1 -Executable .\build\kme
 powershell.exe -NoProfile -File .\tests\cli_contract.ps1 -Executable .\build_release\kme-cli.exe
 ```
 
-Win32 优先创建硬件设备，返回 `DXGI_ERROR_UNSUPPORTED` 时使用 WARP。Debug headless 通过进程级 `SetErrorMode` 抑制系统错误对话框。持久化契约使用隔离的 INI 目录。
+Win32 优先创建硬件设备，返回 `DXGI_ERROR_UNSUPPORTED` 时使用 WARP。CLI 通过进程级 `SetErrorMode` 抑制系统错误对话框。持久化契约使用隔离的 INI 目录。
 
 ### 画布 PNG 导出
 
@@ -812,8 +812,8 @@ plan、scene 和 own-track-edit 共用临时 Map/Include 契约，覆盖 Interpo
 ### 命令入口
 
 ```bat
-build\kme-cli.exe debug load-map <map-path> --headless-output build\headless-load-map.txt
-build\kme-cli.exe debug load-scenario <scenario-path> [--scenario-index N] [--expect-no-map] [--scenario-edit-roundtrip] --headless-output build\headless-load-scenario.txt
+build\kme-cli.exe debug load-map <map-path> [--unit-distance M] [--load-profile preview|edit] [--repeat N] --headless-output build\headless-load-map.txt
+build\kme-cli.exe debug load-scenario <scenario-path> [--scenario-index N] [--unit-distance M] [--load-profile preview|edit] [--expect-no-map] [--scenario-edit-roundtrip] --headless-output build\headless-load-scenario.txt
 build\kme-cli.exe debug scenario-lifecycle <scenario-path> [--scenario-index N] [--unit-distance M] --headless-output build\scenario-lifecycle.txt
 build\kme-cli.exe debug plan-bench <map-path> --interaction pan|measure-stationary|measure-moving|edit-stationary|edit-drag|edit-wheel --headless-output build\headless-plan-bench.txt
 build\kme-cli.exe debug open-bench <map-path> --repeat 3 --headless-output build\headless-open-bench.txt
@@ -854,6 +854,7 @@ build\kme-cli.exe debug section-edit-batch <map-path> [--commit] --headless-outp
 build\kme-cli.exe debug table-find --headless-output build\headless-table-find.txt
 build\kme-cli.exe debug touch-input --headless-output build\headless-touch-input.txt
 build\kme-cli.exe debug settings-persistence --headless-output build\settings-persistence.txt
+build\kme-cli.exe debug creator-message <map-or-scenario-path> [--scenario-index N] [--unit-distance M] --headless-output build\creator-message.txt
 build\kme-cli.exe debug curve-parameter-edit <map-path> --headless-output build\curve-parameter-edit.txt
 build\bin\typed_snapshot_tests.exe signal-glare <map-path> [--commit]
 ```
@@ -910,7 +911,7 @@ PreTrain 的 `passTime` 接受未加引号的 `hh:mm:ss` 或有限秒数，允�
 
 ### 作者消息与持久化
 
-`kme-cli.exe debug creator-message <map-or-scenario-path> [--scenario-index N] [--unit-distance M] --headless-output <report>` 只读加载输入并核对源文件字节，拒绝 `--commit`。独立临时地图和历史配置用于验证 Preview/Edit 元数据、向导、原文内容、未应用草稿阻断 Save、Apply/Revert/Save/Reload、Include 消息、打开时弹窗和抑制偏好；物理去重与源码展开顺序由 DLL 契约覆盖。
+`kme-cli.exe debug creator-message` 只读加载 Map 或 Scenario 并核对源文件字节。临时地图和历史配置用于验证 Preview/Edit 元数据、向导、原文内容、未应用草稿阻断 Save、Apply/Revert/Save/Reload、Include 消息、打开时弹窗和抑制偏好。DLL 契约覆盖物理去重与源码展开顺序。
 
 `kme-cli.exe debug settings-persistence` 验证设置与历史的规范往返、无效项默认值和读取后的字节保持。作者消息的 `has_messages`、`suppressed` 以 `0`/`1` 保存，加载时仅精确值 `1` 解析为真。
 

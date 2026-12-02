@@ -30,5 +30,5 @@
 
 - Assimp remains isolated in `model_loader.dll`; GUI code consumes only the v2 C ABI with matching allocation/free ownership.
 - Missing textures or unsupported models must fail gracefully with contextual English warnings.
-- Use scene benchmark and camera-transfer headless modes for structural proof, but keep materials, picking, gizmo feel, overlap, label layout, and startup tabs as manual visual checks.
+- Use the Debug CLI scene benchmark and camera transfer commands for structural checks. Verify materials, picking, gizmo gestures, overlap, label layout, and startup tabs in the GUI.
 - Strict scene budgets are environment-sensitive. Compare identical parameters and report an unmet gate; a looser smoke run may diagnose correctness but cannot replace the strict result.

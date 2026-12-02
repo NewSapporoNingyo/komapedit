@@ -4,8 +4,8 @@
 
 - The registered maploader contracts are snapshot, gradient projection, typed edit, and diagnostics. Specialized binary modes such as `signal-glare` are separate from CTest.
 - The diagnostics contract depends on ignored local `tests/` fixtures. Confirm availability before treating a clean-checkout failure as a regression.
-- `komapedit.exe` uses the GUI subsystem. For `--cli debug` validation, wait for the process, then verify its exit code and report stage markers.
-- Headless harnesses that construct `App` may need live ImGui and ImPlot contexts even without rendering. Disable `imgui.ini` writes.
+- Run Debug diagnostics through `kme-cli.exe debug`. Check the exit code and report stage markers. [CLI Debug workflow](../skills/komapedit-cli-debug-workflow/SKILL.md)
+- App-based Debug harnesses may need live ImGui and ImPlot contexts. Disable `imgui.ini` writes.
 - Select the smallest proof: direct DLL/CTest for contracts, load/open for lifecycle, plan/table for 2D/data interaction, scene/camera for 3D, and statement-family edit modes for writeback.
 - `Ninja: no work to do` proves only that the current build graph considers its outputs up to date; it is not evidence of a fresh compilation. Before reporting the registered test set or strict-warning coverage, reread the current CMake configuration and targets instead of relying on a historical list.
 
@@ -18,7 +18,7 @@
 ## Slop-fix evidence
 
 - Audit first and fix only proven issues. Previous successful passes removed duplicated Repeater construction, unused state, unsafe numeric conversion, and incomplete cache behavior; other suspected issues were correctly left unchanged when evidence was insufficient.
-- Strict validation uses `KOMAPEDIT_STRICT_WARNINGS=ON`, registered CTests, and affected headless modes. Third-party warnings remain outside self-owned strict targets.
+- Strict validation uses `KOMAPEDIT_STRICT_WARNINGS=ON`, registered CTests, and affected Debug CLI commands. Third-party warnings remain outside self-owned strict targets.
 - Count self-owned production code before/after. Exclude tests/docs/vendor/generated content and explain growth with measured value.
 - Do not impose arbitrary compatibility-changing caps merely because a theoretical large input exists. Validate the risk and choose a limit only with product/format evidence.
 - Keep unrelated failing contracts or manual checks separate from the scoped result.

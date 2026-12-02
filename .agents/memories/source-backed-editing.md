@@ -39,4 +39,4 @@
 ## Safe validation
 
 - Prefer temporary fixtures for commit tests. If an authorized real route is used, hash touched files before and after and inspect the physical source, not just the in-memory snapshot.
-- Useful proof layers are the registered typed edit/snapshot contracts, source-anchor validation, the matching statement-family headless edit mode, Save→Reload comparison, and stable-ID checks.
+- Verify source edits with the registered typed edit/snapshot contracts, source-anchor validation, the matching Debug CLI edit command, Save→Reload comparison, and stable-ID checks.

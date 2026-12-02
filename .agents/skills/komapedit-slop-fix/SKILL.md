@@ -45,9 +45,9 @@ description: Audit and repair evidence-backed maintainability, correctness, safe
 ## Validate rigorously
 
 1. Configure or verify Debug with `KOMAPEDIT_STRICT_WARNINGS=ON` for strict maintenance validation.
-2. Run all registered CTests and affected Debug headless checks.
+2. Run all registered CTests and affected Debug CLI checks.
 3. Use a representative real route for parser/edit/scene risk when available, with source hash protection around writeback paths.
-4. Measure performance before and after on the same machine, route, parameters, build type, load profile, and measurement kind; report median and p95. Use `--cli debug edit-bench` for production Apply/Save/Delete refresh work and `--profile-stages` with the plan/scene benchmark for frame-stage work when applicable. The visible scene-overlay FPS is a separate smoothed render-call estimate.
+4. Measure performance before and after on the same machine, route, parameters, build type, load profile, and measurement kind. Report median and p95. Use `kme-cli.exe debug edit-bench <map-path>` for production Apply/Save/Delete refresh work and `--profile-stages` with the plan/scene benchmark for frame-stage work when applicable. The visible scene-overlay FPS is a smoothed render-call estimate.
 5. Treat an unmet strict budget as unmet. Do not lower thresholds or repeat selectively to manufacture a pass.
 6. If no problem is proven and no code changes, do not run unnecessary tests merely to create activity.
 

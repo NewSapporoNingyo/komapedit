@@ -43,8 +43,8 @@ Determine whether the defect is UI wiring, scene-cache data, geometry/placement 
 ## Validate
 
 1. Build Debug.
-   The existing render/cache and model-loader contracts live in `src/canvas3d/tests/scene_render_contract.cpp` and `scene_loader_contract.cpp`, guarded by `NDEBUG` and compiled into the EXE; the headless entry points remain explicit, outside CTest.
-2. Run `canvas3d_camera_contract` for camera-range/track-sampling changes, `route_value_sampling_contract` for route-overlay value/interval changes, `--cli debug scene-loader-contract` for loader/cache ownership, `--cli debug scene3d-bench` for scene changes, and `--cli debug scene-camera-transfer` for camera/station transfer.
+   The render/cache and model-loader contracts live in `src/canvas3d/tests/scene_render_contract.cpp` and `scene_loader_contract.cpp` and compile into the Debug application. Run them explicitly through the Debug CLI.
+2. Run `canvas3d_camera_contract` for camera-range/track-sampling changes and `route_value_sampling_contract` for route-overlay value/interval changes. Use `kme-cli.exe debug scene-loader-contract` for loader/cache ownership, `kme-cli.exe debug scene3d-bench <map-path>` for scene changes, and `kme-cli.exe debug scene-camera-transfer <map-path>` for camera/station transfer.
 3. Add `--profile-stages` only when diagnosing scene benchmark stages. Treat its possibly nested CPU timings and asynchronous GPU intervals as explanatory diagnostics, not as the unchanged CPU-frame acceptance gate.
 4. Use the affected real route only when scale or resource layout matters; compare identical benchmark parameters and report strict budget failures honestly. Do not compare the visible FPS value directly with headless `p95_fps` or monitor refresh.
 5. Build Release and verify runtime DLLs only for packaging, dependency, or optimization-specific work.

@@ -91,7 +91,7 @@ ctest --test-dir build --output-on-failure
 
 `KOMAPEDIT_STRICT_WARNINGS` defaults to off. CTest registers seven contracts: `multilanguage_contract`, `typed_snapshot_contract`, `maploader_gradient_projection_contract`, `typed_edit_contract`, `maploader_diagnostics_contract`, `canvas3d_camera_contract`, and `route_value_sampling_contract`.
 
-Test executables and headless implementations are compiled only in Debug: `build_dev.bat` enables `BUILD_TESTING`, while `build_release.bat` disables tests and checks for stale `*_tests.exe` files in its output. Run headless commands separately. The diagnostics contract uses Git-ignored local fixtures under `tests/`; check that they are available before running it.
+Test executables and Debug diagnostic runners compile only in Debug. `build_dev.bat` enables `BUILD_TESTING`. `build_release.bat` disables tests and checks for stale `*_tests.exe` files in its output. Run `kme-cli.exe debug` commands and the PowerShell CLI contract separately from CTest. Verify the local `tests/` fixtures before running the diagnostics contract.
 
 `build\bin\typed_snapshot_tests.exe slop` runs regressions for object-key expressions, sparse Section indices, finite distances, and patch previews. These cases also belong to the snapshot/edit contracts.
 
@@ -141,7 +141,7 @@ Commit the SVG and its PNGs together. CMake makes the PNGs inputs of the resourc
 | Runtime and settings | `app_settings.cpp/.h`, `runtime_paths.cpp/.h`, `maploader_runtime.cpp`: INI files, executable-relative paths, DLL loading, and exact API checks |
 | Source tools | `file_structure_diagram.cpp`, `text_preview.cpp`: Include graphs, working-copy previews, source actions (replace an Include file or remove its reference), and distance-boundary selection |
 | Touch input | `touch_input.cpp/.h` · Win32 touch events and ImGui gestures |
-| CLI and Debug validation | `cli_console.cpp`, `cli_commands.cpp`, `cli_session.cpp`, `cli_map.cpp` handle console I/O, commands, and working copies. `cli_debug.cpp` registers diagnostics backed by `debug_headless.cpp/.h`, `headless_entrypoints.cpp`, `edit_benchmark.cpp`, and `src/table/datatable_benchmark.cpp`. |
+| CLI and Debug validation | `cli_launcher.cpp` starts the adjacent application and forwards standard streams and exit codes. `cli_console.cpp`, `cli_commands.cpp`, `cli_session.cpp`, and `cli_map.cpp` handle I/O, commands, and working copies. `cli_debug.cpp` registers diagnostics backed by `debug_headless.cpp/.h`, `headless_entrypoints.cpp`, `edit_benchmark.cpp`, and `src/table/datatable_benchmark.cpp`. |
 | 2D views | `src/canvas2d/canvas2D.cpp`: plan/profile data, cached `Curve.Interpolate` endpoint-marker hydration, and plan rendering; `canvas2d_view_state.cpp/.h`: pan/zoom/rotation and coordinate conversion; `canvas2d_marker_cache.cpp/.h`: track sampling and marker/Repeater overlay caches; `canvas2d_interaction.cpp/.h`: measurement/marker hits, context targets/actions, and source mapping; `canvas2d_background.cpp/.h`: image coordinates, drawing, and two-point alignment; `canvas2d_primitives.cpp/.h`: screen transforms, clipped polylines, grids, scale bars, and markers; `profile_plots.cpp`: elevation and radius plots |
 | 3D views | `include/canvas3D.h` and `src/canvas3d/canvas3D.cpp`: public preview interface and thin delegation; private `canvas3d_impl.h` state and focused `canvas3d_*.cpp` implementations, listed below; `scene_track_sampling.cpp/.h` and `scene_route_overlay.cpp/.h`: CPU sampling and pure route-information formatting |
 | Tables and navigation | Focused `src/table/datatable*.cpp` modules, `datatable_internal.h`, and `table_navigation.cpp`: shared cells/columns, a single cache hydration path, find, inline resource-list editing, route/effect/Scenario windows, Debug benchmarks, and row/plan/scene navigation |
@@ -745,11 +745,11 @@ Edit timing uses the steady clock in `operation_timing.h`. GUI and maploader rec
 
 ## Validation
 
-Select checks by affected component and record build, contract-test, headless, and manual UI results separately. For disk writeback, compare after Save and reload; assess visual interactions such as rendering, menus, dialogs, and dragging manually.
+Select checks by affected component and record build, contract-test, CLI, and manual UI results. For disk writeback, compare after Save and reload. Check rendering, menus, dialogs, and dragging in the GUI.
 
-Run `kme-cli.exe debug <command>` from a Debug build in PowerShell or Command Prompt. Add `--headless-output` to write the diagnostic report to a file.
+From the repository root in PowerShell or Command Prompt, run `.\build\kme-cli.exe debug --help` to list the Debug commands. Use `debug <command> --help` for the required inputs and options. Pass Map, Scenario, and fixture paths as positional arguments to the selected command.
 
-Pass the file path to every Debug command that loads a Map or Scenario.
+Invoke the launcher directly and check `$LASTEXITCODE` in PowerShell. Reports go to stdout by default. Use `--headless-output FILE` to save a report file.
 
 Run the CLI contract in Windows PowerShell 5.1 or later. The test verifies argument forwarding, redirection and exit codes, and uses temporary UTF-8 and Shift-JIS fixtures to cover grouped edits, all five resource lists, Scenario drafts, and external-file conflicts. [Command-line guide](user-manual.md#command-line)
 
@@ -758,7 +758,7 @@ powershell.exe -NoProfile -File .\tests\cli_contract.ps1 -Executable .\build\kme
 powershell.exe -NoProfile -File .\tests\cli_contract.ps1 -Executable .\build_release\kme-cli.exe
 ```
 
-Win32 tries hardware device creation first and uses WARP when creation returns `DXGI_ERROR_UNSUPPORTED`. Debug headless uses process-wide `SetErrorMode` to suppress system error dialogs. Persistence contracts use isolated INI directories.
+Win32 tries hardware device creation first and uses WARP when creation returns `DXGI_ERROR_UNSUPPORTED`. The CLI uses process-wide `SetErrorMode` to suppress system error dialogs. Persistence contracts use isolated INI directories.
 
 ### Canvas PNG export
 
@@ -812,8 +812,8 @@ The default workload reports `hot_edit_queue_contract` for the serial queue, deb
 ### Command entry points
 
 ```bat
-build\kme-cli.exe debug load-map <map-path> --headless-output build\headless-load-map.txt
-build\kme-cli.exe debug load-scenario <scenario-path> [--scenario-index N] [--expect-no-map] [--scenario-edit-roundtrip] --headless-output build\headless-load-scenario.txt
+build\kme-cli.exe debug load-map <map-path> [--unit-distance M] [--load-profile preview|edit] [--repeat N] --headless-output build\headless-load-map.txt
+build\kme-cli.exe debug load-scenario <scenario-path> [--scenario-index N] [--unit-distance M] [--load-profile preview|edit] [--expect-no-map] [--scenario-edit-roundtrip] --headless-output build\headless-load-scenario.txt
 build\kme-cli.exe debug scenario-lifecycle <scenario-path> [--scenario-index N] [--unit-distance M] --headless-output build\scenario-lifecycle.txt
 build\kme-cli.exe debug plan-bench <map-path> --interaction pan|measure-stationary|measure-moving|edit-stationary|edit-drag|edit-wheel --headless-output build\headless-plan-bench.txt
 build\kme-cli.exe debug open-bench <map-path> --repeat 3 --headless-output build\headless-open-bench.txt
@@ -854,6 +854,7 @@ build\kme-cli.exe debug section-edit-batch <map-path> [--commit] --headless-outp
 build\kme-cli.exe debug table-find --headless-output build\headless-table-find.txt
 build\kme-cli.exe debug touch-input --headless-output build\headless-touch-input.txt
 build\kme-cli.exe debug settings-persistence --headless-output build\settings-persistence.txt
+build\kme-cli.exe debug creator-message <map-or-scenario-path> [--scenario-index N] [--unit-distance M] --headless-output build\creator-message.txt
 build\kme-cli.exe debug curve-parameter-edit <map-path> --headless-output build\curve-parameter-edit.txt
 build\bin\typed_snapshot_tests.exe signal-glare <map-path> [--commit]
 ```
@@ -910,7 +911,7 @@ For the following modes, `--commit` saves the validated working copy and leaves 
 
 ### Creator messages and persistence
 
-`kme-cli.exe debug creator-message <map-or-scenario-path> [--scenario-index N] [--unit-distance M] --headless-output <report>` reads the input, checks source-file bytes, and rejects `--commit`. Separate temporary maps and history configuration validate Preview/Edit metadata, the wizard, raw content, Save blocking for unapplied drafts, Apply/Revert/Save/Reload, Include messages, the document-open popup, and suppression preferences. DLL contracts cover physical deduplication and source expansion order.
+`kme-cli.exe debug creator-message` reads the Map or Scenario and compares source-file bytes. Temporary maps and a temporary history store validate Preview/Edit metadata, the wizard, raw content, Save blocking for unapplied drafts, Apply/Revert/Save/Reload, Include messages, the document-open popup, and suppression preferences. DLL contracts cover physical deduplication and source expansion order.
 
 `kme-cli.exe debug settings-persistence` checks canonical settings/history roundtrips, defaults for invalid entries, and unchanged bytes after loading. Creator-message `has_messages` and `suppressed` values are saved as `0`/`1`; only the exact value `1` loads as true.
 

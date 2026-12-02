@@ -34,7 +34,7 @@ Use [`komapedit-interface-icons`](../.agents/skills/komapedit-interface-icons/SK
 Use $komapedit-develop.
 Request: [feature, affected workflow, constraints, and acceptance criteria]
 Preserve: [compatibility, performance, user interactions, files, or APIs]
-Validation: [Debug build, relevant CTest/headless checks, validation routes, and manual GUI checks]
+Validation: [Debug build, relevant CTest and Debug CLI checks, validation routes, and manual GUI checks]
 ```
 
 Use Debug builds for routine development. Add Release validation for distribution packaging, runtime dependencies, or optimization-related issues. See the [Human Developer Guide](dev.md) for commands.
@@ -48,7 +48,7 @@ Use $komapedit-fix.
 Observed: [symptoms, logs, build type, route/input, and reproduction steps]
 Expected: [correct behavior]
 Scope: [diagnosis only, or diagnose and fix]
-Validation: [original reproduction plus the relevant Debug/Release/headless checks]
+Validation: [original reproduction and relevant build and Debug CLI checks]
 ```
 
 ### Code maintenance (slop-fix)
@@ -60,7 +60,7 @@ Use $komapedit-slop-fix.
 Scope: [specific subsystem, changed files, or the entire project]
 Start with a read-only audit listing the evidence, impact, proposed fix, and validation method for each problem, then fix confirmed findings.
 Preserve existing behavior and ABI.
-Validation: Debug with strict warnings enabled, registered CTests, and relevant headless checks; include before/after data under identical conditions for performance work.
+Validation: Debug with strict warnings enabled, registered CTests, and relevant Debug CLI checks. Include before/after data under identical conditions for performance work.
 ```
 
 An audit can also conclude that no changes are needed.
@@ -103,6 +103,8 @@ If a Pi session encounters an abnormal condition, the collaboration ends with a 
 
 ## Review the changes
 
+Use the [CLI Debug workflow](../.agents/skills/komapedit-cli-debug-workflow/SKILL.md) to select `kme-cli.exe debug` commands, the CLI contract, and CTest checks.
+
 First compare the actual code diff with the task scope and acceptance criteria, then choose the relevant checks:
 
 - **Features and UI** require repeating the affected operations and checking text in all six UI languages, selection, markers, navigation across tables and 2D/3D views, and saved settings.
@@ -113,4 +115,4 @@ First compare the actual code diff with the task scope and acceptance criteria, 
 
 For maps and resource lists, completed inputs enter the serial edit queue. Check publication of the validated working copy, Undo and Redo, then Save and Reload. Save waits for queued work before writing. Revert All restores the disk baseline and clears the history. Scenario uses its separate direct Save.
 
-The acceptance report should list the commands actually run, their results, and known failures, with separate records for builds, CTest, headless checks, and manual GUI checks. Rendering, menus, dialogs, and dragging also need to be checked in the actual interface. If work drifts outside scope, repeatedly stalls on the same failed operation, or the report conflicts with the evidence, you can pause the task, inspect the current diff, and clarify the objective.
+The acceptance report should list the commands actually run, their results, and known failures, with records for builds, CTest, CLI and manual GUI checks. Rendering, menus, dialogs, and dragging also need to be checked in the actual interface. If work drifts outside scope, repeatedly stalls on the same failed operation, or the report conflicts with the evidence, you can pause the task, inspect the current diff, and clarify the objective.

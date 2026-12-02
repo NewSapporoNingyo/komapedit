@@ -27,7 +27,7 @@ Do not create a new sidecar file when one of these owners already fits.
 ## Preserve related contracts
 
 1. Update all supported UI languages if visible text changes.
-2. Keep headless modes from writing `imgui.ini`.
+2. Disable ImGui INI writes in Debug CLI runners.
 3. The current persisted 3D schema covers scene visibility, fog, map-driven draw distance, automatic scene loading, explicit draw distance, edit-component size, camera speed, and performance-warning thresholds. Do not claim or add render-scale, MSAA, texture-filtering, or outline-quality keys without an explicit schema-changing task.
 4. Keep window visibility synchronization shared between menus, runtime state, and persisted settings.
 
@@ -35,7 +35,7 @@ Do not create a new sidecar file when one of these owners already fits.
 
 1. Build Debug.
 2. Inspect the emitted config file for the exact section/key/value and verify a load/save round trip when feasible.
-3. Run `--cli debug settings-persistence --headless-output <file>` when settings or history parsing changes; inspect its stage markers and `result=PASS`. This is an explicit headless mode, not a registered CTest.
+3. Run `kme-cli.exe debug settings-persistence` when settings or history parsing changes. Inspect its stage markers and `result=PASS`. Add `--headless-output <file>` for a report file.
 4. Test missing-file defaults plus rejection and non-mutation of an existing obsolete or malformed file when schema/default behavior changes.
 5. Confirm no unexpected settings/history/imgui artifacts are staged or committed.
 6. Leave visual docking, focus, and menu checkmark behavior as manual checks unless a runtime test actually exercised them.

@@ -170,7 +170,7 @@ Use `docs/dev.md` for the detailed source map. Start with these owners:
 | 3D model/scene preview | `include/canvas3D.h`, the private `src/canvas3d/canvas3d_impl.h` state owner, and functional `src/canvas3d/canvas3d_*.cpp` modules; see the 3D source map in `docs/dev.md` |
 | Tables/navigation | `src/table/` |
 | Shared marker/linkage rules | `include/map_marker_visuals.h`, linkage headers, corresponding sources |
-| Contract/headless validation | `src/maploader/tests/`, `src/main_window/debug_headless.*`, `src/main_window/headless_entrypoints.cpp`, `src/main_window/edit_benchmark.cpp` |
+| CLI and contract validation | `src/main_window/cli_launcher.cpp`, `src/main_window/cli_debug.cpp`, `src/main_window/debug_headless.*`, `src/main_window/headless_entrypoints.cpp`, `src/main_window/edit_benchmark.cpp`, `src/maploader/tests/`, `tests/cli_contract.ps1` |
 
 ## Project skill index
 
@@ -186,7 +186,7 @@ All project skills live under `.agents/skills/<name>/SKILL.md`.
 | `komapedit-write-docs` | Documentation ownership, synchronization, bilingual updates, and AGENTS/TODO maintenance |
 | `komapedit-source-backed-editing` | Typed map/list edits plus Scenario direct-save drafts, source spans, insertion/deletion, writeback, and edit ABI |
 | `komapedit-resource-list-source-editing` | Station/Structure/Signal/Sound/Sound3D list loading, replacement, creation, blank-list first rows, insertion order, and glare-row workflows |
-| `komapedit-debug-headless-validation` | Debug/CTest/headless and benchmark selection, localization/file-creation contracts, real-route safety, and result interpretation |
+| `komapedit-cli-debug-workflow` | Console sessions and scripts, Debug diagnostic and benchmark selection, CLI and CTest contracts, and fixture use |
 | `komapedit-3d-preview-workflow` | Canvas3D, scene geometry/cache, models, markers, gizmos, camera/depth, frame statistics/profiling, and packaging |
 | `komapedit-table-feature-workflow` | Typed snapshot table features, caching/find, and table↔plan/scene navigation |
 | `komapedit-station-edit-workflow` | `Station.List`/`Station.Put` identity, drafts, source order, markers, and writeback |
@@ -207,10 +207,10 @@ Run `.\get_3rd_party_packages.bat` for third-party setup. See the [developer gui
 - Debug output: `build\`; Release output: `build_release\`.
 - Normal changes use Debug first. Release is required only for release packaging/distribution, runtime dependency layout, optimization-specific behavior, or explicit request.
 - Strict self-owned warnings require an explicit configure with `-DKOMAPEDIT_STRICT_WARNINGS=ON -DBUILD_TESTING=ON`.
-- Registered non-headless CTest contracts are `multilanguage_contract`, `typed_snapshot_contract`, `maploader_gradient_projection_contract`, `typed_edit_contract`, `maploader_diagnostics_contract`, `canvas3d_camera_contract`, and `route_value_sampling_contract`. Headless validation must be invoked explicitly and must not be registered with CTest.
+- Registered Debug CTest contracts are `multilanguage_contract`, `typed_snapshot_contract`, `maploader_gradient_projection_contract`, `typed_edit_contract`, `maploader_diagnostics_contract`, `canvas3d_camera_contract`, and `route_value_sampling_contract`. Run Debug CLI commands and `tests/cli_contract.ps1` explicitly.
 - The diagnostics contract needs ignored local fixtures under `tests/`; verify availability before interpreting a clean-checkout failure.
-- Use `komapedit-debug-headless-validation` for Debug commands under `--cli debug`. In PowerShell, use `Start-Process -Wait -PassThru` to verify process exit codes and capture standard streams or a Debug report.
-- Separate build/contract/headless evidence from unperformed manual GUI or visual checks.
+- Use `komapedit-cli-debug-workflow` to select CLI and contract checks. Run `kme-cli.exe debug <command>` from a Debug build and read `$LASTEXITCODE` in PowerShell.
+- Record build, contract, CLI, and manual GUI evidence for the checks performed.
 - The building may take a long time, so recommend setting the timeout to 300 seconds.
 
 ## Project memory index

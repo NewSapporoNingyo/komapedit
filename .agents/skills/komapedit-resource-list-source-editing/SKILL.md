@@ -9,7 +9,7 @@ description: Implement or diagnose komapedit Station, Structure, Signal, Sound, 
 
 Read `komapedit-bve-format-compliance` first for every affected `*.Load` statement and resource-list row. Build its dated-cache compliance matrix before implementation. Use `komapedit-source-backed-editing` alongside this skill for stable identity, typed edits, full reparse, encoding-aware writeback, and Apply/Revert/Save behavior. This skill owns only the narrower resource-list workflow and must not redefine official formats or create another string-rewrite path.
 
-Use `komapedit-develop` for a feature or behavior change and `komapedit-fix` for a concrete defect. Read `komapedit-debug-headless-validation` before selecting runtime proof.
+Use `komapedit-develop` for a feature or behavior change and `komapedit-fix` for a concrete defect. Use `komapedit-cli-debug-workflow` to select validation.
 
 ## Establish the current path
 
@@ -33,11 +33,11 @@ Use `komapedit-develop` for a feature or behavior change and `komapedit-fix` for
 - If a picker or action appears inert, first check deferred request state and source edit identity rather than adding another UI callback.
 - If a focused insert test passes but the full edit path fails, compare emitted typed fields with the semantic allow-list and full-reparse proof.
 - If an inserted `*.Load` and rows from its new file are in one logical operation, stage the reference insert and reparse before resolving row edit IDs in the connected list.
-- A headless success is meaningful only when it proves the requested queueing, in-memory value, reparse/cache refresh, expected negative branch, and disk-hash boundary.
+- Check the requested queueing, in-memory value, reparse/cache refresh, expected rejection, and disk hashes in the Debug CLI report.
 
 ## Validate safely
 
 1. Use temporary fixtures for writeback. If the user explicitly authorizes a real route, hash every touched source before and after; avoid Save/Commit for memory-only checks.
-2. Run the affected contracts and the narrowest production-path headless mode selected through `komapedit-debug-headless-validation`. Run the full registered CTest set after shared typed or semantic changes.
-3. For GUI-subsystem headless runs, use the documented `Start-Process -Wait -WindowStyle Hidden -PassThru` pattern and inspect `--headless-output`, exit code, stage markers, and `result=PASS`.
-4. Report build, CTest, headless, manual GUI, and physical disk-write evidence separately. Never claim an unperformed GUI action or a disk-safe result without hashes.
+2. Run the affected contracts and the Debug CLI command that exercises the production path. Run the full registered CTest set after shared typed or semantic changes.
+3. Invoke `kme-cli.exe debug` directly and inspect `$LASTEXITCODE` and the report's stages and `result=PASS`. Use `--headless-output` to capture a report file when needed. Complete the Win32 file selection for `resource-list-replace`.
+4. Report the build, tests, manual GUI actions, and physical source checks performed.

@@ -45,7 +45,7 @@ When edit mode first displays a preview snapshot and later applies a full edit r
 1. Describe every source-editable `TableRow` collection once, preferably with a private member-pointer descriptor table.
 2. Drive both preview/full row-count compatibility checks and `edit_id`/`EditSourceInfo` copying from that same descriptor. Do not maintain separate hand-written lists that can drift.
 3. Preserve any existing post-merge linkage rebuild and edit-ID binding order.
-4. Extend the two-stage headless path to prove each pre-existing relevant row is writable, can memory-Apply and use deferred deletion, and Revert restores the baseline without writing disk. For optional singleton rows, also cover a valid map that omits one or more row kinds.
+4. Extend the two-stage Debug CLI check to prove each relevant existing row is writable through memory Apply and deferred deletion, and Revert restores the baseline without writing disk. For optional singleton rows, also cover a valid map that omits one or more row kinds.
 
 ## Extend a row end to end
 
@@ -57,7 +57,7 @@ When edit mode first displays a preview snapshot and later applies a full edit r
 6. Add semantic before/after writers and validation fingerprints.
 7. Add update/delete/insert patch construction, edited-row reconnection, committed metadata refresh, and reset behavior.
 8. Bind the same edit ID into tables and 2D/3D markers during cache/model construction, not through ambiguous per-frame matching.
-9. Add contract tests and the narrow relevant Debug headless path.
+9. Add contract tests and the relevant Debug CLI check.
 
 ## Handle special source shapes
 
@@ -73,8 +73,8 @@ When edit mode first displays a preview snapshot and later applies a full edit r
 1. Coalesce preview refreshes by affected row family after a batch. A forced full refresh for a family supersedes its single-edit refreshes, and a full snapshot hydration must not be followed by a redundant partial hydration.
 2. Preserve the stable-ID fast paths for a single Structure/Signal placement update and a position-only Repeater update. Escalate to the existing dynamic-content refresh or scheduled full rebuild only when the changed field or operation invalidates that local path.
 3. Keep `GuiTiming` and `MapTiming` in separate thread-local domains. Stage durations are inclusive and aggregated by name; they are diagnostics only and must never decide edit success or alter rollback behavior.
-4. Use `--cli debug edit-bench` for edit-performance or refresh-coalescing claims. Its temporary-copy Save, original-source hash checks, failure restoration, Revert, and no-change paths are part of the proof, not optional benchmark setup.
+4. Use `kme-cli.exe debug edit-bench <map-path>` to verify edit performance, refresh coalescing, rollback restoration, or temporary-copy Save. Inspect its original-source hashes, Revert, and no-change results.
 
 ## Validate source safety
 
-Run the affected registered contracts and the corresponding headless source-anchor/edit mode. For Scenario work, use `--cli debug load-scenario [--scenario-edit-roundtrip]` or `--cli debug scenario-create` as appropriate. Use `--cli debug edit-bench` only when the change or claim concerns measured edit cost, refresh coalescing, rollback restoration, or temporary-copy Save. For any commit test, prefer temporary fixtures; if a real route is explicitly used, hash every touched source before and after and restore only through a verified, user-authorized path. Confirm map/list Apply leaves disk unchanged, Save survives reload, IDs remain stable, and non-target snapshot content is unchanged; separately confirm that Scenario Save uses only its documented direct-write boundary.
+Run the affected registered contracts and the corresponding Debug CLI source-anchor or edit command. For Scenario work, use `kme-cli.exe debug load-scenario <scenario-path>` with `--scenario-edit-roundtrip` for temporary-copy Save and reload. For creation, use `kme-cli.exe debug scenario-create <new-scenario-path> --route <existing-map-path>` with a new target below `tests/`. Prefer temporary fixtures for commit tests. If a real route is explicitly used, hash every touched source before and after and restore through a verified, user-authorized path. Confirm map/list Apply leaves disk unchanged, Save survives reload, IDs and non-target snapshot content stay stable, and Scenario Save uses its direct-write boundary.

@@ -39,7 +39,7 @@ Pi Agent performs the main development round. Its brief must require it to:
 
 1. Read `AGENTS.md` and all named project skills itself, then verify the plan's targeted current-tree anchors before editing. This verification is a safety check, not a request for Pi to repeat open-ended repository research or redesign the plan.
 2. Execute the supplied ordered development plan, implementing the smallest coherent change in the identified owning layer, preserving unrelated changes, and avoiding parallel implementations or speculative defects.
-3. Add or update focused tests and owned documentation, then run the requested build, CTest, headless, or other validation within the authorized scope.
+3. Add or update focused tests and owned documentation, then run the requested build, CTest, Debug CLI, or other validation within the authorized scope.
 4. Report changed files, behavior, exact validation evidence, known failures, unperformed checks, and any discrepancy that needs a human decision.
 5. Avoid commits, pushes, destructive recovery, scope expansion, and new architecture or compatibility policy unless the user separately authorized them.
 6. Never invoke this skill, `pi-agent-here(local).bat`, or another Pi Agent. Pi does not nest Pi.
@@ -99,7 +99,7 @@ Start-Process -FilePath $piTerminal -WorkingDirectory 'E:\github\komapedit' -Arg
 
 Resolve the repository path and Terminal executable from the current environment rather than assuming the example paths are valid elsewhere. Keep the title free of spaces. Confirm the marked child PowerShell and actual Pi/Node command line are running. If only Terminal opened, it reports `0x80070002`, or Pi otherwise fails to start correctly, treat that as a Pi-session abnormality: terminate any exact stray session, report the failure, and do not repair the launcher or retry in the same turn.
 
-Use the timeout explicitly requested by the user. When no timeout is given, reserve up to 60 minutes for one Pi development round because analysis, building, and headless validation can be lengthy. Reaching the observation deadline is not permission to terminate Pi or discard its work; inspect the state and ask the user if a consequential choice is required.
+Use the timeout explicitly requested by the user. When no timeout is given, reserve up to 60 minutes for one Pi development round because analysis, building, and Debug CLI validation can be lengthy. At the observation deadline, leave Pi and its work in place, inspect the state, and ask the user if a consequential choice is required.
 
 ## Monitor at five-minute intervals
 
