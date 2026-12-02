@@ -8,7 +8,9 @@
 
 #include "imgui.h"
 
+#include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <variant>
 
@@ -82,4 +84,18 @@ private:
     ImPlotContext* plot_;
     bool backend_ready_ = false;
     std::string error_;
+};
+
+class CanvasImageRenderer {
+public:
+    CanvasImageRenderer();
+    ~CanvasImageRenderer();
+
+    void export_image(const CanvasImageRequest& request, void* map_handle,
+                      const std::string& map_path, const std::string& entry_path,
+                      double unit_distance, std::uint64_t document_generation);
+
+private:
+    struct State;
+    std::unique_ptr<State> state_;
 };

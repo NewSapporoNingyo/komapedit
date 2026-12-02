@@ -2,7 +2,7 @@
 
 ## 目标与方案
 
-S1–S11 记录已完成阶段，S12–S28 按默认开发顺序列出待办。
+S1–S12 记录已完成阶段，S13–S28 按默认开发顺序列出待办。
 
 | 项目 | 方案 |
 | --- | --- |
@@ -38,13 +38,13 @@ S1–S11 记录已完成阶段，S12–S28 按默认开发顺序列出待办。
 | [轨道几何](../src/maploader/maploader_geometry.cpp)、[共享取样](../include/route_value_sampling.h)、[过渡链关联](../include/own_track_transition_linkage.h) | 已给定参数和长度的曲线、坡度、超高及他轨道几何 | 按规范选值、道岔约束求解和工程实体检查 |
 | [现有导出](../src/main_window/ui_elements.cpp)、[文件结构](../src/main_window/file_structure_diagram.cpp)、[模型接口](../include/model_loader.h) | 轨道几何 CSV 导出、文件引用展示和模型纹理路径数据 | 线路依赖收集、语义转换、资源裁剪和独立输出 |
 | [DLL 路径与加载](../src/main_window/runtime_paths.cpp)、[地图加载组件版本校验](../src/main_window/maploader_runtime.cpp) | 从固定运行目录加载内部组件并校验版本 | 用户插件的入口、版本协商与开发 SDK |
-| [编辑账本](../src/main_window/edit_ledger.cpp)、[地图编辑队列](../src/main_window/map_edit_queue.cpp)、[地图加载](../src/main_window/map_load_pipeline.cpp) | 按磁盘基线记录净变更，后台队列校验并发布工作副本，支持撤销、重做和显式保存。Scenario 使用独立草稿 | CLI 与 MCP 接入 |
-| [Win32 启动入口](../src/main_window/win32_dx11_bootstrap.cpp)、[无界面工具](../src/main_window/debug_headless.cpp) | Debug 派发独立的加载、诊断、测试与基准命令 | 统一 CLI 入口、日常编辑和 Debug 子命令 |
+| [编辑账本](../src/main_window/edit_ledger.cpp)、[地图编辑队列](../src/main_window/map_edit_queue.cpp)、[CLI 工作副本](../src/main_window/cli_map.cpp) | GUI 与 CLI 共用类型化编辑和磁盘基线校验。GUI 队列支持撤销、重做和显式保存，Scenario 使用独立草稿 | MCP 接入 |
+| [Win32 启动入口](../src/main_window/win32_dx11_bootstrap.cpp)、[CLI 命令](../src/main_window/cli_commands.cpp)、[Debug 子命令](../src/main_window/cli_debug.cpp) | 交互 CLI、单次命令及 Debug 的加载、诊断、测试与基准 | MCP 工具接口 |
 | [配置与布局](../src/main_window/app_settings.cpp)、[界面状态](../src/main_window/ui_elements.cpp) | 单份布局文件、布局内存序列化、窗口显隐与视图设置持久化 | 具名工作区的保存、切换和恢复 |
 
 ## 开发顺序
 
-从 S12 CLI 开始，按表中前置条件推进。前置条件满足的独立阶段可以提前交付，自定义工作区作为收尾阶段。
+从 S13 开始，按表中前置条件推进。前置条件满足的独立阶段可以提前交付，自定义工作区作为收尾阶段。
 
 | 阶段 | 交付内容 | 前置条件 | 进度入口 |
 | --- | --- | --- | --- |
@@ -59,7 +59,7 @@ S1–S11 记录已完成阶段，S12–S28 按默认开发顺序列出待办。
 | [S9](#s9) | 多步撤销、重做与后台热应用 | 现有类型化编辑、账本及工作副本生命周期 | [已完成](TODO_done.md#用户界面与辅助功能) |
 | [S10](#s10) | 统一版本与构建信息 | CMake 构建与六语「关于」文案 | [已完成](TODO_done.md#用户界面与辅助功能) |
 | [S11](#s11) | 2D／3D 画布图像导出 | ImGui／ImPlot 绘制、3D 渲染目标与 WIC | [已完成](TODO_done.md#用户界面与辅助功能) |
-| [S12](#s12) | 统一 CLI 与日常地图编辑 | [S9](#s9) 的编辑工作副本、现有无界面工具与 [S11](#s11) 的离屏导出 | [S12 待办](../TODO.md#s12) |
+| [S12](#s12) | 统一 CLI 与日常地图编辑 | [S9](#s9) 的编辑工作副本、现有无界面工具与 [S11](#s11) 的离屏导出 | [已完成](TODO_done.md#用户界面与辅助功能) |
 | [S13](#s13) | 他列车启用时间与停止点 | [S9](#s9) 的后台编辑队列，现有他列车快照数据与距离处理 | [S13 待办](../TODO.md#s13) |
 | [S14](#s14) | 2D／3D 他轨道变化点编辑 | [S3](#s3) 的画布草稿、[S9](#s9) 的队列和现有他轨道编辑目标 | [S14 待办](../TODO.md#s14) |
 | [S15](#s15) | 独立线形草稿 | 现有 2D 坐标变换、草稿文档与圆曲线生成规则 | [S15 待办](../TODO.md#s15) |
@@ -146,7 +146,7 @@ Debug headless 契约通过模式切换、三轴变换、15° 吸附及取消恢
 **验收**
 
 - 检查三种模式互斥、全局编辑与忙碌状态、六语提示、三类端点的双向拖动、非整 5 m 初值、重叠标记选择、正负半径和双向跨零。实测命中范围、标签位置和连续操作反馈。
-- 验证预览、应用和保存重开后的几何一致，覆盖连续应用、取消、还原、Include、表达式里程、里程歧义和失败后保留草稿。运行类型化编辑、快照、坡度投影和六语言相关契约，扩展 `--debug-headless-own-track-edit` 和 `--debug-headless-plan-bench` 验证。
+- 验证预览、应用和保存重开后的几何一致，覆盖连续应用、取消、还原、Include、表达式里程、里程歧义和失败后保留草稿。运行类型化编辑、快照、坡度投影和六语言相关契约，扩展 `--cli debug own-track-edit` 和 `--cli debug plan-bench` 验证。
 - 使用相同线路、采样参数和 Debug 构建比较静止、连续拖动与滚轮操作，记录预览延迟、帧耗时和计算次数，沿用现有 2D 帧预算。
 
 Debug 构建、七项 CTest、线形编辑契约和指定线路的保存重开通过。25 m 采样下，编辑静止、连续拖动和滚轮的帧耗时 p95 分别为 3.881、4.344 和 4.385 ms。实机验证了三类端点拖动、缓和段滚轮、草稿保存提示、内存应用及全局编辑关闭后恢复测量模式。
@@ -236,25 +236,19 @@ Debug 和 Release 均通过六语空白界面验收。在独立工作区切换�
 
 [画布导出接口](../src/main_window/canvas_export.h)供 [S12](#s12) 复用。平面图按里程和像素比例定位，两种图表按中心里程和可见跨度定位，3D 场景按里程和垂直视场角取景，模型预览按模型路径或资源键、观察角度和距离系数取景。GUI 和参数化导出共用 DX11 离屏合成与静态链接的 DirectXTK ScreenGrab 写出流程。[依赖安装与验证](dev_zhcn.md#画布-png-导出)
 
-MinGW 的 Debug、Release 构建和七项 CTest 通过。指定地图的无窗验证与五种 GUI PNG 验收覆盖像素尺寸、裁切、背景、标注、中文路径、构图参数、模型加载收尾、取消保存和覆盖确认。CLI 的同参数构图对照列入 [S12](#s12)。
+MinGW 的 Debug、Release 构建和七项 CTest 通过。指定地图的无窗验证与五种 GUI PNG 验收覆盖像素尺寸、裁切、背景、标注、中文路径、构图参数、模型加载收尾、取消保存和覆盖确认。CLI 的同参数构图对照见 [S12](#s12)。
 
 <a id="s12"></a>
 
-## S12 统一 CLI 与日常地图编辑
+## S12 统一 CLI 与日常地图编辑（已完成）
 
-[Win32 启动入口](../src/main_window/win32_dx11_bootstrap.cpp)在 Debug 中识别多组 `--headless-*` 与 `--debug-headless-*` 参数。独立的地图加载、类型化快照和编辑接口可供日常命令调用，地图和资源列表的保存契约沿用 [S9](#s9)。
+`komapedit.exe --cli` 在 GUI 初始化前派发，交互会话和单次命令共用静态链接的 CLI11。Windows 控制台使用 Unicode，重定向使用 UTF-8，并通过独立的标准流和退出码反馈结果。原 45 个诊断迁入 Debug 的 `--cli debug`。[命令行操作](user-manual_zhcn.md#命令行)
 
-候选库 CLI11（BSD-3-Clause）为交互和单次执行提供共用的子命令、参数校验和帮助。执行 `vcpkg install cli11:<triplet>`，使用 `find_package(CLI11 CONFIG REQUIRED)`，在 `komapedit` 中私有链接 `CLI11::CLI11`。Win32 入口提供 Unicode 参数，并负责控制台连接和重定向。 [CLI11 安装文档](https://github.com/CLIUtils/CLI11/blob/main/book/chapters/installation.md) · [Unicode 支持](https://cliutils.github.io/CLI11/book-unicode.html)
+地图和五类资源列表使用 Maploader v15 的类型化工作副本，支持查询、批量编辑、还原与显式保存。Scenario 使用独立草稿和源哈希，保存当前 Route 的路径变更后重开线路。单次编辑通过 `--save` 写盘。[S9 工作副本](#s9)
 
-1. 在现有 `komapedit.exe` 创建 GUI 窗口前派发 `--cli`。无子命令时进入交互会话，有子命令时执行一次并退出。两种模式共用命令解析，支持带空格和 Unicode 的路径。结果写入标准输出，错误写入标准错误，退出码指示成功或失败。在 PowerShell 和 cmd 中验证终端连接、进程等待与重定向。 [Windows 控制台连接](https://learn.microsoft.com/en-us/windows/console/attachconsole) · [PowerShell 进程启动](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/start-process) · [cmd 等待参数](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/start)
-2. 支持打开地图或选定 Scenario 中的线路候选，并查询当前地图、元素、五类资源列表和 Scenario 文档。交互模式在当前会话中查询与预览已应用修改的工作副本。
-3. 为现有类型支持的地图语句和五类资源列表提供新增、修改、删除及相关预览，沿用类型化校验、工作副本应用、还原与显式保存。Scenario 字段和 `Route`／`Vehicle` 候选使用独立草稿与源哈希校验。保存涉及当前 `Route` 的变更后重新加载线路。单次编辑通过显式 `--save` 提交。
-4. 接入 [S11](#s11) 的离屏导出，按视图、位置、缩放和像素尺寸输出 PNG。线路视图使用当前加载的地图，布景模型预览可用模型路径或当前地图中的资源键。
-5. 在 Debug 与 Release 中编译日常命令。将现有 headless 的加载验证、开发诊断、测试和基准统一迁至 `--cli debug <命令>`，将相关实现和帮助限定在 Debug，并同步迁移仓库内的调用示例和验证指引。
+CLI 将位置、缩放和像素尺寸传给 [S11](#s11) 的离屏渲染器。五种视图都经过 `1024 × 640` 同参数对照。平面图、纵断面图、曲线半径图和模型预览逐像素相同，场景在右下角实时 FPS 所在区域之外逐像素相同。工作副本的线形编辑触发了重绘，还原后像素恢复。
 
-**完成条件**
-
-在 Debug 和 Release 分别验收交互与单次执行，覆盖查询、图像预览、三类文档的编辑、还原、保存重开、源文件外部修改冲突、Scenario 候选变更和脚本退出码。按同一组位置、缩放和尺寸参数对照五种视图的 GUI 与 CLI 构图。逐项核对 Debug 诊断命令迁移及 Release 帮助中的命令范围。
+MinGW Debug、Release、七项 CTest 和两种构建的 CLI 契约通过。PowerShell 和 cmd 均验证了终端会话、等待、退出码、标准流及 Unicode 路径。指定实图保存后，Debug 从 Map 重开，Release 从 Scenario 重开，均读回信号现示限速 `56` 及车站键 `0` 的验收注释。线路仓库保留这两处差异。
 
 <a id="s13"></a>
 

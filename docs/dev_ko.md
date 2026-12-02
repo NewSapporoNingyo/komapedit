@@ -28,7 +28,7 @@ komapedit는 BVE Trainsim 맵을 보고 편집하는 C++17 Windows 데스크톱 
 
 `get_3rd_party_packages.bat` 상단의 `VCPKG_ROOT`에 로컬 vcpkg 디렉터리를 지정합니다. 빌드 전에는 터미널의 `VCPKG_ROOT` 환경 변수에도 같은 경로를 설정합니다. 명령 프롬프트에서는 `set "VCPKG_ROOT=C:\path\to\vcpkg"`를 사용합니다.
 
-Assimp는 빌드 트리플릿을 사용하며 기본값은 `x64-mingw-dynamic`입니다. MSVC를 사용하는 경우 설치 전에 터미널에서 `VCPKG_DEFAULT_TRIPLET`을 `x64-windows`로 설정하고 빌드할 때도 같은 값을 사용합니다. MinGW에서 DirectXTK를 소스에서 빌드할 때는 Windows SDK의 x64 `fxc.exe`가 있는 디렉터리를 `PATH`에 추가합니다.
+Assimp와 정적 CLI11은 빌드 트리플릿을 사용하며 기본값은 `x64-mingw-dynamic`입니다. MSVC를 사용하는 경우 설치 전에 터미널에서 `VCPKG_DEFAULT_TRIPLET`을 `x64-windows`로 설정하고 빌드할 때도 같은 값을 사용합니다. MinGW에서 DirectXTK를 소스에서 빌드할 때는 Windows SDK의 x64 `fxc.exe`가 있는 디렉터리를 `PATH`에 추가합니다.
 
 저장소 루트에서 설치 스크립트를 실행합니다.
 
@@ -36,7 +36,7 @@ Assimp는 빌드 트리플릿을 사용하며 기본값은 `x64-mingw-dynamic`�
 .\get_3rd_party_packages.bat
 ```
 
-스크립트는 Dear ImGui의 `docking` 브랜치와 ImPlot을 가져오고 Assimp, 정적 DirectXTK 및 DirectXTK에 필요한 DirectXMath를 설치합니다. 이미 있는 소스와 설치된 패키지는 건너뜁니다. DirectXTK와 DirectXMath에는 MinGW에서 저장소 오버레이의 `x64-mingw-static`을, MSVC에서 `x64-windows-static-md`를 사용합니다.
+스크립트는 Dear ImGui의 `docking` 브랜치와 ImPlot을 가져오고 Assimp, 정적 CLI11, 정적 DirectXTK 및 DirectXTK에 필요한 DirectXMath를 설치합니다. 이미 있는 소스와 설치된 패키지는 건너뜁니다. DirectXTK와 DirectXMath에는 MinGW에서 저장소 오버레이의 `x64-mingw-static`을, MSVC에서 `x64-windows-static-md`를 사용합니다.
 
 ## 빌드와 테스트
 
@@ -536,7 +536,7 @@ Map 식은 `as_number()`로 피연산자를 변환합니다. 숫자 편집 필�
 #### `src/main_window/debug_headless.h`
 
 - 각 `*Options` 구조체는 하나의 명령줄 모드에 대응합니다. 맵·시나리오 불러오기, 평면도·장면·열기·편집·표 캐시 벤치마크, 장면 로더·카메라 전환, 진단 팝업, 원본 기준점, 왕복, 거리·기준 궤도·다른 궤도, 역·리소스 목록, 반복 구조물, 폐색 구간, Include, 새 파일·요소, 표 검색, 터치, 설정 저장을 다룹니다.
-- 헤더는 Debug 전용 `run_debug_headless_*()` 진입점을 선언합니다. 옵션 구조체는 `main()`의 명령줄 파싱과 테스트 구현을 연결합니다.
+- 헤더는 Debug 전용 `run_debug_headless_*()` 진입점을 선언합니다. `cli_debug.cpp`에서 CLI11에 명령과 인수를 등록합니다.
 
 #### `src/main_window/debug_headless.cpp`
 
@@ -711,9 +711,9 @@ Canvas3D는 장면을 교체할 때 배치용 궤도 인덱스를 만듭니다. 
 
 변경한 구성 요소에 맞는 검사를 고르고 빌드, 계약 테스트, headless, 수동 UI 결과를 구분해 기록합니다. 디스크 쓰기는 저장 및 다시 불러오기 후 내용을 비교합니다. 렌더링, 메뉴, 대화 상자, 끌기 등 화면 조작은 수동으로 확인합니다.
 
-`komapedit.exe`는 GUI 하위 시스템을 사용합니다. PowerShell에서 출력을 수집할 때는 `Start-Process -Wait -WindowStyle Hidden -PassThru`와 `--headless-output`
+일반 CLI 명령은 표준 스트림을 사용합니다. PowerShell에서 `Start-Process -NoNewWindow -Wait -PassThru`로 `--cli debug <command>`를 실행하고 `--headless-output`으로 보고서를 파일에 저장합니다.
 
-`--headless-load`는 `--headless-load-map`의 별칭입니다. Map이나 Scenario를 읽는 모드에는 경로를 지정합니다.
+Map이나 Scenario를 읽는 Debug 명령에 파일 경로를 지정합니다.
 
 Win32는 하드웨어 장치를 우선하며 장치 생성에서 `DXGI_ERROR_UNSUPPORTED`를 반환하면 WARP를 사용합니다. Debug headless는 프로세스에 `SetErrorMode`를 적용해 시스템 오류 대화 상자를 억제합니다. 영속성 계약은 격리된 INI 디렉터리를 사용합니다.
 
@@ -723,11 +723,11 @@ Win32는 하드웨어 장치를 우선하며 장치 생성에서 `DXGI_ERROR_UNS
 
 #### 장면과 로더
 
-`--debug-headless-scene3d-bench`의 기본값은 고정 카메라 300프레임, 25 m 샘플 간격, 뒤 100 m·앞 1200 m 범위, CPU 프레임 p95 16.67 ms 한도입니다. `--interaction moving`은 정상적인 끝점 제한을 적용하며 프레임마다 2 m 이동합니다. 모델을 불러오고 다섯 프레임을 예열한 뒤 측정합니다. 보고서에는 어댑터, 작업량, 가장 느린 프레임, 표시 인스턴스 지문이 포함됩니다.
+`--cli debug scene3d-bench`의 기본값은 고정 카메라 300프레임, 25 m 샘플 간격, 뒤 100 m·앞 1200 m 범위, CPU 프레임 p95 16.67 ms 한도입니다. `--interaction moving`은 정상적인 끝점 제한을 적용하며 프레임마다 2 m 이동합니다. 모델을 불러오고 다섯 프레임을 예열한 뒤 측정합니다. 보고서에는 어댑터, 작업량, 가장 느린 프레임, 표시 인스턴스 지문이 포함됩니다.
 
 `--profile-stages`는 중첩 CPU 단계와 비동기 GPU 타임스탬프를 기록합니다. 쿼리는 미리 할당하고 여러 프레임에 걸쳐 읽습니다. 유효하고 준비된 표본을 집계합니다. GPU 시간에는 명령 사이의 간격, CPU 상위 단계에는 하위 단계가 포함됩니다. 단계별 데이터로 병목을 찾고 전체 CPU 프레임 p95로 수용 여부를 판단합니다.
 
-측정 뒤 장면 계약은 직접 계산 경로와 캐시 경로의 double 정밀도 인스턴스 지문, 픽셀, 선택 결과를 비교합니다. 카메라 이동·회전, 청크 이동·복귀, 표시 범위 변경, 안개, 궤도 안내선을 다룹니다. `--debug-headless-scene-loader-contract`는 임시 모델과 headless D3D로 다음을 확인합니다.
+측정 뒤 장면 계약은 직접 계산 경로와 캐시 경로의 double 정밀도 인스턴스 지문, 픽셀, 선택 결과를 비교합니다. 카메라 이동·회전, 청크 이동·복귀, 표시 범위 변경, 안개, 궤도 안내선을 다룹니다. `--cli debug scene-loader-contract`는 임시 모델과 headless D3D로 다음을 확인합니다.
 
 - 반복 구조물의 거리와 모델 순서, 타입 목록 반영, Include 순서, 빠진 항목, 길이 0 구간, 선형 이동 기준점, tilt/span, 잘못된 간격, 편집·복원 무효화, 궤도 교체, 캐시 한도
 - 모델 복사 및 PutBetween 작업 스레드 실패, 취소, 요청 조정, DLL 할당과 해제의 일치, 같은 경로 모델 재사용과 다시 불러오기
@@ -736,65 +736,65 @@ Win32는 하드웨어 장치를 우선하며 장치 생성에서 `DXGI_ERROR_UNS
 
 #### 평면도와 표
 
-`--debug-headless-plan-bench`는 기본으로 `--interaction pan`을 사용해 캐시와 직접 계산 경로의 곡선, 완화곡선, Interpolate 끝점을 비교합니다. 측정 모드는 히트 결과를 전수 검색과 비교합니다. 작은 점 집합은 선형 탐색, 큰 집합은 공간 격자를 사용합니다. `measure-stationary`는 포인터를 고정하고 `measure-moving`은 결정적인 경로를 따릅니다.
+`--cli debug plan-bench`는 기본으로 `--interaction pan`을 사용해 캐시와 직접 계산 경로의 곡선, 완화곡선, Interpolate 끝점을 비교합니다. 측정 모드는 히트 결과를 전수 검색과 비교합니다. 작은 점 집합은 선형 탐색, 큰 집합은 공간 격자를 사용합니다. `measure-stationary`는 포인터를 고정하고 `measure-moving`은 결정적인 경로를 따릅니다.
 
 평면도, 장면, 기준 궤도 편집은 임시 Map/Include 계약으로 Interpolate의 인수 0/1/2개 형식, 적용·삭제·초기화, 원본 식별 정보와 고유한 편집 마커를 검증합니다. 실제 노선에서는 사용 가능한 대상을 확인합니다. 빈 행, 이벤트, 마커 집합은 서로 일치해야 하며 인스턴스가 필요한 검사는 해당 없음으로 보고합니다. 기준 궤도 편집은 `rand()`로 원본 파일을 선택하는 맵을 포함해 Preview→Edit 병합도 검사합니다.
 
-`--debug-headless-table-cache-bench`는 편집 메타데이터, 도구 모음 텍스처용 D3D11 장치와 INI 저장을 끈 ImGui/ImPlot 컨텍스트를 사용합니다. 각 샘플은 콜드 캐시 재구축, 웜 캐시 10만 회 호출의 회당 평균 시간, 전체 표를 그리는 한 프레임을 측정합니다. 행, 셀, 식별 정보, 동적 헤더, 너비의 지문을 확인합니다. 원본의 바이트와 해시는 측정 구간 밖에서 검사합니다. 기본값은 반복 5회(범위 1–100), 샘플 간격 25 m입니다. 구조물 모델 검색은 `PASS`, `FAIL`, 또는 이유와 함께 `SKIP`을 출력합니다.
+`--cli debug table-cache-bench`는 편집 메타데이터, 도구 모음 텍스처용 D3D11 장치와 INI 저장을 끈 ImGui/ImPlot 컨텍스트를 사용합니다. 각 샘플은 콜드 캐시 재구축, 웜 캐시 10만 회 호출의 회당 평균 시간, 전체 표를 그리는 한 프레임을 측정합니다. 행, 셀, 식별 정보, 동적 헤더, 너비의 지문을 확인합니다. 원본의 바이트와 해시는 측정 구간 밖에서 검사합니다. 기본값은 반복 5회(범위 1–100), 샘플 간격 25 m입니다. 구조물 모델 검색은 `PASS`, `FAIL`, 또는 이유와 함께 `SKIP`을 출력합니다.
 
-`--debug-headless-diagnostics-popup-bench`는 섞인 로그 100,000건으로 동시 입력 순서, 스냅샷 리비전별 캐싱, 클리핑 렌더링을 검사합니다.
+`--cli debug diagnostics-popup-bench`는 섞인 로그 100,000건으로 동시 입력 순서, 스냅샷 리비전별 캐싱, 클리핑 렌더링을 검사합니다.
 
 #### 편집
 
-`--debug-headless-edit-bench`는 실제 적용, 지연 삭제, 저장, 되돌리기, 갱신 경로를 호출합니다. 입력 맵에는 편집 가능한 `Structure.Put`, `Repeater.Begin`, `Curve.SetGauge`가 필요합니다. 원본 순서에서 처음 유효한 대상을 골라 정해진 좌표·궤간 증분을 적용합니다. 입력 노선은 메모리 작업과 바이트·해시 확인에 사용합니다. 저장은 상대 의존성을 유지한 배타적 임시 폴더의 일반 파일 사본에 수행합니다. 경로 경계와 재분석 지점을 확인하고 실행 후 정리합니다.
+`--cli debug edit-bench`는 실제 적용, 지연 삭제, 저장, 되돌리기, 갱신 경로를 호출합니다. 입력 맵에는 편집 가능한 `Structure.Put`, `Repeater.Begin`, `Curve.SetGauge`가 필요합니다. 원본 순서에서 처음 유효한 대상을 골라 정해진 좌표·궤간 증분을 적용합니다. 입력 노선은 메모리 작업과 바이트·해시 확인에 사용합니다. 저장은 상대 의존성을 유지한 배타적 임시 폴더의 일반 파일 사본에 수행합니다. 경로 경계와 재분석 지점을 확인하고 실행 후 정리합니다.
 
 기본값은 `--scene off`, `--repeat 5`(1–100), `--unit-distance 25`입니다. 장면을 켜면 1260×680 캔버스, 뒤 100 m·앞 1200 m 범위, 노선의 최소 거리 + 500 m의 카메라를 사용하며 일반 API에서 범위를 제한합니다. 반복마다 사본을 복원하고 새 App을 만듭니다. 최초 모델을 불러온 뒤부터 필요한 첫 장면 프레임까지 측정합니다. 보고서에는 대상 식별 정보, 중첩 단계, 전체 중앙값·p95·최댓값, 원본 검사, 갱신·롤백 계약이 포함됩니다. 3D 상태마다 프로세스 세 개에서 각각 다섯 번 반복합니다.
 
 ### 명령 진입점
 
 ```bat
-build\komapedit.exe --headless-load-map <map-path> --headless-output build\headless-load-map.txt
-build\komapedit.exe --headless-load-scenario <scenario-path> [--scenario-index N] [--expect-no-map] [--scenario-edit-roundtrip] --headless-output build\headless-load-scenario.txt
-build\komapedit.exe --debug-headless-scenario-lifecycle <scenario-path> [--scenario-index N] [--unit-distance M] --headless-output build\scenario-lifecycle.txt
-build\komapedit.exe --debug-headless-plan-bench <map-path> --interaction pan|measure-stationary|measure-moving --headless-output build\headless-plan-bench.txt
-build\komapedit.exe --debug-headless-open-bench <map-path> --repeat 3 --headless-output build\headless-open-bench.txt
-build\komapedit.exe --debug-headless-table-cache-bench <map-path> --repeat 5 --unit-distance 25 --headless-output build\table-cache-bench.txt
-build\komapedit.exe --debug-headless-scene3d-bench <map-path> --window-back-m 100 --window-forward-m 1200 [--interaction stationary|moving] [--profile-stages] --headless-output build\headless-scene3d-bench.txt
-build\komapedit.exe --debug-headless-scene-loader-contract --headless-output build\scene-loader-contract.txt
-build\komapedit.exe --debug-headless-diagnostics-popup-bench --headless-output build\diagnostics-popup-bench.txt
-build\komapedit.exe --debug-headless-scene-camera-transfer <map-path> --headless-output build\scene-camera-transfer.txt
-build\komapedit.exe --debug-headless-source-anchors <map-path> --headless-output build\source-anchors.txt
-build\komapedit.exe --debug-headless-station-list-edit <map-path> --headless-output build\station-list-edit.txt
-build\komapedit.exe --debug-headless-station-put-margin-edit <map-path> --headless-output build\station-put-margin-edit.txt
-build\komapedit.exe --debug-headless-edit-roundtrip <map-path> --headless-output build\edit-roundtrip.txt
-build\komapedit.exe --debug-headless-edit-bench <map-path> --scene off|on --repeat 5 --unit-distance 25 --headless-output build\edit-bench.txt
-build\komapedit.exe --debug-headless-own-track-edit <map-path> --headless-output build\own-track-edit.txt
-build\komapedit.exe --debug-headless-other-track-edit <map-path> [--commit] --headless-output build\other-track-edit.txt
-build\komapedit.exe --debug-headless-distance-edit-batch <map-path> --headless-output build\distance-edit-batch.txt
-build\komapedit.exe --debug-headless-auto-insert-diagnostics <fixture-directory> [--unit-distance M] --headless-output build\auto-insert-diagnostics.txt
-build\komapedit.exe --debug-headless-repeater-edit-batch <map-path> --headless-output build\repeater-edit-batch.txt
-build\komapedit.exe --debug-headless-repeater-key-edit <map-path> [--commit] --headless-output build\repeater-key-edit.txt
-build\komapedit.exe --debug-headless-other-track-key-edit <map-path> [--commit] --headless-output build\other-track-key-edit.txt
-build\komapedit.exe --debug-headless-insert-edit <map-path> --repeater-only [--commit] --headless-output build\repeater-insert-edit.txt
-build\komapedit.exe --debug-headless-include-delete <map-path> [--index N] [--commit] --headless-output build\include-delete.txt
-build\komapedit.exe --debug-headless-include-replace <map-path> --new-path <file> [--index N] [--commit] --headless-output build\include-replace.txt
-build\komapedit.exe --debug-headless-resource-list-replace <map-path> --headless-output build\resource-list-replace.txt
-build\komapedit.exe --debug-headless-resource-list-insert <map-path> --kind structure|signal --headless-output build\resource-list-insert.txt
-build\komapedit.exe --debug-headless-signal-aspect-columns <map-or-scenario-path> --headless-output build\signal-aspect-columns.txt
-build\komapedit.exe --debug-headless-new-file-wizard <nonexistent-map-path-under-tests> --headless-output build\new-file-wizard.txt
-build\komapedit.exe --debug-headless-scenario-create <nonexistent-scenario-path-under-tests> --route <existing-map-path> --headless-output build\scenario-create.txt
-build\komapedit.exe --debug-headless-fresh-resource-list-workflow <map-path> --headless-output build\fresh-resource-list.txt
-build\komapedit.exe --debug-headless-include-import-create <map-path> --headless-output build\include-import-create.txt
-build\komapedit.exe --debug-headless-new-element-edit <map-path> [--commit] --headless-output build\new-element-edit.txt
-build\komapedit.exe --debug-headless-light-edit <map-path> --headless-output build\headless-light-edit.txt
-build\komapedit.exe --debug-headless-pretrain-edit <map-path> --headless-output build\headless-pretrain-edit.txt
-build\komapedit.exe --debug-headless-legacy-fog-edit <map-path> --unit-distance 25 --headless-output build\headless-legacy-fog-edit.txt
-build\komapedit.exe --debug-headless-sparse-new-element <map-path> --headless-output build\sparse-new-element.txt
-build\komapedit.exe --debug-headless-section-edit-batch <map-path> [--commit] --headless-output build\section-edit-batch.txt
-build\komapedit.exe --debug-headless-table-find --headless-output build\headless-table-find.txt
-build\komapedit.exe --debug-headless-touch-input --headless-output build\headless-touch-input.txt
-build\komapedit.exe --debug-headless-settings-persistence --headless-output build\settings-persistence.txt
-build\komapedit.exe --debug-headless-curve-parameter-edit <map-path> --headless-output build\curve-parameter-edit.txt
+build\komapedit.exe --cli debug load-map <map-path> --headless-output build\headless-load-map.txt
+build\komapedit.exe --cli debug load-scenario <scenario-path> [--scenario-index N] [--expect-no-map] [--scenario-edit-roundtrip] --headless-output build\headless-load-scenario.txt
+build\komapedit.exe --cli debug scenario-lifecycle <scenario-path> [--scenario-index N] [--unit-distance M] --headless-output build\scenario-lifecycle.txt
+build\komapedit.exe --cli debug plan-bench <map-path> --interaction pan|measure-stationary|measure-moving --headless-output build\headless-plan-bench.txt
+build\komapedit.exe --cli debug open-bench <map-path> --repeat 3 --headless-output build\headless-open-bench.txt
+build\komapedit.exe --cli debug table-cache-bench <map-path> --repeat 5 --unit-distance 25 --headless-output build\table-cache-bench.txt
+build\komapedit.exe --cli debug scene3d-bench <map-path> --window-back-m 100 --window-forward-m 1200 [--interaction stationary|moving] [--profile-stages] --headless-output build\headless-scene3d-bench.txt
+build\komapedit.exe --cli debug scene-loader-contract --headless-output build\scene-loader-contract.txt
+build\komapedit.exe --cli debug diagnostics-popup-bench --headless-output build\diagnostics-popup-bench.txt
+build\komapedit.exe --cli debug scene-camera-transfer <map-path> --headless-output build\scene-camera-transfer.txt
+build\komapedit.exe --cli debug source-anchors <map-path> --headless-output build\source-anchors.txt
+build\komapedit.exe --cli debug station-list-edit <map-path> --headless-output build\station-list-edit.txt
+build\komapedit.exe --cli debug station-put-margin-edit <map-path> --headless-output build\station-put-margin-edit.txt
+build\komapedit.exe --cli debug edit-roundtrip <map-path> --headless-output build\edit-roundtrip.txt
+build\komapedit.exe --cli debug edit-bench <map-path> --scene off|on --repeat 5 --unit-distance 25 --headless-output build\edit-bench.txt
+build\komapedit.exe --cli debug own-track-edit <map-path> --headless-output build\own-track-edit.txt
+build\komapedit.exe --cli debug other-track-edit <map-path> [--commit] --headless-output build\other-track-edit.txt
+build\komapedit.exe --cli debug distance-edit-batch <map-path> --headless-output build\distance-edit-batch.txt
+build\komapedit.exe --cli debug auto-insert-diagnostics <fixture-directory> [--unit-distance M] --headless-output build\auto-insert-diagnostics.txt
+build\komapedit.exe --cli debug repeater-edit-batch <map-path> --headless-output build\repeater-edit-batch.txt
+build\komapedit.exe --cli debug repeater-key-edit <map-path> [--commit] --headless-output build\repeater-key-edit.txt
+build\komapedit.exe --cli debug other-track-key-edit <map-path> [--commit] --headless-output build\other-track-key-edit.txt
+build\komapedit.exe --cli debug insert-edit <map-path> --repeater-only [--commit] --headless-output build\repeater-insert-edit.txt
+build\komapedit.exe --cli debug include-delete <map-path> [--index N] [--commit] --headless-output build\include-delete.txt
+build\komapedit.exe --cli debug include-replace <map-path> --new-path <file> [--index N] [--commit] --headless-output build\include-replace.txt
+build\komapedit.exe --cli debug resource-list-replace <map-path> --headless-output build\resource-list-replace.txt
+build\komapedit.exe --cli debug resource-list-insert <map-path> --kind structure|signal --headless-output build\resource-list-insert.txt
+build\komapedit.exe --cli debug signal-aspect-columns <map-or-scenario-path> --headless-output build\signal-aspect-columns.txt
+build\komapedit.exe --cli debug new-file-wizard <nonexistent-map-path-under-tests> --headless-output build\new-file-wizard.txt
+build\komapedit.exe --cli debug scenario-create <nonexistent-scenario-path-under-tests> --route <existing-map-path> --headless-output build\scenario-create.txt
+build\komapedit.exe --cli debug fresh-resource-list-workflow <map-path> --headless-output build\fresh-resource-list.txt
+build\komapedit.exe --cli debug include-import-create <map-path> --headless-output build\include-import-create.txt
+build\komapedit.exe --cli debug new-element-edit <map-path> [--commit] --headless-output build\new-element-edit.txt
+build\komapedit.exe --cli debug light-edit <map-path> --headless-output build\headless-light-edit.txt
+build\komapedit.exe --cli debug pretrain-edit <map-path> --headless-output build\headless-pretrain-edit.txt
+build\komapedit.exe --cli debug legacy-fog-edit <map-path> --unit-distance 25 --headless-output build\headless-legacy-fog-edit.txt
+build\komapedit.exe --cli debug sparse-new-element <map-path> --headless-output build\sparse-new-element.txt
+build\komapedit.exe --cli debug section-edit-batch <map-path> [--commit] --headless-output build\section-edit-batch.txt
+build\komapedit.exe --cli debug table-find --headless-output build\headless-table-find.txt
+build\komapedit.exe --cli debug touch-input --headless-output build\headless-touch-input.txt
+build\komapedit.exe --cli debug settings-persistence --headless-output build\settings-persistence.txt
+build\komapedit.exe --cli debug curve-parameter-edit <map-path> --headless-output build\curve-parameter-edit.txt
 build\bin\typed_snapshot_tests.exe signal-glare <map-path> [--commit]
 ```
 
@@ -802,18 +802,18 @@ build\bin\typed_snapshot_tests.exe signal-glare <map-path> [--commit]
 
 | 명령 | 입력과 쓰기 범위 | 주요 검사 |
 | --- | --- | --- |
-| `--debug-headless-resource-list-replace` | 맵 경로. Win32 파일 선택기에서 다른 유효한 Structure List를 직접 선택하고 메모리에 적용 | Preview/Edit 메타데이터 병합, 안정적 식별 정보, 전체 재파싱, 목록 캐시·경로 갱신, 다시 불러온 뒤 원본 해시. 취소, 같은 파일 선택, 잘못된 목록은 FAIL |
-| `--debug-headless-resource-list-insert` | 맵 경로와 `--kind structure` 또는 `signal`. 메모리 적용. `--commit`은 거부 | Structure는 Include로 불러온 목록이 필요하며 2개 필드 행과 위·아래 순서를 검사. Signal은 기본·눈부심 삽입 묶음, 6개 필드의 기본 행, 명시적 눈부심 추가를 검사. 둘 다 초기화와 원본 해시 검사 |
-| `--debug-headless-signal-aspect-columns` | 맵·시나리오. 입력 노선 편집은 메모리에서 실행하고 저장·다시 불러오기는 임시 픽스처를 사용. `--commit`은 거부 | 실제 열 작업, 확인과 취소, 독립된 기본·눈부심 너비, 적용·되돌리기 반복, 표시 한도 |
-| `--debug-headless-new-file-wizard` | `tests/` 아래 아직 없는 맵 경로. 파일을 만들고 실행 뒤 정리 | 빈 맵 다시 불러오기, 배타적 생성, 기존 목록 재사용, 다섯 Load 유형 준비 및 저장, 빈 목록 다시 불러오기 |
-| `--debug-headless-scenario-create` | `tests/` 아래 아직 없는 시나리오 경로와 기존 맵을 가리키는 `--route`. 새 시나리오는 실행 뒤 삭제 | 공식 키 순서, 중복 생성 거부, 필드 존재 비트, 상대 경로·기본 가중치, 시나리오 미리 보기, 비동기 맵 불러오기, 기록 보존 |
-| `--debug-headless-scenario-lifecycle` | 시나리오. 입력 원본을 읽고 배타적 임시 폴더에 기록 | 기록, 메타데이터 게시, 다시 불러올 때 보기 복원, 단일·복수 Route 선택, 생성·불러오기, 맵 우선 저장, 설정·레이아웃 재시도, CSV 내보내기, 파일 실패 처리 |
-| `--debug-headless-fresh-resource-list-workflow` | 맵 경로. 입력을 읽고 임시 폴더에 Map, Structure, Station, Signal 픽스처 생성 | 거리 구문이 없는 맵의 Load 대상. 미저장 Load 여러 개와 빈 목록의 첫 행을 한 배치에 적용. Signal 반복 적용, 눈부심 삭제·재추가, 되돌리기, 인접 행 저장·다시 불러오기. `input_map_bytes_unchanged`와 `fixture_files_cleaned` 확인 |
-| `--debug-headless-table-find` | 내장 픽스처 | 역 초안의 일반 Sound 참조와 Sound3D를 구분. 쉼표·공백이 있는 Repeater 키 확인. 찾기 전에 활성 Signal 기본·눈부심 셀을 초안에 반영 |
+| `--cli debug resource-list-replace` | 맵 경로. Win32 파일 선택기에서 다른 유효한 Structure List를 직접 선택하고 메모리에 적용 | Preview/Edit 메타데이터 병합, 안정적 식별 정보, 전체 재파싱, 목록 캐시·경로 갱신, 다시 불러온 뒤 원본 해시. 취소, 같은 파일 선택, 잘못된 목록은 FAIL |
+| `--cli debug resource-list-insert` | 맵 경로와 `--kind structure` 또는 `signal`. 메모리 적용. `--commit`은 거부 | Structure는 Include로 불러온 목록이 필요하며 2개 필드 행과 위·아래 순서를 검사. Signal은 기본·눈부심 삽입 묶음, 6개 필드의 기본 행, 명시적 눈부심 추가를 검사. 둘 다 초기화와 원본 해시 검사 |
+| `--cli debug signal-aspect-columns` | 맵·시나리오. 입력 노선 편집은 메모리에서 실행하고 저장·다시 불러오기는 임시 픽스처를 사용. `--commit`은 거부 | 실제 열 작업, 확인과 취소, 독립된 기본·눈부심 너비, 적용·되돌리기 반복, 표시 한도 |
+| `--cli debug new-file-wizard` | `tests/` 아래 아직 없는 맵 경로. 파일을 만들고 실행 뒤 정리 | 빈 맵 다시 불러오기, 배타적 생성, 기존 목록 재사용, 다섯 Load 유형 준비 및 저장, 빈 목록 다시 불러오기 |
+| `--cli debug scenario-create` | `tests/` 아래 아직 없는 시나리오 경로와 기존 맵을 가리키는 `--route`. 새 시나리오는 실행 뒤 삭제 | 공식 키 순서, 중복 생성 거부, 필드 존재 비트, 상대 경로·기본 가중치, 시나리오 미리 보기, 비동기 맵 불러오기, 기록 보존 |
+| `--cli debug scenario-lifecycle` | 시나리오. 입력 원본을 읽고 배타적 임시 폴더에 기록 | 기록, 메타데이터 게시, 다시 불러올 때 보기 복원, 단일·복수 Route 선택, 생성·불러오기, 맵 우선 저장, 설정·레이아웃 재시도, CSV 내보내기, 파일 실패 처리 |
+| `--cli debug fresh-resource-list-workflow` | 맵 경로. 입력을 읽고 임시 폴더에 Map, Structure, Station, Signal 픽스처 생성 | 거리 구문이 없는 맵의 Load 대상. 미저장 Load 여러 개와 빈 목록의 첫 행을 한 배치에 적용. Signal 반복 적용, 눈부심 삭제·재추가, 되돌리기, 인접 행 저장·다시 불러오기. `input_map_bytes_unchanged`와 `fixture_files_cleaned` 확인 |
+| `--cli debug table-find` | 내장 픽스처 | 역 초안의 일반 Sound 참조와 Sound3D를 구분. 쉼표·공백이 있는 Repeater 키 확인. 찾기 전에 활성 Signal 기본·눈부심 셀을 초안에 반영 |
 
 ### 요소 편집과 삽입
 
-`--debug-headless-new-element-edit`는 실제 마법사, 속성 창, 지연 삭제·취소 경로를 사용합니다. 리소스, 반복 구조물, 구조물, 다른 궤도, 곡선·구배 조합 템플릿을 다룹니다. 시작·끝 거리, 완화 구간·캔트 연결, 원본 순서, 대상 파일과 후속 편집을 검사합니다. 리소스 목록 키는 맞는 템플릿의 필드를 채웁니다.
+`--cli debug new-element-edit`는 실제 마법사, 속성 창, 지연 삭제·취소 경로를 사용합니다. 리소스, 반복 구조물, 구조물, 다른 궤도, 곡선·구배 조합 템플릿을 다룹니다. 시작·끝 거리, 완화 구간·캔트 연결, 원본 순서, 대상 파일과 후속 편집을 검사합니다. 리소스 목록 키는 맞는 템플릿의 필드를 채웁니다.
 
 기본 실행은 초기화·다시 불러오기 후 원본 해시를 확인합니다. `--commit`을 지정하면 저장이 짝지은 곡선·구배 구문을 선택한 원본에 쓰고 물리 diff를 확인할 수 있게 남깁니다. 원장이 섞이는 사례에는 편집 가능한 `Structure.Put`과 다른 궤도 위치·X/Y 보간 매개변수 행이 필요합니다. 삽입 순서, x/y 반복 편집, 단일 필드 복원, 적용·되돌리기 실패와 보기 상태를 검사합니다. 관련 저장·새로 불러오기 검사는 임시 픽스처 네 세트를 사용합니다.
 
@@ -823,13 +823,13 @@ build\bin\typed_snapshot_tests.exe signal-glare <map-path> [--commit]
 
 | 명령 | 입력 조건 | 검사 |
 | --- | --- | --- |
-| `--debug-headless-light-edit` | `tests\light_valid.txt` 등 유효한 Light 선언이 일부 포함된 맵 | 메타데이터 병합, 세 형식 모두 적용, 지연 삭제, 거리 0에서 세 마법사 삽입, 계산값과 원본 형태, 원래 선언 집합으로 되돌리기 및 바이트 검사 |
-| `--debug-headless-pretrain-edit` | 기존 `PreTrain.Pass`가 있는 맵 | `headless_pretrain.cpp`에서 시각과 초의 반복 적용, 거리, 잘못된 입력, 삭제, 마법사 생성, 삽입 후 편집·취소, 되돌리기, 2D 식별 정보·레이블 및 3D 마커 데이터 검사 |
-| `--debug-headless-legacy-fog-edit` | 구형 안개 행이 0개 이상인 맵 | `legacy_fog_edit_validation.cpp`의 식별 정보, 잘못된 입력, 반복 적용, 삭제, 마법사 생성 및 되돌리기. WARP 장면에서 안개 갱신 검사. 표·평면도 캐시와 전체 재구축 예약도 검사 |
-| `--debug-headless-curve-parameter-edit` | SetGauge, SetCenter, SetFunction이 있는 맵 | CG/CC/CF 식별 정보, 흰색 표지, 개별 표시, 속성 창의 거리와 매개변수, `SetFunction(2)` 거부, 삭제·생성, 되돌리기, 원본 바이트 |
-| `--debug-headless-station-put-margin-edit` | 편집 가능한 `Station.Put`이 있는 맵 | 기존 배치를 골라 거리 보고. 0 또는 부호가 잘못된 허용 범위 거부, 마법사 기본값 `margin1=-5` 및 `margin2=5`, 유효한 삽입, 되돌리기 검사 |
-| `--debug-headless-sparse-new-element` | 수치 거리 구문이 0개나 1개이거나 866 미만에서 끝나는 비감소 기준점이 있는 대상 원본 | 실제 `DrawDistance.Change(500)` 마법사를 희소 원본의 거리 25 또는 단조 끝 구간의 866에서 실행. 블록 재사용, 앞·뒤 삽입, 원본 텍스트, 새 행의 식별 정보와 값, 초기화 뒤 해시 확인 |
-| `--debug-headless-auto-insert-diagnostics` | `testmap\auto_insert_failures` 픽스처 폴더 | 물리 파일, 줄, 유형, 거리, 식별 정보로 대상 선택. 자동 성공, 수동 복구, 확정 거부, 모든 후보의 실제 적용, 두 번째 적용, 재시도 종료, 초기화 확인. 성공 조건은 `failed_cases=0` 및 `result=PASS` |
+| `--cli debug light-edit` | `tests\light_valid.txt` 등 유효한 Light 선언이 일부 포함된 맵 | 메타데이터 병합, 세 형식 모두 적용, 지연 삭제, 거리 0에서 세 마법사 삽입, 계산값과 원본 형태, 원래 선언 집합으로 되돌리기 및 바이트 검사 |
+| `--cli debug pretrain-edit` | 기존 `PreTrain.Pass`가 있는 맵 | `headless_pretrain.cpp`에서 시각과 초의 반복 적용, 거리, 잘못된 입력, 삭제, 마법사 생성, 삽입 후 편집·취소, 되돌리기, 2D 식별 정보·레이블 및 3D 마커 데이터 검사 |
+| `--cli debug legacy-fog-edit` | 구형 안개 행이 0개 이상인 맵 | `legacy_fog_edit_validation.cpp`의 식별 정보, 잘못된 입력, 반복 적용, 삭제, 마법사 생성 및 되돌리기. WARP 장면에서 안개 갱신 검사. 표·평면도 캐시와 전체 재구축 예약도 검사 |
+| `--cli debug curve-parameter-edit` | SetGauge, SetCenter, SetFunction이 있는 맵 | CG/CC/CF 식별 정보, 흰색 표지, 개별 표시, 속성 창의 거리와 매개변수, `SetFunction(2)` 거부, 삭제·생성, 되돌리기, 원본 바이트 |
+| `--cli debug station-put-margin-edit` | 편집 가능한 `Station.Put`이 있는 맵 | 기존 배치를 골라 거리 보고. 0 또는 부호가 잘못된 허용 범위 거부, 마법사 기본값 `margin1=-5` 및 `margin2=5`, 유효한 삽입, 되돌리기 검사 |
+| `--cli debug sparse-new-element` | 수치 거리 구문이 0개나 1개이거나 866 미만에서 끝나는 비감소 기준점이 있는 대상 원본 | 실제 `DrawDistance.Change(500)` 마법사를 희소 원본의 거리 25 또는 단조 끝 구간의 866에서 실행. 블록 재사용, 앞·뒤 삽입, 원본 텍스트, 새 행의 식별 정보와 값, 초기화 뒤 해시 확인 |
+| `--cli debug auto-insert-diagnostics` | `testmap\auto_insert_failures` 픽스처 폴더 | 물리 파일, 줄, 유형, 거리, 식별 정보로 대상 선택. 자동 성공, 수동 복구, 확정 거부, 모든 후보의 실제 적용, 두 번째 적용, 재시도 종료, 초기화 확인. 성공 조건은 `failed_cases=0` 및 `result=PASS` |
 
 PreTrain `passTime`은 따옴표 없는 `hh:mm:ss` 또는 유한한 초를 받습니다. 24시간을 넘는 값과 이전 값 이하의 시각도 포함합니다. 임시 타입 계약 픽스처는 PreTrain과 Legacy.Fog의 인코딩, BOM·줄바꿈, Include, 디스크 동시성, 저장·다시 불러오기를 검사합니다. 자동 삽입 계약은 파일 끝 혼합 배치와 오래된 선택도 다룹니다.
 
@@ -839,19 +839,19 @@ PreTrain `passTime`은 따옴표 없는 `hh:mm:ss` 또는 유한한 초를 받�
 
 | 명령 | 입력 조건과 검증 범위 |
 | --- | --- |
-| `--debug-headless-repeater-key-edit` | 명시적 맵 경로. 연결 전체 이름 변경 검증 |
-| `--debug-headless-other-track-key-edit` | 명시적 맵 경로. 두 구문 이상인 문자열 키의 다른 궤도를 골라 전체 궤도의 원자성, 맵 전체 중복 이름, 의존 참조, 적용·초기화·다시 불러오기, 대상·파일 해시 검사 |
-| `--debug-headless-insert-edit --repeater-only` | 고유한 키의 Begin과 Begin0을 각각 생성. 모의 실행과 적용·초기화를 수행하며 커밋할 때 저장·다시 불러오기 검사 |
-| `--debug-headless-include-delete` | 명시적 맵 경로. `--index` 기본값 0. 오래된 해시 거부, 하위 트리 삭제, 대상 외 의미, 초기화를 검사. 남는 구문이 제거 대상 하위 트리에 의존하면 삭제 차단 |
-| `--debug-headless-include-replace` | 명시적 맵 경로, `--new-path <file>` 및 기본값 0인 `--index`. 경로를 작은따옴표로 감싼 인수로 기록. 기존·새 하위 트리를 제외한 전체 의미, 구조 갱신, 초기화·다시 불러오기를 검사. 이전 변수 의존성과 중복 Load는 차단 |
+| `--cli debug repeater-key-edit` | 명시적 맵 경로. 연결 전체 이름 변경 검증 |
+| `--cli debug other-track-key-edit` | 명시적 맵 경로. 두 구문 이상인 문자열 키의 다른 궤도를 골라 전체 궤도의 원자성, 맵 전체 중복 이름, 의존 참조, 적용·초기화·다시 불러오기, 대상·파일 해시 검사 |
+| `--cli debug insert-edit --repeater-only` | 고유한 키의 Begin과 Begin0을 각각 생성. 모의 실행과 적용·초기화를 수행하며 커밋할 때 저장·다시 불러오기 검사 |
+| `--cli debug include-delete` | 명시적 맵 경로. `--index` 기본값 0. 오래된 해시 거부, 하위 트리 삭제, 대상 외 의미, 초기화를 검사. 남는 구문이 제거 대상 하위 트리에 의존하면 삭제 차단 |
+| `--cli debug include-replace` | 명시적 맵 경로, `--new-path <file>` 및 기본값 0인 `--index`. 경로를 작은따옴표로 감싼 인수로 기록. 기존·새 하위 트리를 제외한 전체 의미, 구조 갱신, 초기화·다시 불러오기를 검사. 이전 변수 의존성과 중복 Load는 차단 |
 
-`--debug-headless-include-import-create`는 명시한 입력 맵 옆에 고유한 이름의 임시 하위 맵을 만듭니다. 기존 파일 가져오기, 파일 만들기, Include 삽입, 거리 0 기준점, 재파싱, 구조 갱신을 검사합니다. 하위 맵은 BOM 없는 UTF-8, CRLF, `BveTs Map 2.02:utf-8` 헤더를 사용합니다. 상위 맵에는 메모리 적용·초기화를 수행합니다. 원본 해시를 확인하고 임시 하위 맵을 제거합니다.
+`--cli debug include-import-create`는 명시한 입력 맵 옆에 고유한 이름의 임시 하위 맵을 만듭니다. 기존 파일 가져오기, 파일 만들기, Include 삽입, 거리 0 기준점, 재파싱, 구조 갱신을 검사합니다. 하위 맵은 BOM 없는 UTF-8, CRLF, `BveTs Map 2.02:utf-8` 헤더를 사용합니다. 상위 맵에는 메모리 적용·초기화를 수행합니다. 원본 해시를 확인하고 임시 하위 맵을 제거합니다.
 
 ### 제작자 메시지와 설정 저장
 
-`--debug-headless-creator-message <map-or-scenario-path> [--scenario-index N] [--unit-distance M] --headless-output <report>`는 입력을 읽고 원본 파일 바이트를 확인하며 `--commit`을 거부합니다. 별도의 임시 맵과 기록 설정으로 Preview/Edit 메타데이터, 마법사, 원래 내용, 미적용 초안의 저장 차단, 적용·되돌리기·저장·다시 불러오기, Include 메시지, 문서 열기 팝업, 숨김 설정을 검증합니다. DLL 계약은 물리 메시지 중복 제거와 원본 확장 순서를 확인합니다.
+`--cli debug creator-message <map-or-scenario-path> [--scenario-index N] [--unit-distance M] --headless-output <report>`는 입력을 읽고 원본 파일 바이트를 확인하며 `--commit`을 거부합니다. 별도의 임시 맵과 기록 설정으로 Preview/Edit 메타데이터, 마법사, 원래 내용, 미적용 초안의 저장 차단, 적용·되돌리기·저장·다시 불러오기, Include 메시지, 문서 열기 팝업, 숨김 설정을 검증합니다. DLL 계약은 물리 메시지 중복 제거와 원본 확장 순서를 확인합니다.
 
-`--debug-headless-settings-persistence`는 표준 설정·기록 왕복, 잘못된 항목의 기본값, 읽은 뒤 바이트 보존을 검사합니다. 제작자 메시지의 `has_messages`와 `suppressed`는 `0`/`1`로 저장합니다. 정확히 `1`일 때 true로 읽습니다.
+`--cli debug settings-persistence`는 표준 설정·기록 왕복, 잘못된 항목의 기본값, 읽은 뒤 바이트 보존을 검사합니다. 제작자 메시지의 `has_messages`와 `suppressed`는 `0`/`1`로 저장합니다. 정확히 `1`일 때 true로 읽습니다.
 
 ### 수동 확인
 

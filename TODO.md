@@ -1,21 +1,14 @@
 # komapedit 开发待办
 
-S12–S28 按默认开发顺序列出待办。详细步骤、改动位置、阶段依赖和完成条件见[开发计划](docs/devplan.md)。候选库安装命令中的 `<triplet>` 按[依赖安装说明](docs/devplan.md#dependency-setup)选择。
+S13–S28 按默认开发顺序列出待办。详细步骤、改动位置、阶段依赖和完成条件见[开发计划](docs/devplan.md)。候选库安装命令中的 `<triplet>` 按[依赖安装说明](docs/devplan.md#dependency-setup)选择。
 
 各项完成实现与验收后，将结果移入[完成事项归档](docs/TODO_done.md)，同步调整本文件与开发计划。
 
-<a id="s12"></a>
+## S12问题修复与优化
 
-## S12 统一 CLI 与日常地图编辑
-
-详见[开发计划 S12](docs/devplan.md#s12)。
-
-候选依赖为 CLI11，用于两种 CLI 模式共用的命令解析和帮助。执行 `vcpkg install cli11:<triplet>`，在应用中私有链接 `CLI11::CLI11`。
-
-- [ ] 在 `komapedit.exe` 中提供交互和单次执行两种模式，共用命令解析，支持输出重定向和脚本退出码。
-- [ ] 打开地图或选定 Scenario 线路候选，提供查询和预览。支持现有类型覆盖的地图语句、五类资源列表和 Scenario 字段及候选的编辑、还原和显式保存。
-- [ ] 复用 [S11](docs/devplan.md#s11)，按视图、位置、缩放和像素尺寸导出 PNG，与同参数的 GUI 构图对照。
-- [ ] 在 Debug 和 Release 验收日常命令，将现有诊断、测试和基准迁入 Debug 子命令，同步调用示例与验证指引。
+- [ ] 1.测试目录混入了python脚本，需修正测试方式（避免无python环境的设备上无法运行测试）
+- [ ] 2.在测试目录下启动powershell之后，输入`.\komapedit.exe --cli`之后几乎无法交互（处于完全无法通过键盘输入任何字符的状态）
+- [ ] 3.除修复问题2外，需要加入启动时的文本反馈（显示类似`KoMapEdit v0.8.1 githash/branch`的信息，下方换一行显示“>>”），具体可参考在控制台无任何参数直接执行“python”时的输出样式。
 
 <a id="s13"></a>
 

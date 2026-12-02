@@ -7,7 +7,7 @@ description: Select and run komapedit's Debug builds, registered CTests, DLL che
 
 ## Prepare the proof
 
-1. Read `src/main_window/debug_headless.cpp/.h` for option parsing, `win32_dx11_bootstrap.cpp` for current dispatch and usage text, `headless_entrypoints.cpp` for App-level workflows, and `edit_benchmark.cpp` for the separate edit benchmark. Do not rely only on historical command lists.
+1. Read `src/main_window/cli_debug.cpp` for Debug options and help, `debug_headless.cpp/.h` for diagnostics, `headless_entrypoints.cpp` for App workflows, and `edit_benchmark.cpp` for edit benchmarks.
 2. Confirm the requested build scope. Default to Debug; add Release only for release-specific behavior or an explicit request.
 3. Prefer fixtures for deterministic contracts. Use a real route only when it proves Include scale, resource layout, scene performance, or writeback behavior that fixtures cannot.
 4. Confirm ignored `tests/` fixtures exist before interpreting diagnostics failures from a clean checkout.
@@ -31,34 +31,34 @@ Use `ctest --test-dir build -C Debug --output-on-failure` after the tree is conf
 
 ## Select the narrow headless mode
 
-- Load/GUI wiring: `--headless-load-map`.
-- Scenario preview/resolution/direct-save lifecycle: `--headless-load-scenario [--expect-no-map] [--scenario-edit-roundtrip]`.
-- Actual App Scenario open/history/reload and Save ordering: `--debug-headless-scenario-lifecycle <scenario-path> [--scenario-index N] [--unit-distance M]`. The supplied Scenario and loaded Map sources are read-only; creation, Map/Scenario Save, and settings retry checks use exclusive temporary fixtures.
-- Open latency/cache lifecycle: `--debug-headless-open-bench`.
-- 2D plan/render markers: `--debug-headless-plan-bench`.
-- 3D scene building/rendering: `--debug-headless-scene3d-bench`.
-- Scene loader/cache/resource ownership: `--debug-headless-scene-loader-contract`.
-- Scene camera/station transfer: `--debug-headless-scene-camera-transfer`.
-- Diagnostics-popup scale: `--debug-headless-diagnostics-popup-bench`.
-- Source metadata: `--debug-headless-source-anchors`.
-- General edit lifecycle: `--debug-headless-edit-roundtrip`.
-- Real-route edit timing: `--debug-headless-edit-bench <map-path> --scene off|on --repeat 5 --unit-distance 25`; use three sequential processes per scene state for comparisons. Initial models settle before timing; Save uses independent temporary copies, and every original physical source is byte/hash checked. Stage durations are inclusive, and refresh/rollback assertions are distinct from timing results.
-- Own/other track, grouped distance, Station list, Station.Put margins, Repeater, Section, Curve parameters, sparse/new-element creation, or insertion edits: use the matching `--debug-headless-*-edit*` mode.
-- Include deletion/replacement/import-and-create: use `--debug-headless-include-delete`, `--debug-headless-include-replace`, or `--debug-headless-include-import-create`.
-- Source-backed resource-list replacement/insertion: use `--debug-headless-resource-list-replace` or `--debug-headless-resource-list-insert`; read each mode's documented interaction and commit restrictions before launch.
-- Lighting Effects source editability: `--debug-headless-light-edit`; it must exercise the production preview-to-edit-metadata merge, every statement already present, and the create path for any missing optional light kind.
-- Cached table search: `--debug-headless-table-find`.
-- Touch state machine: `--debug-headless-touch-input`.
-- Canonical settings/history persistence: `--debug-headless-settings-persistence`.
-- New-map/list wizard workflow: `--debug-headless-new-file-wizard`.
-- Empty-map resource drafts: `--debug-headless-fresh-resource-list-workflow <map-path>`; the input is read-only and the workflow uses an exclusive temporary Map/list directory.
-- New Scenario creation and normal-open workflow: `--debug-headless-scenario-create`.
+- Load/GUI wiring: `--cli debug load-map`.
+- Scenario preview/resolution/direct-save lifecycle: `--cli debug load-scenario [--expect-no-map] [--scenario-edit-roundtrip]`.
+- Actual App Scenario open/history/reload and Save ordering: `--cli debug scenario-lifecycle <scenario-path> [--scenario-index N] [--unit-distance M]`. The supplied Scenario and loaded Map sources are read-only; creation, Map/Scenario Save, and settings retry checks use exclusive temporary fixtures.
+- Open latency/cache lifecycle: `--cli debug open-bench`.
+- 2D plan/render markers: `--cli debug plan-bench`.
+- 3D scene building/rendering: `--cli debug scene3d-bench`.
+- Scene loader/cache/resource ownership: `--cli debug scene-loader-contract`.
+- Scene camera/station transfer: `--cli debug scene-camera-transfer`.
+- Diagnostics-popup scale: `--cli debug diagnostics-popup-bench`.
+- Source metadata: `--cli debug source-anchors`.
+- General edit lifecycle: `--cli debug edit-roundtrip`.
+- Real-route edit timing: `--cli debug edit-bench <map-path> --scene off|on --repeat 5 --unit-distance 25`; use three sequential processes per scene state for comparisons. Initial models settle before timing; Save uses independent temporary copies, and every original physical source is byte/hash checked. Stage durations are inclusive, and refresh/rollback assertions are distinct from timing results.
+- Own/other track, grouped distance, Station list, Station.Put margins, Repeater, Section, Curve parameters, sparse/new-element creation, or insertion edits: use the matching `--cli debug *-edit*` mode.
+- Include deletion/replacement/import-and-create: use `--cli debug include-delete`, `--cli debug include-replace`, or `--cli debug include-import-create`.
+- Source-backed resource-list replacement/insertion: use `--cli debug resource-list-replace` or `--cli debug resource-list-insert`; read each mode's documented interaction and commit restrictions before launch.
+- Lighting Effects source editability: `--cli debug light-edit`; it must exercise the production preview-to-edit-metadata merge, every statement already present, and the create path for any missing optional light kind.
+- Cached table search: `--cli debug table-find`.
+- Touch state machine: `--cli debug touch-input`.
+- Canonical settings/history persistence: `--cli debug settings-persistence`.
+- New-map/list wizard workflow: `--cli debug new-file-wizard`.
+- Empty-map resource drafts: `--cli debug fresh-resource-list-workflow <map-path>`; the input is read-only and the workflow uses an exclusive temporary Map/list directory.
+- New Scenario creation and normal-open workflow: `--cli debug scenario-create`.
 
-Always pass `--headless-output <file>` when the mode supports it.
+Use `--headless-output <file>` for an explicit Debug report file.
 
 ## Launch the GUI-subsystem executable correctly
 
-Use `Start-Process -Wait -WindowStyle Hidden -PassThru` from PowerShell, then inspect the output file and process exit code. Direct invocation can return misleadingly early or lose output. Keep headless code from writing `imgui.ini`; create any required ImGui/ImPlot contexts before constructing `App` state.
+Run `--cli debug <command>` with `Start-Process -Wait -PassThru` in PowerShell. Use `-NoNewWindow` for terminal input, the redirection parameters for standard streams, or `--headless-output` for Debug report files. Keep headless code from writing `imgui.ini`. Create any required ImGui/ImPlot contexts before constructing `App` state.
 
 ## Protect real routes
 

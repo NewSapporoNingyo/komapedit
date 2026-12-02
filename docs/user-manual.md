@@ -500,6 +500,47 @@ The Scenario template provides eight fields: `Title`, `Route`, `RouteTitle`, `Ve
 
 The wizard creates the file immediately. Its `include` or corresponding `*.Load` reference is applied to the map preview and written by toolbar `Save`. A map can reference one resource list of each type. To replace a referenced file, use the `Source path` context menu at the top of its table.
 
+## Command line
+
+Run `komapedit.exe --cli` for a session. Add `--input PATH` and a command for a single run. Use `--help` at any command level. Paths and values with spaces use double quotes in the session. For a Scenario with several Route candidates, use `--route-index N` at startup or `scenario select N` in the session. Candidate indexes start at zero.
+
+In PowerShell, use `Start-Process -NoNewWindow -Wait -PassThru` and read the returned process's `ExitCode`. Put double quotes around paths when building the `-ArgumentList` string. The `-RedirectStandardInput`, `-RedirectStandardOutput`, and `-RedirectStandardError` parameters select files for the corresponding streams. In Command Prompt, `start "" /b /wait` runs the session in the current console and waits for it.
+
+In a `.cmd` script, follow the invocation with `exit /b %ERRORLEVEL%` to return the command's status to the calling process.
+
+```bat
+start "" /b /wait "build_release\komapedit.exe" --cli --input "C:\BVE Routes\Map.txt" map info
+start "" /b /wait "build_release\komapedit.exe" --cli --input "C:\BVE Routes\Map.txt"
+```
+
+At the prompt, `open PATH`, `reload`, and `exit` manage the current document. `map info` shows the active Map, mileage range, and edit status. `element list` accepts `--kind`, `--source`, `--from`, and `--to`. `element show ID` prints source text and evaluated values. `resource list KIND` and `resource show KIND ID` use `station`, `structure`, `signal`, `sound`, or `sound3d`. `source show PATH` prints a loaded physical source from the working copy. Relative source paths start at the Map's directory.
+
+| Task | Command |
+| --- | --- |
+| Add a placed element | `element add drawDistance.change --field distance=100 --field value=800` |
+| Edit a signal speed parameter | `element set ID --field values.2=56` |
+| Edit a Station List comment | `resource set station ID --field "comment=Near the depot"` |
+| Insert a file reference | `element add include --field includePath=Part.txt` or `element add resourceList.load --field resourceListKind=structure --field resourceListPath=Structures.csv` |
+| Edit a Scenario field | `scenario set --field "Title=Evening service"` |
+| Change a weighted candidate | `scenario candidate set route 0 --path Alternate.txt --weight 2.5` |
+
+`element kinds` lists supported insert forms and their typed kinds. Use repeated `--field NAME=VALUE` options for parameters, `--target-file PATH` for an Include or list source, and `--before ID` to place a resource row before another row. Put linked changes in a UTF-8 file with one `element` or `resource` edit per line and run `edit batch FILE` to apply them together. Use the same `--pair` value on a Repeater Begin and End that you insert together. For a mileage resolution, retry with `--resolution-key`, `--boundary`, and the applicable expression or confirmation from the report. To switch from Put or Begin to the zero-offset form, supply the target method and `--confirm-offset-loss` when the offsets are nonzero. A short `Signal.Put` uses `--field form=full --confirm-signal-full` to switch to the full form. Existing `null` signal speeds are readable and survive edits to other values. New speed values use numbers.
+
+A session applies Map and resource edits in memory and keeps Scenario changes in a separate draft. Use `save map` or `save scenario` to write changes, and `revert map` or `revert scenario` to restore the saved state. Use `--discard` on `open`, `reload`, `scenario select`, or `exit` to discard pending changes. A single edit command without `--save` shows a validation report or Scenario draft. Add `--save` to commit it. The editor checks disk source hashes at save time. `scenario candidate add` and `delete` retain order, and `--implicit-weight` on `set` restores the default weight of 1. Saving a change to the active Route path reloads that Map. Save or revert pending Map changes before saving a change to its active Route.
+
+New resource rows take the list's typed field names. For Station, provide `stationKey`, `stationName`, `arrivalTime`, `depertureTime`, `stoppageTime`, `defaultTime`, `signalFlag`, `alightingTime`, `passengers`, `arrivalSoundKey`, `depertureSoundKey`, `doorReopen`, and `stuckInDoor`. An empty optional cell is `--field NAME=`. Structure uses `structureKey` and `filePath`. Sound and Sound3D use `soundKey`, `filePath`, and `bufferCount`, where `--field bufferCount=` uses the default. Signal uses `signalAspectKey`, `mainStructureKeyCount`, `glareStructureKeyCount`, and `structureKey1` onward in main-then-glare order.
+
+Use `export VIEW --output FILE --width W --height H` with the view parameters below. Route views use the active working copy. For Model, use `--model-path PATH` by itself or `--structure-key KEY` with the current Map. Enable replacement of an existing PNG with `--overwrite`.
+
+| View | Framing options |
+| --- | --- |
+| `plan` | `--mileage M --pixels-per-metre N` |
+| `profile` or `radius` | `--mileage M --span M` |
+| `scene` | `--mileage M --fov DEGREES` |
+| `model` | `--yaw DEGREES --pitch DEGREES --distance-factor N` |
+
+Results go to standard output and diagnostics to standard error. Redirected text uses UTF-8. Query tables escape backslashes and control characters as `\\`, `\t`, `\r`, and `\n`. Daily command exit codes are `0` for success, `1` for execution failure, and `2` for usage errors. Redirected sessions stop at the first command error. At a terminal you can correct the command and continue.
+
 ## Appendix: CSV Data Formats
 
 ### Own-Track Geometry CSV (Export)

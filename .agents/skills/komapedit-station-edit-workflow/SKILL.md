@@ -31,4 +31,4 @@ Do not use one collection as a fallback for the other.
 
 ## Validate
 
-Run `typed_edit_contract`, `--debug-headless-station-list-edit`, and the general edit/source-anchor mode when the touched path requires them. Confirm Apply leaves disk untouched, Save survives reload, source order and hashes remain valid, and same-distance markers address the intended source row. Leave popup visibility, hit priority, and other visual behavior as explicit manual checks unless GUI automation actually exercised them.
+Run `typed_edit_contract`, `--cli debug station-list-edit`, and the general edit/source-anchor mode when the touched path requires them. Confirm Apply leaves disk untouched, Save survives reload, source order and hashes remain valid, and same-distance markers address the intended source row. Leave popup visibility, hit priority, and other visual behavior as explicit manual checks unless GUI automation actually exercised them.

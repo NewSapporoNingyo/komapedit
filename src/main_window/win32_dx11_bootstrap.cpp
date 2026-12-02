@@ -11,7 +11,7 @@
 
 #include "kme.h"
 #include "app_settings.h"
-#include "debug_headless.h"
+#include "cli.h"
 #include "runtime_paths.h"
 #include "touch_input.h"
 
@@ -31,9 +31,6 @@
 #include "implot.h"
 
 #include <windows.h>
-#if defined(_MSC_VER) && !defined(NDEBUG)
-#include <crtdbg.h>
-#endif
 #include <commdlg.h>
 #include <d3d11.h>
 #include <shellapi.h>
@@ -178,216 +175,17 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     return DefWindowProcW(hWnd, msg, wParam, lParam);
 }
 
-#ifndef NDEBUG
-static std::optional<int> run_headless_commands(const std::vector<std::string>& args) {
-    std::optional<int> status;
-    const auto dispatch = [&](const char* command, auto parse, auto run, int usage_status,
-                              const char* usage, bool (*matches)(std::string_view) = nullptr) {
-        if (status || std::none_of(args.begin(), args.end(), [&](const std::string& arg) {
-                return matches ? matches(arg) : arg == command;
-            })) return;
-        const auto options = parse(args);
-        if (!options.requested) return;
-        if (!options.error.empty()) {
-            std::cerr << options.error << '\n';
-            if (usage) std::cerr << "usage: komapedit.exe " << command << usage << '\n';
-            status = usage_status;
-            return;
-        }
-        status = run(options);
-    };
-
-    dispatch("--debug-headless-canvas-export", parse_headless_canvas_image_options,
-             [](const auto& options) {
-                 return App::run_debug_headless_canvas_export(options.path, options.output_dir, options.output_path);
-             }, 1, " <map-path> --output-dir <existing-directory> [--headless-output FILE]");
-    dispatch("--debug-headless-scene-loader-contract", parse_headless_scene_loader_contract_options,
-             run_debug_headless_scene_loader_contract, 1,
-             " [--headless-output FILE]");
-    dispatch("--debug-headless-diagnostics-popup-bench", parse_headless_diagnostics_popup_bench_options,
-             App::run_debug_headless_diagnostics_popup_benchmark, 1,
-             " [--headless-output FILE]");
-    dispatch("--debug-headless-table-find", parse_headless_table_find_options,
-             [](const HeadlessTableFindOptions& options) {
-                 return App::run_debug_headless_table_find(
-                     options.output_path);
-             }, 1, " [--headless-output FILE]");
-    dispatch("--debug-headless-table-cache-bench", parse_headless_table_cache_benchmark_options,
-             App::run_debug_headless_table_cache_benchmark, 1,
-             " <map-path> [--repeat N] [--unit-distance M] [--headless-output FILE]");
-    dispatch("--debug-headless-settings-persistence", parse_headless_settings_persistence_options,
-             run_debug_headless_settings_persistence, 1,
-             " [--headless-output FILE]");
-    dispatch("--debug-headless-touch-input", parse_headless_touch_input_options,
-             run_debug_headless_touch_input, 1,
-             " [--headless-output FILE]");
-    dispatch("--debug-headless-scene3d-bench", parse_headless_scene3d_benchmark_options,
-             [](const HeadlessScene3DBenchmarkOptions& options) {
-                 return App::run_debug_headless_scene3d_benchmark(
-                     options.path, options.frames, options.unit_distance, options.max_frame_ms,
-                     options.window_back_m, options.window_forward_m, options.scene_model_workers,
-                     options.disable_scene_texture_cache, options.profile_stages, options.interaction,
-                     options.output_path);
-             }, 1, " <map-path> [--frames N] [--unit-distance M] [--max-frame-ms MS] [--window-back-m M] [--window-forward-m M] [--scene-model-workers N] [--disable-scene-texture-cache] [--profile-stages] [--interaction stationary|moving] [--headless-output FILE]");
-    dispatch("--debug-headless-scene-camera-transfer", parse_headless_scene_camera_transfer_options,
-             [](const HeadlessSceneCameraTransferOptions& options) {
-                 return App::run_debug_headless_scene_camera_transfer(
-                     options.path, options.unit_distance, options.has_camera_distance,
-                     options.camera_distance, options.output_path);
-             }, 1, " <map-path> [--unit-distance M] [--camera-distance M] [--headless-output FILE]");
-    dispatch("--debug-headless-source-anchors", parse_headless_source_anchor_options,
-             [](const HeadlessSourceAnchorOptions& options) {
-                 return App::run_debug_headless_source_anchors(
-                     options.path, options.unit_distance, options.output_path);
-             }, 1, " <map-path> [--unit-distance M] [--headless-output FILE]");
-    dispatch("--debug-headless-station-list-edit", parse_headless_station_list_edit_options,
-             run_debug_headless_station_list_edit, 2,
-             " <map-path> [--unit-distance M] [--commit] [--headless-output FILE]");
-    dispatch("--debug-headless-distance-edit-batch", parse_headless_distance_edit_batch_options,
-             run_debug_headless_distance_edit_batch, 2,
-             " <map-path> [--unit-distance M] [--commit] [--headless-output FILE]");
-    dispatch("--debug-headless-auto-insert-diagnostics", parse_headless_auto_insert_diagnostics_options,
-             App::run_debug_headless_auto_insert_diagnostics, 2,
-             " <fixture-directory> [--unit-distance M] [--headless-output FILE]");
-    dispatch("--debug-headless-repeater-edit-batch", parse_headless_repeater_edit_batch_options,
-             run_debug_headless_repeater_edit_batch, 2,
-             " <map-path> [--unit-distance M] [--commit] [--headless-output FILE]");
-    dispatch("--debug-headless-repeater-key-edit", parse_headless_repeater_key_edit_options,
-             run_debug_headless_repeater_key_edit, 2,
-             " <map-path> [--unit-distance M] [--commit] [--headless-output FILE]");
-    dispatch("--debug-headless-other-track-key-edit", parse_headless_other_track_key_edit_options,
-             App::run_debug_headless_other_track_key_edit, 2,
-             " <map-path> [--unit-distance M] [--commit] [--headless-output FILE]");
-    dispatch("--debug-headless-section-edit-batch", parse_headless_section_edit_batch_options,
-             run_debug_headless_section_edit_batch, 2,
-             " <map-path> [--unit-distance M] [--commit] [--headless-output FILE]");
-    dispatch("--debug-headless-new-element-edit", parse_headless_new_element_edit_options,
-             App::run_debug_headless_new_element_edit, 2,
-             " <map-path> [--unit-distance M] [--commit] [--headless-output FILE]");
-    dispatch("--debug-headless-legacy-fog-edit", parse_headless_legacy_fog_edit_options,
-             App::run_debug_headless_legacy_fog_edit, 1,
-             " <map-path> [--unit-distance N] [--headless-output <file>]");
-    dispatch("--debug-headless-pretrain-edit", parse_headless_pretrain_edit_options,
-             App::run_debug_headless_pretrain_edit, 2,
-             " <map-path> [--unit-distance M] [--headless-output FILE]");
-    dispatch("--debug-headless-light-edit", parse_headless_light_edit_options,
-             App::run_debug_headless_light_edit, 2,
-             " <map-path> [--unit-distance M] [--headless-output FILE]");
-    dispatch("--debug-headless-curve-parameter-edit", parse_headless_curve_parameter_edit_options,
-             App::run_debug_headless_curve_parameter_edit, 2,
-             " <map-path> [--unit-distance M] [--headless-output FILE]");
-    dispatch("--debug-headless-station-put-margin-edit", parse_headless_station_put_margin_edit_options,
-             App::run_debug_headless_station_put_margin_edit, 2,
-             " <map-path> [--unit-distance M] [--headless-output FILE]");
-    dispatch("--debug-headless-sparse-new-element", parse_headless_sparse_new_element_options,
-             App::run_debug_headless_sparse_new_element, 2,
-             " <map-path> [--unit-distance M] [--headless-output FILE]");
-    dispatch("--debug-headless-insert-edit", parse_headless_insert_edit_options,
-             run_debug_headless_insert_edit, 2,
-             " <map-path> [--repeater-only] [--unit-distance M] [--commit] [--headless-output FILE]");
-    dispatch("--debug-headless-include-delete", parse_headless_include_delete_options,
-             run_debug_headless_include_delete, 2,
-             " <map-path> [--index N] [--unit-distance M] [--commit] [--headless-output FILE]");
-    dispatch("--debug-headless-include-replace", parse_headless_include_replace_options,
-             run_debug_headless_include_replace, 2,
-             " <map-path> --new-path <file> [--index N] [--unit-distance M] [--commit] [--headless-output FILE]");
-    dispatch("--debug-headless-resource-list-replace", parse_headless_resource_list_replace_options,
-             App::run_debug_headless_resource_list_replace, 2,
-             " <map-path> [--unit-distance M] [--headless-output FILE]");
-    dispatch("--debug-headless-resource-list-insert", parse_headless_resource_list_insert_options,
-             App::run_debug_headless_resource_list_insert, 2,
-             " <map-path> --kind structure|signal [--unit-distance M] [--headless-output FILE]");
-    dispatch("--debug-headless-new-file-wizard", parse_headless_new_file_wizard_options,
-             App::run_debug_headless_new_file_wizard, 2,
-             " <new-map-path-under-tests> [--unit-distance M] [--headless-output FILE]");
-    dispatch("--debug-headless-new-project", parse_headless_new_project_options,
-             App::run_debug_headless_new_project, 2,
-             " <existing-directory> [--headless-output FILE]");
-    dispatch("--debug-headless-scenario-lifecycle", parse_headless_scenario_lifecycle_options,
-             App::run_debug_headless_scenario_lifecycle, 2,
-             " <scenario-path> [--scenario-index N] [--unit-distance M] [--headless-output FILE]");
-    dispatch("--debug-headless-creator-message", parse_headless_creator_message_options,
-             App::run_debug_headless_creator_message, 2,
-             " <map-or-scenario-path> [--scenario-index N] [--unit-distance M] [--headless-output FILE]");
-    dispatch("--debug-headless-scenario-create", parse_headless_scenario_create_options,
-             App::run_debug_headless_scenario_create, 2,
-             " <new-scenario-path-under-tests> --route <existing-map-path> [--headless-output FILE]");
-    dispatch("--debug-headless-fresh-resource-list-workflow", parse_headless_fresh_resource_list_workflow_options,
-             App::run_debug_headless_fresh_resource_list_workflow, 2,
-             " <map-path> [--unit-distance M] [--headless-output FILE]");
-    dispatch("--debug-headless-signal-aspect-columns", parse_headless_signal_aspect_columns_options,
-             App::run_debug_headless_signal_aspect_columns, 2,
-             " <map-or-scenario-path> [--unit-distance M] [--headless-output FILE]");
-    dispatch("--debug-headless-include-import-create", parse_headless_include_import_create_options,
-             run_debug_headless_include_import_create, 2,
-             " <map-path> [--unit-distance M] [--headless-output FILE]");
-    dispatch("--debug-headless-edit-bench", parse_headless_edit_benchmark_options,
-             App::run_debug_headless_edit_benchmark, 2,
-             nullptr);
-    dispatch("--debug-headless-edit-roundtrip", parse_headless_edit_roundtrip_options,
-             [](const HeadlessEditRoundtripOptions& options) {
-                 return App::run_debug_headless_edit_roundtrip(
-                     options.path, options.unit_distance, options.output_path);
-             }, 2, " <map-path> [--unit-distance M] [--headless-output FILE]");
-    dispatch("--debug-headless-own-track-edit", parse_headless_own_track_edit_options,
-             App::run_debug_headless_own_track_edit, 2,
-             " <map-path> [--unit-distance M] [--headless-output FILE]");
-    dispatch("--debug-headless-other-track-edit", parse_headless_other_track_edit_options,
-             App::run_debug_headless_other_track_edit, 2,
-             " <map-path> [--unit-distance M] [--commit] [--headless-output FILE]");
-    dispatch("--debug-headless-open-bench", parse_headless_open_benchmark_options,
-             App::run_debug_headless_open_benchmark, 1,
-             " <map-path> [--repeat N] [--unit-distance M] [--headless-output FILE]");
-    dispatch("--debug-headless-plan-bench", parse_headless_plan_benchmark_options,
-             [](const HeadlessPlanBenchmarkOptions& options) {
-                 return App::run_debug_headless_plan_benchmark(
-                     options.path, options.frames, options.unit_distance, options.pan_pixels,
-                     options.max_frame_ms, options.output_path, options.profile_stages,
-                     options.interaction);
-             }, 1, " <map-path> [--frames N] [--unit-distance M] [--pan-pixels P] [--interaction pan|measure-stationary|measure-moving|edit-stationary|edit-drag|edit-wheel] [--max-frame-ms MS] [--headless-output FILE] [--profile-stages]");
-    dispatch("--headless-load-map", parse_headless_load_options,
-             run_headless_load_map, 1,
-             " <map-path> [--repeat N] [--unit-distance M] [--load-profile preview|edit] [--headless-output FILE]",
-             is_headless_load_map_command);
-    dispatch("--headless-load-scenario", parse_headless_load_scenario_options,
-             run_headless_load_scenario, 1,
-             " <scenario-path> [--scenario-index N] [--unit-distance M] [--expect-no-map] [--scenario-edit-roundtrip] [--load-profile preview|edit] [--headless-output FILE]");
-    return status;
-}
-#endif
-
 int main(int, char**) {
+    if (const auto status = kme::cli::run_at_startup()) return *status;
 #ifndef NDEBUG
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
-    std::vector<std::string> args = command_line_args_utf8();
-    const bool debug_headless_requested = std::any_of(
-        args.begin(), args.end(), [](const std::string& arg) {
-            return is_headless_load_map_command(arg) ||
-                arg == "--headless-load-scenario" ||
-                arg.rfind("--debug-headless-", 0) == 0;
-        });
 #endif
     try {
         runtime_paths::executable_directory();
     } catch (const std::system_error& error) {
-#ifndef NDEBUG
-        if (debug_headless_requested) {
-            std::cerr << error.what() << '\n';
-            return EXIT_FAILURE;
-        }
-#endif
         MessageBoxA(nullptr, error.what(), "komapedit", MB_OK | MB_ICONERROR);
         return EXIT_FAILURE;
     }
-#ifndef NDEBUG
-#if defined(_MSC_VER)
-    if (debug_headless_requested) {
-        _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
-        _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
-    }
-#endif
-    if (const auto status = run_headless_commands(args)) return *status;
-#endif
 
     const HRESULT apartment = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (FAILED(apartment)) {

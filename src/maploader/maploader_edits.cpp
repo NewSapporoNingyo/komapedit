@@ -6415,6 +6415,7 @@ void validate_edit_report(MapContext& baseline,
     candidate->element_edit_id_cache.clear();
     candidate->editable_target_index.reset();
 
+    OwnTrackTransitionState expected_links = own_track_transition_state(baseline);
     std::set<std::string> deleted_ids;
     std::set<std::string> inserted_ids;
     for (const MapEditChange* item : changes) {
@@ -6424,11 +6425,14 @@ void validate_edit_report(MapContext& baseline,
             deleted_ids.insert(change.edit_id);
         } else if (operation == "insert") {
             inserted_ids.insert(change.edit_id);
+        } else if (expected_links.orphan_transition_ids.count(change.edit_id)) {
+            report.blocking_errors.push_back(
+                "An unpaired BeginTransition is read-only: " + change.edit_id);
+            return;
         }
     }
     deleted_ids.insert(include_subtree_deletions.begin(),
                        include_subtree_deletions.end());
-    OwnTrackTransitionState expected_links = own_track_transition_state(baseline);
     for (auto it = expected_links.pairs.begin(); it != expected_links.pairs.end();) {
         if (deleted_ids.find(it->first) != deleted_ids.end() ||
             deleted_ids.find(it->second) != deleted_ids.end()) {

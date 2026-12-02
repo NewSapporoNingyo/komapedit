@@ -5,7 +5,11 @@
  */
 
 #include "kme.h"
+#include "app_settings.h"
 #include "canvas3D.h"
+#include "canvas_export_frame.h"
+#include "maploader.h"
+#include "offscreen_device.h"
 #include "../canvas3d/canvas3d_scene_geometry.h"
 
 #include "imgui_impl_dx11.h"
@@ -20,6 +24,36 @@
 #include <ScreenGrab.h>
 
 #include <sstream>
+#include <tuple>
+
+ScopedComApartment::ScopedComApartment()
+    : result_(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)) {}
+
+ScopedComApartment::~ScopedComApartment() {
+    if (SUCCEEDED(result_)) CoUninitialize();
+}
+
+bool ScopedComApartment::ready() const {
+    return SUCCEEDED(result_) || result_ == RPC_E_CHANGED_MODE;
+}
+
+bool create_headless_d3d_device(ID3D11Device*& device, ID3D11DeviceContext*& context, const char*& driver) {
+    device = nullptr;
+    context = nullptr;
+    driver = "hardware";
+    D3D_FEATURE_LEVEL feature_level = D3D_FEATURE_LEVEL_11_0;
+    const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
+    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
+                                   levels, 2, D3D11_SDK_VERSION, &device,
+                                   &feature_level, &context);
+    if (FAILED(hr)) {
+        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0,
+                               levels, 2, D3D11_SDK_VERSION, &device,
+                               &feature_level, &context);
+        driver = "warp";
+    }
+    return SUCCEEDED(hr) && device && context;
+}
 
 namespace {
 
@@ -170,6 +204,12 @@ bool canvas_window_available(const std::string& title, bool visible) {
 
 } // namespace
 
+bool write_canvas_image(ID3D11Device& device, const CanvasImageFrame& frame,
+                        const std::filesystem::path& path, bool overwrite, std::string& error) {
+    auto texture = compose_canvas_image(device, frame, error);
+    return texture && save_canvas_png(device, *texture.Get(), path, overwrite, error);
+}
+
 CanvasImageContext::CanvasImageContext(ID3D11Device* device)
     : previous_gui_(ImGui::GetCurrentContext()), previous_plot_(ImPlot::GetCurrentContext()),
       gui_(ImGui::CreateContext()), plot_(ImPlot::CreateContext()) {
@@ -193,6 +233,76 @@ CanvasImageContext::~CanvasImageContext() {
     ImGui::DestroyContext(gui_);
     ImPlot::SetCurrentContext(previous_plot_);
     ImGui::SetCurrentContext(previous_gui_);
+}
+
+struct CanvasImageRenderer::State {
+    ScopedComApartment apartment;
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    std::unique_ptr<CanvasImageContext> frames;
+    std::unique_ptr<App> app;
+    std::optional<std::tuple<std::uint64_t, std::uint64_t, std::uint64_t>> document;
+
+    State() {
+        const char* driver = nullptr;
+        if (!apartment.ready() ||
+            !create_headless_d3d_device(*device.GetAddressOf(), *context.GetAddressOf(), driver)) {
+            throw std::runtime_error("Cannot initialize COM and DirectX 11 for PNG export");
+        }
+        frames = std::make_unique<CanvasImageContext>(device.Get());
+        if (!frames->error().empty()) throw std::runtime_error(frames->error());
+        auto settings = load_user_settings();
+        settings.edit_mode_enabled = false;
+        app = std::make_unique<App>(device.Get(), std::move(settings), 1.0f, false, false);
+    }
+};
+
+CanvasImageRenderer::CanvasImageRenderer() : state_(std::make_unique<State>()) {}
+CanvasImageRenderer::~CanvasImageRenderer() = default;
+
+void CanvasImageRenderer::export_image(const CanvasImageRequest& request, void* handle,
+        const std::string& map_path, const std::string& entry_path,
+        double unit_distance, std::uint64_t document_generation) {
+    App& app = *state_->app;
+    struct MapBorrow {
+        void*& slot;
+        ~MapBorrow() { slot = nullptr; }
+    } borrow{app.handle_};
+    app.handle_ = handle;
+
+    KvMapSnapshot snapshot{};
+    if (handle && !kv_get_map_snapshot(handle, KV_MAP_SNAPSHOT_VERSION, &snapshot, sizeof(snapshot))) {
+        throw std::runtime_error(kv_get_last_error());
+    }
+    const auto stamp = std::make_tuple(document_generation, snapshot.content_revision, snapshot.geometry_revision);
+    if (state_->document != stamp) {
+        const bool new_map = !state_->document || std::get<0>(*state_->document) != document_generation;
+        app.model_ = handle ? hydrate_map_snapshot(snapshot, map_path, 0.0) : MapModel{};
+        app.has_model_ = handle != nullptr;
+        app.file_path_ = map_path;
+        app.unit_distance_ = unit_distance;
+        app.dmin_ = app.model_.default_min;
+        app.dmax_ = app.model_.default_max;
+        app.rebuild_marker_overlay_cache();
+        app.reset_plot_axes();
+        app.scene_preview_dirty_ = true;
+        app.scene_preview_preserve_models_on_rebuild_ = !new_map && app.scene_preview_started_;
+        if (new_map) {
+            app.reset_marker_visibility();
+            app.scene_preview_started_ = false;
+            app.scene_preview_canvas_->clear_scene();
+            const auto opened = normalized_path_key(entry_path);
+            const auto history = std::find_if(app.recent_maps_.begin(), app.recent_maps_.end(),
+                [&](const RecentMapEntry& entry) {
+                    return normalized_path_key(entry.path) == opened;
+                });
+            if (history != app.recent_maps_.end()) app.apply_background_history(history->background);
+            else app.clear_background_image();
+        }
+        state_->document = stamp;
+    }
+    std::string error;
+    if (!app.export_canvas_image(request, error)) throw std::runtime_error(error);
 }
 
 void App::render_canvas_image_menu() {
@@ -385,6 +495,6 @@ bool App::export_canvas_image(const CanvasImageRequest& request, std::string& er
         canvas_image_frame_ = {};
         return false;
     }
-    auto texture = compose_canvas_image(*device_, std::exchange(canvas_image_frame_, {}), error);
-    return texture && save_canvas_png(*device_, *texture.Get(), request.output_path, request.overwrite, error);
+    return write_canvas_image(*device_, std::exchange(canvas_image_frame_, {}),
+                              request.output_path, request.overwrite, error);
 }

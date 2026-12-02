@@ -12,6 +12,7 @@ binary distributions of komapedit.
 | [Dear ImGui](https://github.com/ocornut/imgui) | Docking GUI, Win32 backend, DirectX 11 backend, C++ std::string helper | MIT License | Copyright (c) 2014-2026 Omar Cornut |
 | [ImPlot](https://github.com/epezent/implot) | 2D plotting widgets | MIT License | Copyright (c) 2020 Evan Pezent |
 | [Assimp / Open Asset Import Library](https://github.com/assimp/assimp) | Structure model import for the 3D preview | Modified BSD 3-Clause License | Copyright (c) 2006-2026, assimp team |
+| [CLI11](https://github.com/CLIUtils/CLI11) | Command parsing, validation, and help | BSD-3-Clause | Copyright (c) 2017-2026 University of Cincinnati |
 | [DirectX Tool Kit for DirectX 11](https://github.com/microsoft/DirectXTK) | ScreenGrab texture readback and PNG encoding | MIT License | Copyright (c) Microsoft Corporation. |
 | [DirectXMath](https://github.com/microsoft/DirectXMath) | DirectX Tool Kit build dependency | MIT License | Copyright (c) Microsoft Corporation. |
 | stb single-file libraries bundled with Dear ImGui | Font/text/rectangle-packing code used by Dear ImGui | MIT License or Public Domain | Copyright (c) 2017 Sean Barrett |
@@ -63,6 +64,34 @@ INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
 LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION HOWEVER CAUSED AND ON
 ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 INCLUDING NEGLIGENCE OR OTHERWISE ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+## CLI11 BSD 3-Clause Notice
+
+CLI11 2.6.2 Copyright (c) 2017-2026 University of Cincinnati, developed by Henry
+Schreiner under NSF AWARD 1414736. All rights reserved.
+
+Redistribution and use in source and binary forms of CLI11, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+3. Neither the name of the copyright holder nor the names of its contributors
+   may be used to endorse or promote products derived from this software without
+   specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## MIT License Notice

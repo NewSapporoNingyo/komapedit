@@ -10,6 +10,8 @@
 #endif
 
 #include "kme.h"
+#include "edit_batch.h"
+#include "scenario_draft.h"
 #include "edit_diagnostics.h"
 #include "../canvas2d/canvas2d_alignment.h"
 #include "app_settings.h"
@@ -281,26 +283,8 @@ bool App::has_pending_edits() const {
 }
 
 bool App::has_scenario_unsaved_changes() const {
-    if (!scenario_preview_ || !scenario_preview_baseline_) return false;
-    const ScenarioPreview& current = *scenario_preview_;
-    const ScenarioPreview& baseline = *scenario_preview_baseline_;
-    const auto paths_equal = [](const std::vector<ScenarioPreviewPath>& a,
-                                const std::vector<ScenarioPreviewPath>& b) {
-        if (a.size() != b.size()) return false;
-        for (size_t i = 0; i < a.size(); ++i) {
-            if (a[i].path != b[i].path ||
-                a[i].has_explicit_weight != b[i].has_explicit_weight ||
-                a[i].weight != b[i].weight) return false;
-        }
-        return true;
-    };
-    return current.title != baseline.title ||
-        !paths_equal(current.routes, baseline.routes) ||
-        current.route_title != baseline.route_title ||
-        !paths_equal(current.vehicles, baseline.vehicles) ||
-        current.vehicle_title != baseline.vehicle_title ||
-        current.author != baseline.author || current.image != baseline.image ||
-        current.comment != baseline.comment;
+    return scenario_preview_ && scenario_preview_baseline_ &&
+        !scenario_drafts_equal(*scenario_preview_, *scenario_preview_baseline_);
 }
 
 bool App::scenario_edit_actions_available() const {
@@ -1039,18 +1023,6 @@ bool App::delete_element_target(const MapElementDeleteRequest& request) {
 KvUtf8View edit_utf8_view(const std::string& text) {
     return {text.empty() ? nullptr : text.data(), static_cast<std::uint64_t>(text.size())};
 }
-
-struct TypedEditBatchStorage {
-    std::vector<KvEditChange> changes;
-    std::vector<KvEditField> fields;
-
-    KvEditBatch view() const {
-        return {changes.empty() ? nullptr : changes.data(),
-                static_cast<std::uint64_t>(changes.size()),
-                fields.empty() ? nullptr : fields.data(),
-                static_cast<std::uint64_t>(fields.size())};
-    }
-};
 
 TypedEditBatchStorage typed_edit_batch(
     const std::map<std::string, MapElementPendingChange>& inputs) {
@@ -1841,55 +1813,8 @@ bool App::save_pending_document_changes(bool refresh_inspector, bool map_saved) 
     edit_timing_outcome_ = "failed";
     if (!scenario_edit_actions_available() || !scenario_preview_) return false;
 
-    ScenarioPreview& draft = *scenario_preview_;
-    std::vector<KvScenarioEditPathRow> routes;
-    routes.reserve(draft.routes.size());
-    for (const ScenarioPreviewPath& row : draft.routes) {
-        routes.push_back({KvUtf8View{row.path.data(), static_cast<uint64_t>(row.path.size())},
-                          row.weight, row.has_explicit_weight ? 1u : 0u, 0u});
-    }
-    std::vector<KvScenarioEditPathRow> vehicles;
-    vehicles.reserve(draft.vehicles.size());
-    for (const ScenarioPreviewPath& row : draft.vehicles) {
-        vehicles.push_back({KvUtf8View{row.path.data(), static_cast<uint64_t>(row.path.size())},
-                            row.weight, row.has_explicit_weight ? 1u : 0u, 0u});
-    }
-    const auto view = [](const std::string& value) {
-        return KvUtf8View{value.data(), static_cast<uint64_t>(value.size())};
-    };
-    KvScenarioEditDocument request{};
-    request.version = KV_SCENARIO_EDIT_DOCUMENT_VERSION;
-    request.structure_size = sizeof(request);
-    request.expected_source_hash = view(draft.source_hash);
-    request.title = view(draft.title);
-    request.routes = routes.empty() ? nullptr : routes.data();
-    request.route_count = routes.size();
-    request.route_title = view(draft.route_title);
-    request.vehicles = vehicles.empty() ? nullptr : vehicles.data();
-    request.vehicle_count = vehicles.size();
-    request.vehicle_title = view(draft.vehicle_title);
-    request.author = view(draft.author);
-    request.image = view(draft.image);
-    request.comment = view(draft.comment);
-
-    const KvScenarioSnapshot* snapshot = kv_save_scenario_document(
-        scenario_source_path_.c_str(), &request);
-    if (!snapshot) {
-        const char* error = kv_get_last_error();
-        KME_ADD_LOG(std::string("[error]Scenario save failed: ") +
-                    (error && *error ? error : "maploader failed"));
-        if (map_saved) {
-            KME_ADD_LOG("[error]Map was saved, Scenario was not saved; Scenario draft retained.");
-            set_program_status("status.scenario_save_failed_after_map");
-        } else {
-            set_program_status("status.scenario_save_failed");
-        }
-        return false;
-    }
-    const std::unique_ptr<const KvScenarioSnapshot, decltype(&kv_free_scenario_snapshot)> snapshot_owner(
-        snapshot, &kv_free_scenario_snapshot);
     try {
-        const ScenarioPreview saved = hydrate_scenario_snapshot(*snapshot);
+        const ScenarioPreview saved = save_scenario_draft(scenario_source_path_, *scenario_preview_);
         scenario_preview_ = saved;
         scenario_preview_baseline_ = saved;
         if (scenario_route_warning_before_save) {
@@ -1902,8 +1827,13 @@ bool App::save_pending_document_changes(bool refresh_inspector, bool map_saved) 
                                : "status.scenario_saved");
         edit_timing_outcome_ = "success";
     } catch (const std::exception& e) {
-        KME_ADD_LOG(std::string("[error]Scenario save snapshot was invalid: ") + e.what());
-        set_program_status("status.scenario_save_failed");
+        KME_ADD_LOG(std::string("[error]Scenario save failed: ") + e.what());
+        if (map_saved) {
+            KME_ADD_LOG("[error]Map was saved, Scenario was not saved; Scenario draft retained.");
+            set_program_status("status.scenario_save_failed_after_map");
+        } else {
+            set_program_status("status.scenario_save_failed");
+        }
         return false;
     }
     return true;

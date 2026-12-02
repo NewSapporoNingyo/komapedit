@@ -40,7 +40,7 @@ if exist "%THIRD_PARTY_DIR%\implot\implot.cpp" (
     git clone https://github.com/epezent/implot.git "%THIRD_PARTY_DIR%\implot" || goto :finish
 )
 
-"%VCPKG_ROOT%\vcpkg.exe" install --classic "assimp:%VCPKG_DEFAULT_TRIPLET%" "directxtk:%DIRECTXTK_TRIPLET%" "--overlay-triplets=%~dp0cmake\vcpkg-triplets"
+"%VCPKG_ROOT%\vcpkg.exe" install --classic "assimp:%VCPKG_DEFAULT_TRIPLET%" "cli11:%VCPKG_DEFAULT_TRIPLET%" "directxtk:%DIRECTXTK_TRIPLET%" "--overlay-triplets=%~dp0cmake\vcpkg-triplets"
 
 :finish
 exit /b %errorlevel%

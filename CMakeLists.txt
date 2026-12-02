@@ -188,6 +188,11 @@ if(KOMAPEDIT_DEBUG_BUILD AND BUILD_TESTING)
 endif()
 
 find_package(assimp CONFIG REQUIRED)
+find_package(CLI11 CONFIG REQUIRED)
+get_target_property(KOMAPEDIT_CLI11_LIBRARY_TYPE CLI11::CLI11 TYPE)
+if(NOT KOMAPEDIT_CLI11_LIBRARY_TYPE STREQUAL "STATIC_LIBRARY")
+    message(FATAL_ERROR "komapedit requires a static CLI11 package")
+endif()
 
 if(MINGW)
     set(KOMAPEDIT_SCREEN_GRAB_TRIPLET x64-mingw-static)
@@ -311,6 +316,11 @@ set_source_files_properties(src/main_window/version.cpp PROPERTIES
 add_executable(komapedit
     src/main_window/gui_kme.cpp
     src/main_window/win32_dx11_bootstrap.cpp
+    src/main_window/cli_console.cpp
+    src/main_window/cli_commands.cpp
+    src/main_window/cli_session.cpp
+    src/main_window/cli_map.cpp
+    src/main_window/scenario_draft.cpp
     src/main_window/gui_common_utils.cpp
     src/main_window/background_image.cpp
     src/main_window/toolbar_icons.cpp
@@ -375,6 +385,7 @@ add_executable(komapedit
 if(KOMAPEDIT_DEBUG_BUILD)
     target_sources(komapedit PRIVATE
         src/main_window/debug_headless.cpp
+        src/main_window/cli_debug.cpp
         src/main_window/canvas_export_validation.cpp
         src/main_window/plan_alignment_validation.cpp
         src/main_window/headless_entrypoints.cpp
@@ -428,6 +439,7 @@ target_link_libraries(komapedit PRIVATE
     kme_own_track_geometry
     implot
     imgui
+    CLI11::CLI11
     Microsoft::DirectXTK
     d3d11
     dxgi

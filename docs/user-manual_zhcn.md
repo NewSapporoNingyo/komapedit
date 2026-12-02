@@ -500,6 +500,47 @@ Scenario 模板提供 `Title`、`Route`、`RouteTitle`、`Vehicle`、`VehicleTit
 
 向导立即创建文件，`include` 或相应 `*.Load` 引用则先应用到地图预览，再由工具栏“保存”写入。每种资源列表可引用一份；更换已引用的文件请使用对应表格顶部“文件路径”的右键菜单。
 
+## 命令行
+
+运行 `komapedit.exe --cli` 进入会话。附加 `--input PATH` 和命令可单次执行。任一级命令都支持 `--help`。会话中的路径和值含空格时用双引号包围。Scenario 有多个 Route 候选时，启动时用 `--route-index N` 或在会话中用 `scenario select N`。候选从 `0` 编号。
+
+在 PowerShell 中，用 `Start-Process -NoNewWindow -Wait -PassThru` 启动并读取进程的 `ExitCode`。构造 `-ArgumentList` 时，用双引号包围含空格的路径。`-RedirectStandardInput`、`-RedirectStandardOutput` 和 `-RedirectStandardError` 可分别重定向到文件。在命令提示符中，`start "" /b /wait` 会在当前控制台运行并等待进程结束。
+
+在 `.cmd` 脚本中，调用后执行 `exit /b %ERRORLEVEL%`，将命令的退出状态传给调用进程。
+
+```bat
+start "" /b /wait "build_release\komapedit.exe" --cli --input "C:\BVE Routes\Map.txt" map info
+start "" /b /wait "build_release\komapedit.exe" --cli --input "C:\BVE Routes\Map.txt"
+```
+
+在提示符下用 `open PATH`、`reload`、`exit` 管理当前文档。`map info` 显示活动地图、里程范围和编辑状态。`element list` 支持按 `--kind`、`--source`、`--from` 和 `--to` 筛选，`element show ID` 显示源码及求值结果。`resource list KIND` 和 `resource show KIND ID` 的类型为 `station`、`structure`、`signal`、`sound`、`sound3d`。`source show PATH` 显示工作副本的指定物理源文件。相对源路径以地图所在目录为起点。
+
+| 操作 | 命令 |
+| --- | --- |
+| 新增地图要素 | `element add drawDistance.change --field distance=100 --field value=800` |
+| 修改信号现示限速 | `element set ID --field values.2=56` |
+| 修改车站列表注释 | `resource set station ID --field "comment=车库附近"` |
+| 插入文件引用 | `element add include --field includePath=Part.txt` 或 `element add resourceList.load --field resourceListKind=structure --field resourceListPath=Structures.csv` |
+| 修改 Scenario 字段 | `scenario set --field "Title=晚间运行"` |
+| 修改加权候选 | `scenario candidate set route 0 --path Alternate.txt --weight 2.5` |
+
+`element kinds` 列出可新增的类型和语句形式。用多个 `--field NAME=VALUE` 指定参数，用 `--target-file PATH` 指定 Include 源文件或列表，用 `--before ID` 在指定资源行前插入。把关联操作写成 UTF-8 文件，每行一条 `element` 或 `resource` 编辑命令，再用 `edit batch FILE` 将它们作为一个事务应用。同时插入 Repeater Begin 和 End 时，两条命令使用同一个 `--pair` 值。遇到里程选址提示时，用报告中的 `--resolution-key`、`--boundary` 及对应表达式或确认选项重试。将 Put 或 Begin 改为零偏移形式时，指定目标方法，原偏移非零时附加 `--confirm-offset-loss`。简式 `Signal.Put` 用 `--field form=full --confirm-signal-full` 转为完整式。已有 `null` 限速可以读取，修改其它参数时保留原值。新限速值采用数字。
+
+会话中的地图和资源编辑在内存应用，Scenario 使用独立草稿。用 `save map` 或 `save scenario` 写盘，用 `revert map` 或 `revert scenario` 恢复保存状态。可在 `open`、`reload`、`scenario select` 或 `exit` 时加 `--discard` 丢弃待保存修改。单次编辑命令默认输出校验报告或草稿，加 `--save` 提交。保存时会校验磁盘源文件哈希。`scenario candidate add` 和 `delete` 保留候选顺序，`set --implicit-weight` 恢复默认权重 `1`。当前 Route 路径的修改保存后会重开地图。保存当前 Route 的变更前，先保存或还原地图修改。
+
+新增资源行使用列表的类型化字段名。Station 字段依次为 `stationKey`、`stationName`、`arrivalTime`、`depertureTime`、`stoppageTime`、`defaultTime`、`signalFlag`、`alightingTime`、`passengers`、`arrivalSoundKey`、`depertureSoundKey`、`doorReopen`、`stuckInDoor`，可留空的列用 `--field NAME=`。Structure 用 `structureKey` 和 `filePath`。Sound 和 Sound3D 用 `soundKey`、`filePath` 和 `bufferCount`，`--field bufferCount=` 使用默认值。Signal 用 `signalAspectKey`、`mainStructureKeyCount`、`glareStructureKeyCount` 及从 `structureKey1` 起依次填写的主行和辉光行结构键。
+
+用 `export VIEW --output FILE --width W --height H` 并附上下表参数。线路视图使用当前工作副本，模型可单独用 `--model-path PATH`，或在已加载地图时用 `--structure-key KEY`。用 `--overwrite` 允许覆盖已有 PNG。
+
+| 视图 | 构图参数 |
+| --- | --- |
+| `plan` | `--mileage M --pixels-per-metre N` |
+| `profile` 或 `radius` | `--mileage M --span M` |
+| `scene` | `--mileage M --fov DEGREES` |
+| `model` | `--yaw DEGREES --pitch DEGREES --distance-factor N` |
+
+结果写标准输出，诊断写标准错误。重定向文本为 UTF-8。查询表以 `\\`、`\t`、`\r`、`\n` 转义反斜线和控制字符。日常命令退出码为 `0` 成功、`1` 执行失败、`2` 用法错误。重定向输入的会话遇到首个命令错误即结束，终端会话可以修正命令后继续。
+
 ## 附录：CSV 数据格式
 
 ### 自轨道几何 CSV（导出）

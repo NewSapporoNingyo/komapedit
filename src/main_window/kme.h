@@ -1924,6 +1924,7 @@ public:
     void complete_canvas_image_export();
     // The calling session owns a CanvasImageContext and an initialized COM apartment.
     bool export_canvas_image(const CanvasImageRequest& request, std::string& error);
+    friend class CanvasImageRenderer;
     void add_log_at(std::string_view source_path, std::string text);
     void add_log_at(std::string_view source_path, LogSeverity severity, std::string text);
     void add_forwarded_log(std::string text);

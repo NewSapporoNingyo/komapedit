@@ -5,8 +5,10 @@
  */
 
 #include "canvas3D.h"
+#include "canvas_export_frame.h"
 #include "debug_headless.h"
 #include "kme.h"
+#include "imgui_impl_dx11.h"
 
 #include <windows.h>
 #include <d3d11.h>
@@ -21,7 +23,8 @@ namespace {
 using Microsoft::WRL::ComPtr;
 
 std::optional<std::uint64_t> inspect_png(IWICImagingFactory& factory,
-                                        const CanvasImageRequest& request) {
+                                        const CanvasImageRequest& request,
+                                        bool compare_scene_content = false) {
     ComPtr<IWICBitmapDecoder> decoder;
     if (FAILED(factory.CreateDecoderFromFilename(request.output_path.c_str(), nullptr, GENERIC_READ,
                                                  WICDecodeMetadataCacheOnLoad, decoder.GetAddressOf()))) {
@@ -50,6 +53,9 @@ std::optional<std::uint64_t> inspect_png(IWICImagingFactory& factory,
     bool varied = false;
     for (size_t i = 0; i < pixels.size(); i += 4) {
         if (pixels[i + 3] != 255) return std::nullopt;
+        // The window includes a live FPS value in the bottom-right stats label.
+        const size_t pixel = i / 4;
+        if (compare_scene_content && pixel / width + 32 >= height && pixel % width >= width / 2) continue;
         for (size_t channel = 0; channel < 3; ++channel) {
             varied = varied || pixels[i + channel] != pixels[channel];
             signature = (signature ^ pixels[i + channel]) * 1099511628211ULL;
@@ -126,9 +132,9 @@ int App::run_debug_headless_canvas_export(const std::string& path, const std::st
 
     bool passed = true;
     std::string error;
-    const auto render = [&](const char* label, const CanvasImageRequest& request) {
+    const auto render = [&](const char* label, const CanvasImageRequest& request, bool scene_content = false) {
         const bool exported = app.export_canvas_image(request, error);
-        const auto image = exported ? inspect_png(*factory.Get(), request) : std::nullopt;
+        const auto image = exported ? inspect_png(*factory.Get(), request, scene_content) : std::nullopt;
         *out << label << " size=" << request.size.width << 'x' << request.size.height
              << " result=" << (image ? "PASS" : "FAIL");
         if (image) *out << " signature=" << *image;
@@ -155,6 +161,72 @@ int App::run_debug_headless_canvas_export(const std::string& path, const std::st
          << " scene_models_ready=" << scene_stats.model_ready_count
          << " scene_models_failed=" << scene_stats.model_failed_count << '\n';
     passed = passed && composition;
+
+    const auto compare_gui = [&](const char* label, CanvasImageView view, CanvasImageRequest request, auto draw) {
+        request.output_path = directory / (std::string("parameter-") + label + ".png");
+        const bool scene_content = view == CanvasImageView::Scene;
+        const auto parameterized = render(label, request, scene_content);
+        request.output_path = directory / (std::string("gui-") + label + ".png");
+        const ImVec2 area(static_cast<float>(request.size.width), static_cast<float>(request.size.height));
+        ImGuiIO& io = ImGui::GetIO();
+        io.DisplaySize = area;
+        io.DeltaTime = 1.0f / 60.0f;
+        ImGui_ImplDX11_NewFrame();
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(area);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 0.0f);
+        ImGui::Begin("##GuiCanvasReference", nullptr, ImGuiWindowFlags_NoDecoration |
+                     ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings);
+        app.canvas_image_view_ = view;
+        draw(area);
+        ImGui::End();
+        ImGui::PopStyleVar(3);
+        ImGui::Render();
+        app.canvas_image_view_.reset();
+        error.clear();
+        const auto frame = std::exchange(app.canvas_image_frame_, {});
+        const bool written = write_canvas_image(*device.Get(), frame, request.output_path, request.overwrite, error);
+        const auto gui = written ? inspect_png(*factory.Get(), request, scene_content) : std::nullopt;
+        const bool match = parameterized && gui && parameterized == gui;
+        *out << "gui-" << label << " result=" << (match ? "PASS" : "FAIL");
+        if (scene_content) *out << " comparison=scene-content-outside-live-stats";
+        if (gui) *out << " signature=" << *gui;
+        if (!error.empty()) *out << " error=" << error;
+        *out << '\n';
+        passed = passed && match;
+    };
+
+    compare_gui("plan", CanvasImageView::Plan, plan, [&](ImVec2 area) {
+        app.render_plan_canvas(area);
+    });
+    compare_gui("profile", CanvasImageView::Profile,
+        {directory, size, ChartImageView{CanvasImageChart::Profile, center, 700.0}}, [&](ImVec2 area) {
+            app.focus_profile_next_ = true;
+            app.focus_profile_distance_ = center;
+            app.profile_x_span_ = 700.0;
+            app.render_profile_plot(app.current_profile_data(), area);
+        });
+    compare_gui("radius", CanvasImageView::Radius,
+        {directory, size, ChartImageView{CanvasImageChart::Radius, center, 900.0}}, [&](ImVec2 area) {
+            app.focus_radius_next_ = true;
+            app.focus_radius_distance_ = center;
+            app.radius_x_span_ = 900.0;
+            app.render_radius_plot(app.current_profile_data(), area);
+        });
+    compare_gui("scene", CanvasImageView::Scene, {directory, size, SceneImageView{center, 35.0}}, [&](ImVec2 area) {
+        const int start = app.begin_canvas_image_capture(CanvasImageView::Scene);
+        app.scene_preview_canvas_->render_scene_preview(area, app.scene_preview_ui_text(), {});
+        app.end_canvas_image_capture(start, ImVec2(0, 0), area);
+    });
+    compare_gui("model", CanvasImageView::Model,
+        {directory, size, ModelImageView{model_path, 0.0, 0.0, 2.8}}, [&](ImVec2 area) {
+            const int start = app.begin_canvas_image_capture(CanvasImageView::Model);
+            app.model_preview_canvas_->render(area, app.model_preview_show_reference_grid_);
+            app.end_canvas_image_capture(start, ImVec2(0, 0), area);
+        });
 
     const auto rejected = [&](const char* label, const CanvasImageRequest& request) {
         const bool rejected = !app.export_canvas_image(request, error) && !error.empty();

@@ -28,7 +28,7 @@ Implemented behavior is defined by the source and user guide. Pending work is li
 
 Set `VCPKG_ROOT` at the top of `get_3rd_party_packages.bat` to your local vcpkg directory. Set the same path in the terminal before building. In Command Prompt, use `set "VCPKG_ROOT=C:\path\to\vcpkg"`.
 
-Assimp uses the build triplet, which defaults to `x64-mingw-dynamic`. For MSVC, set `VCPKG_DEFAULT_TRIPLET` to `x64-windows` in the terminal before running the installer and use the same value for the build. To build DirectXTK from source with MinGW, add the Windows SDK directory containing x64 `fxc.exe` to `PATH`.
+Assimp and static CLI11 use the build triplet, which defaults to `x64-mingw-dynamic`. For MSVC, set `VCPKG_DEFAULT_TRIPLET` to `x64-windows` in the terminal before running the installer and use the same value for the build. To build DirectXTK from source with MinGW, add the Windows SDK directory containing x64 `fxc.exe` to `PATH`.
 
 Run the installer from the repository root.
 
@@ -36,7 +36,7 @@ Run the installer from the repository root.
 .\get_3rd_party_packages.bat
 ```
 
-The script fetches Dear ImGui (`docking`) and ImPlot and installs Assimp, static DirectXTK, and its DirectXMath dependency. It skips existing sources and installed packages. DirectXTK and DirectXMath use `x64-mingw-static` with the repository's overlay for MinGW and `x64-windows-static-md` for MSVC.
+The script fetches Dear ImGui (`docking`) and ImPlot and installs Assimp, static CLI11, static DirectXTK, and its DirectXMath dependency. It skips existing sources and installed packages. DirectXTK and DirectXMath use `x64-mingw-static` with the repository's overlay for MinGW and `x64-windows-static-md` for MSVC.
 
 ## Build and test
 
@@ -139,7 +139,7 @@ Commit the SVG and its PNGs together. CMake makes the PNGs inputs of the resourc
 | Runtime and settings | `app_settings.cpp/.h`, `runtime_paths.cpp/.h`, `maploader_runtime.cpp`: INI files, executable-relative paths, DLL loading, and exact API checks |
 | Source tools | `file_structure_diagram.cpp`, `text_preview.cpp`: Include graphs, working-copy previews, source actions (replace an Include file or remove its reference), and distance-boundary selection |
 | Touch input | `touch_input.cpp/.h` · Win32 touch events and ImGui gestures |
-| Debug validation | `debug_headless.cpp/.h`, `headless_entrypoints.cpp`, `edit_benchmark.cpp`, `src/table/datatable_benchmark.cpp`: argument parsing, headless contracts, production workflows, edit/table-cache benchmarks, camera transfer, find, touch, editing, and file-creation checks |
+| CLI and Debug validation | `cli_console.cpp`, `cli_commands.cpp`, `cli_session.cpp`, `cli_map.cpp` handle console I/O, commands, and working copies. `cli_debug.cpp` registers diagnostics backed by `debug_headless.cpp/.h`, `headless_entrypoints.cpp`, `edit_benchmark.cpp`, and `src/table/datatable_benchmark.cpp`. |
 | 2D views | `src/canvas2d/canvas2D.cpp`: plan/profile data, cached `Curve.Interpolate` endpoint-marker hydration, and plan rendering; `canvas2d_view_state.cpp/.h`: pan/zoom/rotation and coordinate conversion; `canvas2d_marker_cache.cpp/.h`: track sampling and marker/Repeater overlay caches; `canvas2d_interaction.cpp/.h`: measurement/marker hits, context targets/actions, and source mapping; `canvas2d_background.cpp/.h`: image coordinates, drawing, and two-point alignment; `canvas2d_primitives.cpp/.h`: screen transforms, clipped polylines, grids, scale bars, and markers; `profile_plots.cpp`: elevation and radius plots |
 | 3D views | `include/canvas3D.h` and `src/canvas3d/canvas3D.cpp`: public preview interface and thin delegation; private `canvas3d_impl.h` state and focused `canvas3d_*.cpp` implementations, listed below; `scene_track_sampling.cpp/.h` and `scene_route_overlay.cpp/.h`: CPU sampling and pure route-information formatting |
 | Tables and navigation | Focused `src/table/datatable*.cpp` modules, `datatable_internal.h`, and `table_navigation.cpp`: shared cells/columns, a single cache hydration path, find, inline resource-list editing, route/effect/Scenario windows, Debug benchmarks, and row/plan/scene navigation |
@@ -565,13 +565,13 @@ Map tables read `TableUiCache` and visibility state, and call shared `App` metho
 #### `src/main_window/debug_headless.h`
 
 - Each `*Options` structure corresponds to a command-line mode: Map/Scenario loading; plan/scene/open/edit/table-cache benchmarks; scene loader and camera transfer; diagnostics popup; source anchor; roundtrip; distance/own-track/other-track; Station/resource lists; Repeater; Section; Include; new files/elements; table find; touch; and settings persistence.
-- The header declares Debug-only `run_debug_headless_*()` entry points. The command registry in `win32_dx11_bootstrap.cpp` selects the parser and runner in dispatch priority order.
+- The header declares Debug-only `run_debug_headless_*()` entry points. `cli_debug.cpp` registers the typed options and runners with CLI11.
 
 #### `src/main_window/debug_headless.cpp`
 
 Headless helpers manage COM, graphics contexts, output, timing and typed snapshots. Route-based table benchmarks require a map path. Route and Scenario writeback contracts use temporary source copies; fixture creation belongs to the individual contracts.
 
-- **Shared utilities and options:** COM RAII, UTF paths, output files, timing statistics, hashes, snapshot matrix summaries, and log capture provide deterministic headless output. This file also parses each mode's options. Edit benchmarks are implemented separately in `edit_benchmark.cpp`, and table cache/drawing benchmarks in `src/table/datatable_benchmark.cpp`.
+- Timing statistics, hashes, snapshot summaries, log capture, and UTF-8 report files provide deterministic diagnostic output. `edit_benchmark.cpp` and `src/table/datatable_benchmark.cpp` own their respective benchmarks.
 - **Load, geometry, and scene checks:** Basic Map loading validates snapshot structure and matrices; Scenario loading validates v2 snapshots, edit roundtrips, candidate selection, and the resolved map. Plan/scene benchmarks repeatedly build caches and report stage timings, counts, and hashes; camera transfer checks the pose across rebuilds; scene debugging reads pixels and fog state to validate rendering.
 - **`typed_edit_headless`:** `Field/Change/Batch/Report` are RAII wrappers for the public edit ABI, managing string-view lifetimes, copies of dry-run/apply/commit reports, and failure information.
 - **Distance/own-track/other-track batches:** `distance_batch_headless` uses handles, edit targets, boundary choices, and reports to drive multi-file/Include/variable cases; own/other-track modes check method and argument-shape preservation, Apply/Reset/Commit, and geometry changes.
@@ -745,9 +745,11 @@ Edit timing uses the steady clock in `operation_timing.h`. GUI and maploader rec
 
 Select checks by affected component and record build, contract-test, headless, and manual UI results separately. For disk writeback, compare after Save and reload; assess visual interactions such as rendering, menus, dialogs, and dragging manually.
 
-`komapedit.exe` uses the GUI subsystem. To capture output in PowerShell, use `Start-Process -Wait -WindowStyle Hidden -PassThru` with `--headless-output`.
+Daily commands use the standard streams. For Debug reports in PowerShell, launch `--cli debug <command>` with `Start-Process -NoNewWindow -Wait -PassThru`, and use `--headless-output` to write the diagnostic report to a file.
 
-The command `--headless-load` is an alias for `--headless-load-map`. Pass a path to every mode that takes a Map or Scenario.
+Pass the file path to every Debug command that loads a Map or Scenario.
+
+Run `python tests/cli_contract.py build/komapedit.exe` and repeat with `build_release/komapedit.exe` to verify serial CLI sessions and one-shot commands. The test creates temporary UTF-8 and Shift-JIS fixtures. It covers named fields, grouped edits, all five resource lists, Scenario drafts, and external-file conflicts. The user manual documents the supported daily command syntax. [Command-line guide](user-manual.md#command-line)
 
 Win32 tries hardware device creation first and uses WARP when creation returns `DXGI_ERROR_UNSUPPORTED`. Debug headless uses process-wide `SetErrorMode` to suppress system error dialogs. Persistence contracts use isolated INI directories.
 
@@ -758,7 +760,7 @@ Win32 tries hardware device creation first and uses WARP when creation returns `
 Run the Debug validation with a real map that has stations and a readable X-format Structure model. Supply an existing output directory for the decoded-image, model-selector, and write-failure checks.
 
 ```bat
-build\komapedit.exe --debug-headless-canvas-export <map-path> --output-dir <existing-directory> --headless-output build\canvas-export.txt
+build\komapedit.exe --cli debug canvas-export <map-path> --output-dir <existing-directory> --headless-output build\canvas-export.txt
 ```
 
 ### Performance benchmarks
@@ -767,11 +769,11 @@ Use the same route, parameters, build type, and load profile for before/after co
 
 #### Scene and loader
 
-`--debug-headless-scene3d-bench` defaults to 300 fixed-camera frames, 25 m sampling, a 100 m rear/1200 m forward window, and a 16.67 ms CPU-frame p95 limit. `--interaction moving` advances 2 m per frame with normal end clamping. Timing starts after model loading and five warm-up frames; reports include the adapter, workload, slowest frames, and visible-instance fingerprints.
+`--cli debug scene3d-bench` defaults to 300 fixed-camera frames, 25 m sampling, a 100 m rear/1200 m forward window, and a 16.67 ms CPU-frame p95 limit. `--interaction moving` advances 2 m per frame with normal end clamping. Timing starts after model loading and five warm-up frames; reports include the adapter, workload, slowest frames, and visible-instance fingerprints.
 
 `--profile-stages` records nested CPU stages and asynchronous GPU timestamps. Queries are preallocated and read across frames; only valid, ready samples count. GPU intervals include command gaps, and CPU parent stages include their children. Stage data locates bottlenecks; whole-frame CPU p95 determines acceptance.
 
-After timing, scene contracts compare double-precision instance fingerprints, pixels, and picking between direct computation and cached paths. Cases cover camera movement and rotation, chunk jumps and returns, window changes, fog, and track guides. The contracts also render the model preview reference grid and exercise PutBetween worker recovery with a loaded route model when available. `--debug-headless-scene-loader-contract` uses temporary models and headless D3D to check:
+After timing, scene contracts compare double-precision instance fingerprints, pixels, and picking between direct computation and cached paths. Cases cover camera movement and rotation, chunk jumps and returns, window changes, fog, and track guides. The contracts also render the model preview reference grid and exercise PutBetween worker recovery with a loaded route model when available. `--cli debug scene-loader-contract` uses temporary models and headless D3D to check:
 
 - Repeater distance/model sequences, typed-list hydration, Include order, missing entries, zero-length segments, geometry jump anchors, tilt/span, invalid intervals, edit/restore invalidation, track replacement, and cache budgets.
 - Model-copy and PutBetween-worker failures, cancellation, request coordination, balanced DLL allocations/frees, and same-path model reuse/reload.
@@ -780,19 +782,19 @@ After timing, scene contracts compare double-precision instance fingerprints, pi
 
 #### Plan and tables
 
-`--debug-headless-plan-bench` defaults to `--interaction pan` and compares cached/direct curve, transition-curve, and Interpolate endpoints. Measurement modes compare hit results against exhaustive search: small point sets use linear scans, large sets a spatial grid. `measure-stationary` fixes the pointer; `measure-moving` follows a deterministic path.
+`--cli debug plan-bench` defaults to `--interaction pan` and compares cached/direct curve, transition-curve, and Interpolate endpoints. Measurement modes compare hit results against exhaustive search: small point sets use linear scans, large sets a spatial grid. `measure-stationary` fixes the pointer; `measure-moving` follows a deterministic path.
 
 `edit-stationary`, `edit-drag`, and `edit-wheel` measure the draft renderer, input-to-preview latency, worker runs, and reused rows. The drag benchmark also checks Esc cancellation. The own-track edit command checks draft coalescing, Include source fidelity, and agreement between shared preview geometry, memory Apply, and Save/reopen.
 
 Plan, scene, and own-track-edit share temporary Map/Include contracts for Interpolate's 0/1/2-argument forms, Apply/Delete/Reset, source identity, and unique editable markers. Real routes are checked against available targets; empty row, event, and marker sets must agree, and instance-dependent checks are reported as not applicable. Own-track-edit also checks Preview→Edit merging, including maps that select source files through `rand()`.
 
-`--debug-headless-table-cache-bench` uses Edit metadata, a D3D11 device for toolbar textures, and an ImGui/ImPlot context with INI persistence disabled. Each sample measures a cold-cache rebuild, the mean time per hit across 100,000 warm-cache calls, and one frame drawing all tables. The benchmark verifies fingerprints for rows, cells, identity, dynamic headers, and widths. Source byte and hash checks run outside the timed interval. Defaults are 5 repeats (range 1–100) and 25 m sampling. Structure search reports `PASS`, `FAIL`, or `SKIP` with the reason for a skip.
+`--cli debug table-cache-bench` uses Edit metadata, a D3D11 device for toolbar textures, and an ImGui/ImPlot context with INI persistence disabled. Each sample measures a cold-cache rebuild, the mean time per hit across 100,000 warm-cache calls, and one frame drawing all tables. The benchmark verifies fingerprints for rows, cells, identity, dynamic headers, and widths. Source byte and hash checks run outside the timed interval. Defaults are 5 repeats (range 1–100) and 25 m sampling. Structure search reports `PASS`, `FAIL`, or `SKIP` with the reason for a skip.
 
-`--debug-headless-diagnostics-popup-bench` uses 100,000 mixed log entries to check concurrent ordering, snapshot-revision caching, and clipped rendering.
+`--cli debug diagnostics-popup-bench` uses 100,000 mixed log entries to check concurrent ordering, snapshot-revision caching, and clipped rendering.
 
 #### Editing
 
-`--debug-headless-edit-bench` calls production Apply, deferred Delete, Save, Revert, and refresh paths. The input map must contain editable `Structure.Put`, `Repeater.Begin`, and `Curve.SetGauge`; it selects the first valid targets in source order and applies fixed coordinate/gauge increments. The input route is used for in-memory operations and byte/hash checks; Save uses regular-file copies in an exclusive temporary directory with relative dependencies preserved, path boundaries and reparse points checked, and cleanup afterward.
+`--cli debug edit-bench` calls production Apply, deferred Delete, Save, Revert, and refresh paths. The input map must contain editable `Structure.Put`, `Repeater.Begin`, and `Curve.SetGauge`; it selects the first valid targets in source order and applies fixed coordinate/gauge increments. The input route is used for in-memory operations and byte/hash checks; Save uses regular-file copies in an exclusive temporary directory with relative dependencies preserved, path boundaries and reparse points checked, and cleanup afterward.
 
 Defaults are `--scene off`, `--repeat 5` (1–100), and `--unit-distance 25`. With scenes enabled, the benchmark uses a 1260×680 canvas, a 100 m rear/1200 m forward window, and a camera at the route's minimum distance + 500 m, clamped through the normal API. Each repeat restores the copies and creates a new App; timing starts after initial model loading and includes the required first scene frame. Reports cover target identity, nested stages, overall median/p95/maximum, source checks, and refresh/rollback contracts. Run three processes with five repeats each for each 3D state.
 
@@ -803,49 +805,49 @@ The default workload reports `hot_edit_queue_contract` for the serial queue, deb
 ### Command entry points
 
 ```bat
-build\komapedit.exe --headless-load-map <map-path> --headless-output build\headless-load-map.txt
-build\komapedit.exe --headless-load-scenario <scenario-path> [--scenario-index N] [--expect-no-map] [--scenario-edit-roundtrip] --headless-output build\headless-load-scenario.txt
-build\komapedit.exe --debug-headless-scenario-lifecycle <scenario-path> [--scenario-index N] [--unit-distance M] --headless-output build\scenario-lifecycle.txt
-build\komapedit.exe --debug-headless-plan-bench <map-path> --interaction pan|measure-stationary|measure-moving|edit-stationary|edit-drag|edit-wheel --headless-output build\headless-plan-bench.txt
-build\komapedit.exe --debug-headless-open-bench <map-path> --repeat 3 --headless-output build\headless-open-bench.txt
-build\komapedit.exe --debug-headless-table-cache-bench <map-path> --repeat 5 --unit-distance 25 --headless-output build\table-cache-bench.txt
-build\komapedit.exe --debug-headless-scene3d-bench <map-path> --window-back-m 100 --window-forward-m 1200 [--interaction stationary|moving] [--profile-stages] --headless-output build\headless-scene3d-bench.txt
-build\komapedit.exe --debug-headless-scene-loader-contract --headless-output build\scene-loader-contract.txt
-build\komapedit.exe --debug-headless-diagnostics-popup-bench --headless-output build\diagnostics-popup-bench.txt
-build\komapedit.exe --debug-headless-scene-camera-transfer <map-path> --headless-output build\scene-camera-transfer.txt
-build\komapedit.exe --debug-headless-source-anchors <map-path> --headless-output build\source-anchors.txt
-build\komapedit.exe --debug-headless-station-list-edit <map-path> --headless-output build\station-list-edit.txt
-build\komapedit.exe --debug-headless-station-put-margin-edit <map-path> --headless-output build\station-put-margin-edit.txt
-build\komapedit.exe --debug-headless-edit-roundtrip <map-path> --headless-output build\edit-roundtrip.txt
-build\komapedit.exe --debug-headless-edit-bench <map-path> --scene off|on --repeat 5 --unit-distance 25 --headless-output build\edit-bench.txt
-build\komapedit.exe --debug-headless-own-track-edit <map-path> --headless-output build\own-track-edit.txt
-build\komapedit.exe --debug-headless-other-track-edit <map-path> [--commit] --headless-output build\other-track-edit.txt
-build\komapedit.exe --debug-headless-distance-edit-batch <map-path> --headless-output build\distance-edit-batch.txt
-build\komapedit.exe --debug-headless-auto-insert-diagnostics <fixture-directory> [--unit-distance M] --headless-output build\auto-insert-diagnostics.txt
-build\komapedit.exe --debug-headless-repeater-edit-batch <map-path> --headless-output build\repeater-edit-batch.txt
-build\komapedit.exe --debug-headless-repeater-key-edit <map-path> [--commit] --headless-output build\repeater-key-edit.txt
-build\komapedit.exe --debug-headless-other-track-key-edit <map-path> [--commit] --headless-output build\other-track-key-edit.txt
-build\komapedit.exe --debug-headless-insert-edit <map-path> --repeater-only [--commit] --headless-output build\repeater-insert-edit.txt
-build\komapedit.exe --debug-headless-include-delete <map-path> [--index N] [--commit] --headless-output build\include-delete.txt
-build\komapedit.exe --debug-headless-include-replace <map-path> --new-path <file> [--index N] [--commit] --headless-output build\include-replace.txt
-build\komapedit.exe --debug-headless-resource-list-replace <map-path> --headless-output build\resource-list-replace.txt
-build\komapedit.exe --debug-headless-resource-list-insert <map-path> --kind structure|signal --headless-output build\resource-list-insert.txt
-build\komapedit.exe --debug-headless-signal-aspect-columns <map-or-scenario-path> --headless-output build\signal-aspect-columns.txt
-build\komapedit.exe --debug-headless-new-file-wizard <nonexistent-map-path-under-tests> --headless-output build\new-file-wizard.txt
-build\komapedit.exe --debug-headless-new-project <existing-test-directory> --headless-output build\new-project.txt
-build\komapedit.exe --debug-headless-scenario-create <nonexistent-scenario-path-under-tests> --route <existing-map-path> --headless-output build\scenario-create.txt
-build\komapedit.exe --debug-headless-fresh-resource-list-workflow <map-path> --headless-output build\fresh-resource-list.txt
-build\komapedit.exe --debug-headless-include-import-create <map-path> --headless-output build\include-import-create.txt
-build\komapedit.exe --debug-headless-new-element-edit <map-path> [--commit] --headless-output build\new-element-edit.txt
-build\komapedit.exe --debug-headless-light-edit <map-path> --headless-output build\headless-light-edit.txt
-build\komapedit.exe --debug-headless-pretrain-edit <map-path> --headless-output build\headless-pretrain-edit.txt
-build\komapedit.exe --debug-headless-legacy-fog-edit <map-path> --unit-distance 25 --headless-output build\headless-legacy-fog-edit.txt
-build\komapedit.exe --debug-headless-sparse-new-element <map-path> --headless-output build\sparse-new-element.txt
-build\komapedit.exe --debug-headless-section-edit-batch <map-path> [--commit] --headless-output build\section-edit-batch.txt
-build\komapedit.exe --debug-headless-table-find --headless-output build\headless-table-find.txt
-build\komapedit.exe --debug-headless-touch-input --headless-output build\headless-touch-input.txt
-build\komapedit.exe --debug-headless-settings-persistence --headless-output build\settings-persistence.txt
-build\komapedit.exe --debug-headless-curve-parameter-edit <map-path> --headless-output build\curve-parameter-edit.txt
+build\komapedit.exe --cli debug load-map <map-path> --headless-output build\headless-load-map.txt
+build\komapedit.exe --cli debug load-scenario <scenario-path> [--scenario-index N] [--expect-no-map] [--scenario-edit-roundtrip] --headless-output build\headless-load-scenario.txt
+build\komapedit.exe --cli debug scenario-lifecycle <scenario-path> [--scenario-index N] [--unit-distance M] --headless-output build\scenario-lifecycle.txt
+build\komapedit.exe --cli debug plan-bench <map-path> --interaction pan|measure-stationary|measure-moving|edit-stationary|edit-drag|edit-wheel --headless-output build\headless-plan-bench.txt
+build\komapedit.exe --cli debug open-bench <map-path> --repeat 3 --headless-output build\headless-open-bench.txt
+build\komapedit.exe --cli debug table-cache-bench <map-path> --repeat 5 --unit-distance 25 --headless-output build\table-cache-bench.txt
+build\komapedit.exe --cli debug scene3d-bench <map-path> --window-back-m 100 --window-forward-m 1200 [--interaction stationary|moving] [--profile-stages] --headless-output build\headless-scene3d-bench.txt
+build\komapedit.exe --cli debug scene-loader-contract --headless-output build\scene-loader-contract.txt
+build\komapedit.exe --cli debug diagnostics-popup-bench --headless-output build\diagnostics-popup-bench.txt
+build\komapedit.exe --cli debug scene-camera-transfer <map-path> --headless-output build\scene-camera-transfer.txt
+build\komapedit.exe --cli debug source-anchors <map-path> --headless-output build\source-anchors.txt
+build\komapedit.exe --cli debug station-list-edit <map-path> --headless-output build\station-list-edit.txt
+build\komapedit.exe --cli debug station-put-margin-edit <map-path> --headless-output build\station-put-margin-edit.txt
+build\komapedit.exe --cli debug edit-roundtrip <map-path> --headless-output build\edit-roundtrip.txt
+build\komapedit.exe --cli debug edit-bench <map-path> --scene off|on --repeat 5 --unit-distance 25 --headless-output build\edit-bench.txt
+build\komapedit.exe --cli debug own-track-edit <map-path> --headless-output build\own-track-edit.txt
+build\komapedit.exe --cli debug other-track-edit <map-path> [--commit] --headless-output build\other-track-edit.txt
+build\komapedit.exe --cli debug distance-edit-batch <map-path> --headless-output build\distance-edit-batch.txt
+build\komapedit.exe --cli debug auto-insert-diagnostics <fixture-directory> [--unit-distance M] --headless-output build\auto-insert-diagnostics.txt
+build\komapedit.exe --cli debug repeater-edit-batch <map-path> --headless-output build\repeater-edit-batch.txt
+build\komapedit.exe --cli debug repeater-key-edit <map-path> [--commit] --headless-output build\repeater-key-edit.txt
+build\komapedit.exe --cli debug other-track-key-edit <map-path> [--commit] --headless-output build\other-track-key-edit.txt
+build\komapedit.exe --cli debug insert-edit <map-path> --repeater-only [--commit] --headless-output build\repeater-insert-edit.txt
+build\komapedit.exe --cli debug include-delete <map-path> [--index N] [--commit] --headless-output build\include-delete.txt
+build\komapedit.exe --cli debug include-replace <map-path> --new-path <file> [--index N] [--commit] --headless-output build\include-replace.txt
+build\komapedit.exe --cli debug resource-list-replace <map-path> --headless-output build\resource-list-replace.txt
+build\komapedit.exe --cli debug resource-list-insert <map-path> --kind structure|signal --headless-output build\resource-list-insert.txt
+build\komapedit.exe --cli debug signal-aspect-columns <map-or-scenario-path> --headless-output build\signal-aspect-columns.txt
+build\komapedit.exe --cli debug new-file-wizard <nonexistent-map-path-under-tests> --headless-output build\new-file-wizard.txt
+build\komapedit.exe --cli debug new-project <existing-test-directory> --headless-output build\new-project.txt
+build\komapedit.exe --cli debug scenario-create <nonexistent-scenario-path-under-tests> --route <existing-map-path> --headless-output build\scenario-create.txt
+build\komapedit.exe --cli debug fresh-resource-list-workflow <map-path> --headless-output build\fresh-resource-list.txt
+build\komapedit.exe --cli debug include-import-create <map-path> --headless-output build\include-import-create.txt
+build\komapedit.exe --cli debug new-element-edit <map-path> [--commit] --headless-output build\new-element-edit.txt
+build\komapedit.exe --cli debug light-edit <map-path> --headless-output build\headless-light-edit.txt
+build\komapedit.exe --cli debug pretrain-edit <map-path> --headless-output build\headless-pretrain-edit.txt
+build\komapedit.exe --cli debug legacy-fog-edit <map-path> --unit-distance 25 --headless-output build\headless-legacy-fog-edit.txt
+build\komapedit.exe --cli debug sparse-new-element <map-path> --headless-output build\sparse-new-element.txt
+build\komapedit.exe --cli debug section-edit-batch <map-path> [--commit] --headless-output build\section-edit-batch.txt
+build\komapedit.exe --cli debug table-find --headless-output build\headless-table-find.txt
+build\komapedit.exe --cli debug touch-input --headless-output build\headless-touch-input.txt
+build\komapedit.exe --cli debug settings-persistence --headless-output build\settings-persistence.txt
+build\komapedit.exe --cli debug curve-parameter-edit <map-path> --headless-output build\curve-parameter-edit.txt
 build\bin\typed_snapshot_tests.exe signal-glare <map-path> [--commit]
 ```
 
@@ -853,19 +855,19 @@ build\bin\typed_snapshot_tests.exe signal-glare <map-path> [--commit]
 
 | Command | Input and write scope | Main checks |
 | --- | --- | --- |
-| `--debug-headless-resource-list-replace` | Map path; opens the Win32 picker for manual selection of another valid Structure List; in-memory Apply | Preview/Edit metadata merge, stable identity, full reparse, list-cache/path refresh, and source hash after reload. Cancel, same-file selection, or an invalid list returns FAIL |
-| `--debug-headless-resource-list-insert` | Map path and `--kind structure` or `signal`; in-memory Apply; rejects `--commit` | Structure requires a list loaded through Include and checks 2-field rows and above/below order; Signal checks main/glare insertion blocks, 6-field main rows, and explicit glare addition. Both check Reset and source hashes |
-| `--debug-headless-signal-aspect-columns` | Map/Scenario; input-route edits stay in memory, Save/reload uses temporary fixtures; rejects `--commit` | Production column operations, confirm/cancel, independent main/glare widths, repeated Apply/Revert, and the display limit |
-| `--debug-headless-new-file-wizard` | Nonexistent map path under `tests/`; creates files and cleans up afterward | Empty-map reload, exclusive creation, existing-list reuse, staging/saving all five Load types, and empty-list reload |
-| `--debug-headless-new-project` | Existing test directory, with writes scoped to an exclusive fixture subdirectory that is removed afterward | Eight-file layout and encoding, Unicode relative paths, `Confirm` and `Confirm and Load`, conflicts and rollback, first list row and map element, Save/reopen |
-| `--debug-headless-scenario-create` | Nonexistent Scenario path under `tests/`, with `--route` pointing to an existing map; deletes the new Scenario afterward | Official key order, duplicate-creation rejection, field-presence bits, relative paths/default weights, Scenario preview, asynchronous map loading, and history preservation |
-| `--debug-headless-scenario-lifecycle` | Scenario; reads input sources and writes in an exclusive temporary directory | History entries, metadata publication, view restoration on Reload, single/multiple Route selection, creation/loading, saving Map before Scenario, settings/layout retries, CSV export, and file-failure handling |
-| `--debug-headless-fresh-resource-list-workflow` | Map path; reads the input and creates Map, Structure, Station, and Signal fixtures in a temporary directory | Load targets in a map without distance statements; applying multiple unsaved Loads and first rows of empty lists in one batch; repeated Signal Apply, glare deletion/re-addition, Revert, and adjacent-row Save/reload. Checks `input_map_bytes_unchanged` and `fixture_files_cleaned` |
-| `--debug-headless-table-find` | Built-in fixtures | Station-draft references to ordinary Sound distinguished from Sound3D; Repeater keys containing commas/spaces; committing the active Signal main/glare cell before find |
+| `--cli debug resource-list-replace` | Map path; opens the Win32 picker for manual selection of another valid Structure List; in-memory Apply | Preview/Edit metadata merge, stable identity, full reparse, list-cache/path refresh, and source hash after reload. Cancel, same-file selection, or an invalid list returns FAIL |
+| `--cli debug resource-list-insert` | Map path and `--kind structure` or `signal`; in-memory Apply; rejects `--commit` | Structure requires a list loaded through Include and checks 2-field rows and above/below order; Signal checks main/glare insertion blocks, 6-field main rows, and explicit glare addition. Both check Reset and source hashes |
+| `--cli debug signal-aspect-columns` | Map/Scenario; input-route edits stay in memory, Save/reload uses temporary fixtures; rejects `--commit` | Production column operations, confirm/cancel, independent main/glare widths, repeated Apply/Revert, and the display limit |
+| `--cli debug new-file-wizard` | Nonexistent map path under `tests/`; creates files and cleans up afterward | Empty-map reload, exclusive creation, existing-list reuse, staging/saving all five Load types, and empty-list reload |
+| `--cli debug new-project` | Existing test directory, with writes scoped to an exclusive fixture subdirectory that is removed afterward | Eight-file layout and encoding, Unicode relative paths, `Confirm` and `Confirm and Load`, conflicts and rollback, first list row and map element, Save/reopen |
+| `--cli debug scenario-create` | Nonexistent Scenario path under `tests/`, with `--route` pointing to an existing map; deletes the new Scenario afterward | Official key order, duplicate-creation rejection, field-presence bits, relative paths/default weights, Scenario preview, asynchronous map loading, and history preservation |
+| `--cli debug scenario-lifecycle` | Scenario; reads input sources and writes in an exclusive temporary directory | History entries, metadata publication, view restoration on Reload, single/multiple Route selection, creation/loading, saving Map before Scenario, settings/layout retries, CSV export, and file-failure handling |
+| `--cli debug fresh-resource-list-workflow` | Map path; reads the input and creates Map, Structure, Station, and Signal fixtures in a temporary directory | Load targets in a map without distance statements; applying multiple unsaved Loads and first rows of empty lists in one batch; repeated Signal Apply, glare deletion/re-addition, Revert, and adjacent-row Save/reload. Checks `input_map_bytes_unchanged` and `fixture_files_cleaned` |
+| `--cli debug table-find` | Built-in fixtures | Station-draft references to ordinary Sound distinguished from Sound3D; Repeater keys containing commas/spaces; committing the active Signal main/glare cell before find |
 
 ### Element editing and insertion
 
-`--debug-headless-new-element-edit` drives the production wizard, Inspector, and deferred Delete/Cancel flows. It covers resource, Repeater, Structure, other-track, and combined Curve/Gradient templates, checking start/end distances, transition/cant linkage, source order, target files, and subsequent edits. Resource-list keys prefill fields in matching templates.
+`--cli debug new-element-edit` drives the production wizard, Inspector, and deferred Delete/Cancel flows. It covers resource, Repeater, Structure, other-track, and combined Curve/Gradient templates, checking start/end distances, transition/cant linkage, source order, target files, and subsequent edits. Resource-list keys prefill fields in matching templates.
 
 By default, the command checks source hashes after Reset/Reload. With `--commit`, Save writes paired curve and gradient statements to the selected source files and leaves the changes for physical diff inspection. Mixed-ledger cases need editable `Structure.Put` and other-track position/X/Y interpolation-parameter rows; they check insertion order, repeated x/y edits, single-field restoration, failed Apply/Revert, and view state. Related Save/fresh Reload checks use four sets of temporary fixtures.
 
@@ -875,13 +877,13 @@ The following commands require explicit input paths, validate production workflo
 
 | Command | Input requirements | Checks |
 | --- | --- | --- |
-| `--debug-headless-light-edit` | A map with any valid subset of Light declarations, such as `tests\light_valid.txt` | Metadata merge, Apply across all three forms, deferred deletion, all three wizard insertions at distance 0, evaluated values and source forms, and Revert to the original subset with byte checks |
-| `--debug-headless-pretrain-edit` | A map with an existing `PreTrain.Pass` | `headless_pretrain.cpp` checks repeated time/seconds Apply, distance, invalid input, deletion, wizard creation, edit/cancel after insertion, Revert, 2D identity/labels, and 3D marker data |
-| `--debug-headless-legacy-fog-edit` | A map with any number of legacy fog rows | `legacy_fog_edit_validation.cpp` checks identity, invalid input, repeated Apply, deletion, wizard creation, and Revert; a WARP scene checks fog refresh, with additional checks for table/plan caches and full-rebuild scheduling |
-| `--debug-headless-curve-parameter-edit` | A map containing SetGauge, SetCenter, and SetFunction | CG/CC/CF identity, white signs, independent visibility, Inspector distance/parameters, rejection of `SetFunction(2)`, deletion/creation, Revert, and source bytes |
-| `--debug-headless-station-put-margin-edit` | A map with an editable `Station.Put` | Selects an existing editable placement and reports its distance; checks rejection of zero/wrong-sign margins, wizard defaults `margin1=-5` and `margin2=5`, valid insertion, and Revert |
-| `--debug-headless-sparse-new-element` | Target source with zero/one numeric distance statement, or nondecreasing anchors ending below 866 | Production `DrawDistance.Change(500)` wizard at distance 25 for sparse sources or 866 for monotonic tails; checks block reuse, insertion before/after, original text, new-row identity/values, and hashes after Reset |
-| `--debug-headless-auto-insert-diagnostics` | `testmap\auto_insert_failures` fixture directory | Selects targets by physical file, line, type, distance, and identity; checks automatic success, manual recovery, hard rejection, actual Apply of every candidate, second Apply, retry termination, and Reset. Success requires `failed_cases=0` and `result=PASS` |
+| `--cli debug light-edit` | A map with any valid subset of Light declarations, such as `tests\light_valid.txt` | Metadata merge, Apply across all three forms, deferred deletion, all three wizard insertions at distance 0, evaluated values and source forms, and Revert to the original subset with byte checks |
+| `--cli debug pretrain-edit` | A map with an existing `PreTrain.Pass` | `headless_pretrain.cpp` checks repeated time/seconds Apply, distance, invalid input, deletion, wizard creation, edit/cancel after insertion, Revert, 2D identity/labels, and 3D marker data |
+| `--cli debug legacy-fog-edit` | A map with any number of legacy fog rows | `legacy_fog_edit_validation.cpp` checks identity, invalid input, repeated Apply, deletion, wizard creation, and Revert; a WARP scene checks fog refresh, with additional checks for table/plan caches and full-rebuild scheduling |
+| `--cli debug curve-parameter-edit` | A map containing SetGauge, SetCenter, and SetFunction | CG/CC/CF identity, white signs, independent visibility, Inspector distance/parameters, rejection of `SetFunction(2)`, deletion/creation, Revert, and source bytes |
+| `--cli debug station-put-margin-edit` | A map with an editable `Station.Put` | Selects an existing editable placement and reports its distance; checks rejection of zero/wrong-sign margins, wizard defaults `margin1=-5` and `margin2=5`, valid insertion, and Revert |
+| `--cli debug sparse-new-element` | Target source with zero/one numeric distance statement, or nondecreasing anchors ending below 866 | Production `DrawDistance.Change(500)` wizard at distance 25 for sparse sources or 866 for monotonic tails; checks block reuse, insertion before/after, original text, new-row identity/values, and hashes after Reset |
+| `--cli debug auto-insert-diagnostics` | `testmap\auto_insert_failures` fixture directory | Selects targets by physical file, line, type, distance, and identity; checks automatic success, manual recovery, hard rejection, actual Apply of every candidate, second Apply, retry termination, and Reset. Success requires `failed_cases=0` and `result=PASS` |
 
 PreTrain `passTime` accepts unquoted `hh:mm:ss` or finite seconds, including times beyond 24 hours and nonincreasing times. Temporary typed-contract fixtures cover PreTrain and Legacy.Fog encoding, BOM/line endings, Include, disk concurrency, and Save/reload; automatic-insertion contracts also cover mixed EOF batches and stale choices.
 
@@ -891,19 +893,19 @@ For the following modes, `--commit` saves the validated working copy and leaves 
 
 | Command | Input requirements and validation scope |
 | --- | --- |
-| `--debug-headless-repeater-key-edit` | Explicit map path; whole-chain rename validation |
-| `--debug-headless-other-track-key-edit` | Explicit map path; selects a string-keyed other track with at least two statements and checks whole-track atomicity, map-wide duplicate names, dependent references, Apply/Reset/Reload, and target/file hashes |
-| `--debug-headless-insert-edit --repeater-only` | Creates separate Begin and Begin0 statements with unique keys, runs dry-run and Apply/Reset, and checks Save/Reload when committing |
-| `--debug-headless-include-delete` | Explicit map path; `--index` defaults to 0. Checks stale-hash rejection, subtree deletion, non-target semantics, and Reset; blocks deletion when surviving statements depend on the removed subtree |
-| `--debug-headless-include-replace` | Explicit map path, `--new-path <file>`, and `--index` defaulting to 0. Writes the path as a single-quoted argument and checks whole-map semantics with old/new subtrees excluded, structure refresh, and Reset/Reload; blocks old-variable dependencies or duplicate Load |
+| `--cli debug repeater-key-edit` | Explicit map path; whole-chain rename validation |
+| `--cli debug other-track-key-edit` | Explicit map path; selects a string-keyed other track with at least two statements and checks whole-track atomicity, map-wide duplicate names, dependent references, Apply/Reset/Reload, and target/file hashes |
+| `--cli debug insert-edit --repeater-only` | Creates separate Begin and Begin0 statements with unique keys, runs dry-run and Apply/Reset, and checks Save/Reload when committing |
+| `--cli debug include-delete` | Explicit map path; `--index` defaults to 0. Checks stale-hash rejection, subtree deletion, non-target semantics, and Reset; blocks deletion when surviving statements depend on the removed subtree |
+| `--cli debug include-replace` | Explicit map path, `--new-path <file>`, and `--index` defaulting to 0. Writes the path as a single-quoted argument and checks whole-map semantics with old/new subtrees excluded, structure refresh, and Reset/Reload; blocks old-variable dependencies or duplicate Load |
 
-`--debug-headless-include-import-create` creates a uniquely named temporary child map beside the explicitly supplied input map. It checks importing existing files, creating files, Include insertion, zero-distance anchors, reparsing, and structure refresh. The child uses UTF-8 without BOM, CRLF, and a `BveTs Map 2.02:utf-8` header; the parent uses in-memory Apply/Reset. The command checks original-file hashes and removes the temporary child afterward.
+`--cli debug include-import-create` creates a uniquely named temporary child map beside the explicitly supplied input map. It checks importing existing files, creating files, Include insertion, zero-distance anchors, reparsing, and structure refresh. The child uses UTF-8 without BOM, CRLF, and a `BveTs Map 2.02:utf-8` header; the parent uses in-memory Apply/Reset. The command checks original-file hashes and removes the temporary child afterward.
 
 ### Creator messages and persistence
 
-`--debug-headless-creator-message <map-or-scenario-path> [--scenario-index N] [--unit-distance M] --headless-output <report>` reads the input, checks source-file bytes, and rejects `--commit`. Separate temporary maps and history configuration validate Preview/Edit metadata, the wizard, raw content, Save blocking for unapplied drafts, Apply/Revert/Save/Reload, Include messages, the document-open popup, and suppression preferences. DLL contracts cover physical deduplication and source expansion order.
+`--cli debug creator-message <map-or-scenario-path> [--scenario-index N] [--unit-distance M] --headless-output <report>` reads the input, checks source-file bytes, and rejects `--commit`. Separate temporary maps and history configuration validate Preview/Edit metadata, the wizard, raw content, Save blocking for unapplied drafts, Apply/Revert/Save/Reload, Include messages, the document-open popup, and suppression preferences. DLL contracts cover physical deduplication and source expansion order.
 
-`--debug-headless-settings-persistence` checks canonical settings/history roundtrips, defaults for invalid entries, and unchanged bytes after loading. Creator-message `has_messages` and `suppressed` values are saved as `0`/`1`; only the exact value `1` loads as true.
+`--cli debug settings-persistence` checks canonical settings/history roundtrips, defaults for invalid entries, and unchanged bytes after loading. Creator-message `has_messages` and `suppressed` values are saved as `0`/`1`; only the exact value `1` loads as true.
 
 ### Manual acceptance
 

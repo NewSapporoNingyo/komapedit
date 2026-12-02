@@ -26,6 +26,7 @@ Select a language:
 
 ## Features
 
+- **Command line** opens a Map or Scenario, queries and edits supported elements and resource rows, and exports the five canvas views to PNG. Use `--cli` for a session or add a command for a single run. [Command-line guide](docs/user-manual.md#command-line)
 - **Interface**: Movable, dockable windows, searchable data tables, and navigation between tables, 2D views, and the 3D scene.
 - **Preview** shows route plans, elevation profiles, markers, Structure models with a reference grid, and 3D scenes. The 2D views support background-image manipulation and alignment, measurement, and track-geometry CSV export.
 - **Canvas export** is available under **File → Export Image** for the plan, elevation profile, curve-radius chart, 3D scene, and Structure model preview. The command activates the chosen docked tab and saves the canvas at its current pixel size with its background, axes, and visible annotations. Open the view and let its map or model finish loading to enable its menu item.

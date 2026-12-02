@@ -209,7 +209,7 @@ Run `.\get_3rd_party_packages.bat` for third-party setup. See the [developer gui
 - Strict self-owned warnings require an explicit configure with `-DKOMAPEDIT_STRICT_WARNINGS=ON -DBUILD_TESTING=ON`.
 - Registered non-headless CTest contracts are `multilanguage_contract`, `typed_snapshot_contract`, `maploader_gradient_projection_contract`, `typed_edit_contract`, `maploader_diagnostics_contract`, `canvas3d_camera_contract`, and `route_value_sampling_contract`. Headless validation must be invoked explicitly and must not be registered with CTest.
 - The diagnostics contract needs ignored local fixtures under `tests/`; verify availability before interpreting a clean-checkout failure.
-- Use `komapedit-debug-headless-validation` for current headless commands. Because `komapedit.exe` is a GUI-subsystem executable, PowerShell capture must use `Start-Process -Wait -WindowStyle Hidden -PassThru` and `--headless-output`.
+- Use `komapedit-debug-headless-validation` for Debug commands under `--cli debug`. In PowerShell, use `Start-Process -Wait -PassThru` to verify process exit codes and capture standard streams or a Debug report.
 - Separate build/contract/headless evidence from unperformed manual GUI or visual checks.
 - The building may take a long time, so recommend setting the timeout to 300 seconds.
 
