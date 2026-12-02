@@ -99,6 +99,14 @@ struct HeadlessLoadOptions {
     std::string error;
 };
 
+struct HeadlessCanvasImageOptions {
+    bool requested = false;
+    std::string path;
+    std::string output_dir;
+    std::string output_path;
+    std::string error;
+};
+
 struct HeadlessLoadScenarioOptions {
     bool requested = false;
     std::string path;
@@ -494,6 +502,7 @@ HeadlessResourceSafetyContractResult run_debug_resource_safety_contract(
 std::vector<std::string> command_line_args_utf8();
 bool is_headless_load_map_command(std::string_view arg);
 HeadlessLoadOptions parse_headless_load_options(const std::vector<std::string>& args);
+HeadlessCanvasImageOptions parse_headless_canvas_image_options(const std::vector<std::string>& args);
 HeadlessLoadScenarioOptions parse_headless_load_scenario_options(
     const std::vector<std::string>& args);
 HeadlessPlanBenchmarkOptions parse_headless_plan_benchmark_options(const std::vector<std::string>& args);

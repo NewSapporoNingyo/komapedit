@@ -197,6 +197,10 @@ static std::optional<int> run_headless_commands(const std::vector<std::string>& 
         status = run(options);
     };
 
+    dispatch("--debug-headless-canvas-export", parse_headless_canvas_image_options,
+             [](const auto& options) {
+                 return App::run_debug_headless_canvas_export(options.path, options.output_dir, options.output_path);
+             }, 1, " <map-path> --output-dir <existing-directory> [--headless-output FILE]");
     dispatch("--debug-headless-scene-loader-contract", parse_headless_scene_loader_contract_options,
              run_debug_headless_scene_loader_contract, 1,
              " [--headless-output FILE]");
@@ -447,30 +451,7 @@ int main(int, char**) {
     io.ConfigDpiScaleFonts = true;
     io.ConfigDpiScaleViewports = true;
 
-    const char* font_candidates[] = {
-        "C:/Windows/Fonts/msyh.ttc",
-        "C:/Windows/Fonts/YuGothM.ttc",
-        "C:/Windows/Fonts/meiryo.ttc",
-        "C:/Windows/Fonts/msjh.ttc",
-        "C:/Windows/Fonts/segoeui.ttf"
-    };
-    const float font_size = k_default_font_size * scale;
-    bool font_loaded = false;
-    for (const char* font : font_candidates) {
-        if (std::filesystem::exists(font)) {
-            io.Fonts->AddFontFromFileTTF(font, font_size, nullptr,
-                                         application_font_glyph_ranges(*io.Fonts));
-            font_loaded = true;
-            break;
-        }
-    }
-    if (!font_loaded) {
-        ImFontConfig config;
-        config.SizePixels = font_size;
-        io.Fonts->AddFontDefault(&config);
-    }
-    merge_required_symbol_glyphs(*io.Fonts, font_size);
-    if (!merge_korean_font(*io.Fonts, font_size)) {
+    if (!load_application_fonts(*io.Fonts, scale)) {
         MessageBoxW(hwnd, L"Unable to load the Windows Malgun Gothic font (malgun.ttf).",
                     L"komapedit", MB_OK | MB_ICONERROR);
         ImPlot::DestroyContext();
@@ -553,6 +534,7 @@ int main(int, char**) {
             HRESULT hr = g_pSwapChain->Present(1, 0);
             g_SwapChainOccluded = (hr == DXGI_STATUS_OCCLUDED);
             if (!g_SwapChainOccluded && app.on_frame_presented()) needs_render = true;
+            app.complete_canvas_image_export();
             if (warmup_frames > 0) {
                 --warmup_frames;
                 needs_render = true;

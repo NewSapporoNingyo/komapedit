@@ -49,6 +49,27 @@ void Canvas3D::render(ImVec2 size, bool show_reference_grid) {
     impl_->render(size, show_reference_grid);
 }
 
+bool Canvas3D::render_model_image(ImVec2 size, float yaw, float pitch, float distance_factor,
+                                  bool show_reference_grid, std::string& error) {
+    impl_->yaw = yaw;
+    impl_->pitch = pitch;
+    impl_->distance_factor = distance_factor;
+    const auto projection = impl_->render_model_preview_target(
+        static_cast<int>(size.x), static_cast<int>(size.y), show_reference_grid, &error);
+    if (!error.empty()) return false;
+    impl_->draw_model_image(ImGui::GetCursorScreenPos(), size, projection);
+    return true;
+}
+
+bool Canvas3D::render_scene_image(ImVec2 size, float vertical_fov, const Canvas3DSceneUiText& ui_text,
+                                  std::string& error) {
+    const auto projection = impl_->scene_view_projection(
+        static_cast<int>(size.x), static_cast<int>(size.y), vertical_fov);
+    if (!impl_->render_scene_preview_target(projection, ImVec2(), false, false, &error)) return false;
+    impl_->draw_scene_image(ImGui::GetCursorScreenPos(), size, ui_text, impl_->scene_stats(), false);
+    return true;
+}
+
 bool Canvas3D::load_scene(Canvas3DScene scene, std::string& error,
                           bool preserve_loaded_models,
                           bool preserve_camera) {

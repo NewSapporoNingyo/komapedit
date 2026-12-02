@@ -622,6 +622,7 @@ void App::render_menu() {
             reload_current_map_and_model_preview();
         }
         if (ImGui::MenuItem(tr("menu.export_csv").c_str(), nullptr, false, has_model_)) export_csv();
+        render_canvas_image_menu();
         if (ImGui::MenuItem(tr("menu.exit").c_str(), nullptr, false,
                             !operation_pending)) {
             request_exit();

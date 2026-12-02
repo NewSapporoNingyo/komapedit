@@ -984,7 +984,7 @@ void App::finish_pending_load_timing_after_plan_data_ready() {
     finish_pending_load_timing(std::chrono::steady_clock::now());
 }
 
-void App::render_plan_canvas(ImVec2 size) {
+void App::render_plan_canvas(ImVec2 size, bool offscreen) {
     debug_plan_stage("start");
     const bool alignment_mode = mode_ == Mode::Edit && !model_.own.empty();
     const bool new_at_mileage_mode = mode_ == Mode::NewAtMileage;
@@ -993,11 +993,16 @@ void App::render_plan_canvas(ImVec2 size) {
     }
     const PlanData& data = current_plan_data();
     debug_plan_stage("build_plan_data");
-    ImGui::BeginChild("PlanCanvasChild", size, true, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    ImVec2 origin = ImGui::GetCursorScreenPos();
-    ImVec2 avail = ImGui::GetContentRegionAvail();
-    avail.x = std::max(avail.x, 50.0f);
-    avail.y = std::max(avail.y, 50.0f);
+    if (!offscreen) {
+        ImGui::BeginChild("PlanCanvasChild", size, true, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    }
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    ImVec2 avail = size;
+    if (!offscreen) {
+        avail = ImGui::GetContentRegionAvail();
+        avail.x = std::max(avail.x, 50.0f);
+        avail.y = std::max(avail.y, 50.0f);
+    }
     const bool canvas_pressed = ImGui::InvisibleButton(
         "PlanCanvasButton", avail, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
     const bool left_click = new_at_mileage_mode && canvas_pressed &&
@@ -1010,8 +1015,10 @@ void App::render_plan_canvas(ImVec2 size) {
         set_crosshair_cursor();
     }
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    draw->AddRectFilled(origin, ImVec2(origin.x + avail.x, origin.y + avail.y), IM_COL32(12, 13, 15, 255));
-    draw->PushClipRect(origin, ImVec2(origin.x + avail.x, origin.y + avail.y), true);
+    const int first_index = begin_canvas_image_capture(CanvasImageView::Plan);
+    const ImVec2 end(origin.x + avail.x, origin.y + avail.y);
+    draw->AddRectFilled(origin, end, IM_COL32(12, 13, 15, 255));
+    draw->PushClipRect(origin, end, true);
 
     const auto fit_plan = [&] {
         fit_plan_view(current_plan_data(), avail);
@@ -1890,8 +1897,11 @@ void App::render_plan_canvas(ImVec2 size) {
                                 hovered && background_mouse && !alignment_input);
     }
     draw->PopClipRect();
+    end_canvas_image_capture(first_index, origin, end);
     debug_plan_stage("overlays_done");
-    render_plan_marker_context_menu("plan_marker_context", plan_context_menu_entries_);
-    ImGui::EndChild();
+    if (!offscreen) {
+        render_plan_marker_context_menu("plan_marker_context", plan_context_menu_entries_);
+        ImGui::EndChild();
+    }
     debug_plan_stage("end");
 }

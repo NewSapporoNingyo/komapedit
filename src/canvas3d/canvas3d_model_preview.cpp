@@ -290,6 +290,23 @@ void Canvas3D::Impl::draw_overlay(ImDrawList* draw, ImVec2 origin, ImVec2 size) 
     draw->PopClipRect();
 }
 
+void Canvas3D::Impl::draw_model_image(ImVec2 origin, ImVec2 size,
+                                      const std::optional<Mat4>& reference_projection) const {
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ImVec2 end(origin.x + size.x, origin.y + size.y);
+    draw->PushClipRect(origin, end, true);
+    if (render_srv) {
+        draw->AddImage(reinterpret_cast<void*>(render_srv), origin, end);
+    } else {
+        draw->AddRectFilled(origin, end, IM_COL32(0, 0, 0, 255));
+    }
+    if (reference_projection) {
+        draw_model_preview_axis_labels(*draw, origin, size, *reference_projection);
+    }
+    draw_overlay(draw, origin, size);
+    draw->PopClipRect();
+}
+
 void Canvas3D::Impl::render(ImVec2 requested_size, bool show_reference_grid) {
     ImVec2 avail = requested_size;
     if (avail.x <= 0.0f || avail.y <= 0.0f) avail = ImGui::GetContentRegionAvail();
@@ -321,19 +338,7 @@ void Canvas3D::Impl::render(ImVec2 requested_size, bool show_reference_grid) {
 
     int width = std::max(1, static_cast<int>(std::round(avail.x)));
     int height = std::max(1, static_cast<int>(std::round(avail.y)));
-    const auto reference_projection = render_model_preview_target(width, height, show_reference_grid);
-
-    ImDrawList* draw = ImGui::GetWindowDrawList();
-    ImVec2 end(origin.x + avail.x, origin.y + avail.y);
-    if (render_srv) {
-        draw->AddImage(reinterpret_cast<void*>(render_srv), origin, end);
-    } else {
-        draw->AddRectFilled(origin, end, IM_COL32(0, 0, 0, 255));
-    }
-    if (reference_projection) {
-        draw_model_preview_axis_labels(*draw, origin, avail, *reference_projection);
-    }
-    draw_overlay(draw, origin, avail);
+    draw_model_image(origin, avail, render_model_preview_target(width, height, show_reference_grid));
 }
 
 void Canvas3D::Impl::release_resources() {

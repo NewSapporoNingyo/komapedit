@@ -951,6 +951,23 @@ HeadlessSceneCameraTransferOptions parse_headless_scene_camera_transfer_options(
     return options;
 }
 
+HeadlessCanvasImageOptions parse_headless_canvas_image_options(const std::vector<std::string>& args) {
+    HeadlessCanvasImageOptions options;
+    for (size_t i = 1; i < args.size(); ++i) {
+        const auto& arg = args[i];
+        if (arg == "--debug-headless-canvas-export") {
+            options.requested = true;
+            if (!parse_path_option(args, i, arg, "a map path", options.path, options.error)) return options;
+        } else if (arg == "--output-dir") {
+            if (!parse_path_option(args, i, arg, "an output directory", options.output_dir, options.error)) return options;
+        } else if (arg == "--headless-output") {
+            if (!parse_path_option(args, i, arg, "a log path", options.output_path, options.error)) return options;
+        }
+    }
+    if (options.requested && options.output_dir.empty()) options.error = "--output-dir is required";
+    return options;
+}
+
 HeadlessSourceAnchorOptions parse_headless_source_anchor_options(const std::vector<std::string>& args) {
     HeadlessSourceAnchorOptions options;
     for (size_t i = 1; i < args.size(); ++i) {

@@ -96,7 +96,8 @@ std::string choose_windows_file(std::initializer_list<FileDialogFilter> filters,
                                 const std::string& initial_directory = {},
                                 const wchar_t* title = nullptr,
                                 DWORD filter_index = 0,
-                                const wchar_t* save_extension = nullptr) {
+                                const wchar_t* save_extension = nullptr,
+                                DWORD* export_dialog_error = nullptr) {
     std::wstring filter;
     for (const auto& item : filters) {
         filter += item.label;
@@ -119,15 +120,32 @@ std::string choose_windows_file(std::initializer_list<FileDialogFilter> filters,
 
     if (save_extension) {
         options.lpstrDefExt = save_extension;
+        if (export_dialog_error) {
+            options.hwndOwner = static_cast<HWND>(ImGui::GetMainViewport()->PlatformHandleRaw);
+            options.Flags |= OFN_OVERWRITEPROMPT;
+        }
         if (GetSaveFileNameW(&options)) return wide_to_utf8(file);
     } else {
         options.Flags |= OFN_FILEMUSTEXIST;
         if (GetOpenFileNameW(&options)) return wide_to_utf8(file);
     }
+    if (export_dialog_error) *export_dialog_error = CommDlgExtendedError();
     return {};
 }
 
 } // namespace
+
+std::filesystem::path App::choose_canvas_image_path(std::string& error) {
+    const std::wstring title = utf8_to_wide(tr("menu.export_image"));
+    DWORD dialog_error = 0;
+    const std::string path = choose_windows_file(
+        {{utf8_to_wide(tr("dialog.filter.png_files")), L"*.png"}},
+        {}, title.c_str(), 1, L"png", &dialog_error);
+    if (dialog_error != 0) {
+        error = "PNG save dialog failed (Windows error " + std::to_string(dialog_error) + ")";
+    }
+    return std::filesystem::u8path(path);
+}
 
 std::string App::open_map_dialog() {
     return choose_windows_file({

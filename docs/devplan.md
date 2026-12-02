@@ -2,7 +2,7 @@
 
 ## 目标与方案
 
-S1–S10 记录已完成阶段，S11–S28 按默认开发顺序列出待办。
+S1–S11 记录已完成阶段，S12–S28 按默认开发顺序列出待办。
 
 | 项目 | 方案 |
 | --- | --- |
@@ -19,7 +19,7 @@ S1–S10 记录已完成阶段，S11–S28 按默认开发顺序列出待办。
 
 将 `VCPKG_ROOT` 设为本机 vcpkg 根目录。各阶段使用 vcpkg classic 模式，安装命令中的 `vcpkg` 可替换为 cmd 中的 `"%VCPKG_ROOT%\vcpkg.exe"` 或 PowerShell 中的 `& "$env:VCPKG_ROOT\vcpkg.exe"`。MinGW 将 `<triplet>` 替换为默认的 `x64-mingw-dynamic`。使用 MSVC 时改用 `x64-windows`，并将 `VCPKG_DEFAULT_TRIPLET` 设为 `x64-windows`，使安装与构建使用同一 triplet。 [开发环境配置](dev_zhcn.md)
 
-本机 `vcpkg install --dry-run` 已为 DirectXTK、CLI11、nlohmann/json 和 NLopt 核心包解析两种 triplet 的安装清单。各阶段采用候选库时，用 `build_dev.bat` 和 `build_release.bat` 验证相应构建及功能，检查动态依赖的发行布局与加载，并同步开发指南、`THIRD_PARTY_NOTICES.md` 及随发行物提供的许可证。
+本机 `vcpkg install --dry-run` 已为 CLI11、nlohmann/json 和 NLopt 核心包解析两种 triplet 的安装清单。各阶段采用候选库时，用 `build_dev.bat` 和 `build_release.bat` 验证相应构建及功能，检查动态依赖的发行布局与加载，并同步开发指南、`THIRD_PARTY_NOTICES.md` 及随发行物提供的许可证。
 
 ## 现有基础与改动位置
 
@@ -28,8 +28,8 @@ S1–S10 记录已完成阶段，S11–S28 按默认开发顺序列出待办。
 | [构建目标](../CMakeLists.txt)、[版本模块](../src/main_window/version.cpp)、[「关于」对话框](../src/main_window/app_dialogs.cpp)、[六语字典](../include/multilanguage.h) | 六语「关于」共享应用版本与构建时的 Git 信息 | [S10](#s10) 已完成 |
 | [三维操纵器](../src/canvas3d/canvas3d_scene_gizmo.cpp)、[场景交互](../src/canvas3d/canvas3d_scene_ui.cpp) | 位移与里程拖动、三轴旋转、工具栏切换操纵器模式、单击打开属性和点选里程新建 | 快速布景放置及他轨道变化点操纵器 |
 | [新建元素向导](../src/main_window/new_element_wizard.cpp)、[文件内容与创建](../src/main_window/app_dialogs.cpp)、[项目模板](../src/main_window/new_project.cpp) | 2D／3D 点选里程预填向导、单文件创建和 BVETs Project 模板 | 快捷放置批次以及他列车定义文件创建 |
-| [2D 画布](../src/canvas2d/canvas2D.cpp)、[图表绘制](../src/canvas2d/profile_plots.cpp)、[线形编辑](../src/canvas2d/canvas2d_alignment.cpp)、[快照接收](../src/main_window/map_snapshot_hydration.cpp) | ImGui 与 ImPlot 绘制平面图、纵断面图和曲线半径图，支持里程点选和自轨道线形草稿预览 | 画布图像导出、他轨道变化点拖动 |
-| [3D 场景渲染](../src/canvas3d/canvas3d_scene_render.cpp)、[模型预览](../src/canvas3d/canvas3d_model_preview.cpp)、[预览窗口与加载流程](../src/main_window/scene_preview_lifecycle.cpp) | 场景与单模型预览各有相机和渲染目标，模型预览提供参考网格与轴向标注 | 画布图像导出、单体与连续快速放置、模型组合与预设落位 |
+| [2D 画布](../src/canvas2d/canvas2D.cpp)、[图表绘制](../src/canvas2d/profile_plots.cpp)、[线形编辑](../src/canvas2d/canvas2d_alignment.cpp)、[快照接收](../src/main_window/map_snapshot_hydration.cpp) | ImGui 与 ImPlot 绘制平面图、纵断面图和曲线半径图，支持 PNG 导出、里程点选和自轨道线形草稿预览 | 他轨道变化点拖动 |
+| [3D 场景渲染](../src/canvas3d/canvas3d_scene_render.cpp)、[模型预览](../src/canvas3d/canvas3d_model_preview.cpp)、[预览窗口与加载流程](../src/main_window/scene_preview_lifecycle.cpp) | 场景与单模型预览各有相机和渲染目标并支持 PNG 导出，模型预览提供参考网格与轴向标注 | 单体与连续快速放置、模型组合与预设落位 |
 | [背景图变换](../src/canvas2d/canvas2d_background.cpp)、[背景图历史](../src/main_window/background_image.cpp) | 画布坐标变换、背景图位姿、两点对齐和按地图恢复 | 独立线形草稿的背景图、现有地图背景图的拖动手柄 |
 | [解析器](../src/maploader/maploader_parser.cpp)、[类型化快照](../src/maploader/maploader_snapshot.cpp)、[他列车表格](../src/table/datatable_route_tables.cpp) | 他列车定义、启用时间和停止点数据，分组表格与路径定位；外部定义文件中的资源键提取 | 地图内语句编辑、新建，以及外部定义文件的完整文档模型 |
 | [源码记录](../src/maploader/maploader_internal.h)、[解析器](../src/maploader/maploader_parser.cpp)、[资源列表表格](../src/table/datatable_resource_lists.cpp) | 源码位置、原始语句、作者消息专用注释、资源列表行记录和表格缓存 | 项目元数据、元素标记与列表注释 |
@@ -44,7 +44,7 @@ S1–S10 记录已完成阶段，S11–S28 按默认开发顺序列出待办。
 
 ## 开发顺序
 
-依次交付 S11 画布图像导出和 S12 CLI，后续按表中前置条件推进。前置条件满足的独立阶段可以提前交付，自定义工作区作为收尾阶段。
+从 S12 CLI 开始，按表中前置条件推进。前置条件满足的独立阶段可以提前交付，自定义工作区作为收尾阶段。
 
 | 阶段 | 交付内容 | 前置条件 | 进度入口 |
 | --- | --- | --- | --- |
@@ -58,7 +58,7 @@ S1–S10 记录已完成阶段，S11–S28 按默认开发顺序列出待办。
 | [S8](#s8) | 资源列表注释 | 注释语法、行归属和类型化发布 | [已完成](TODO_done.md#用户界面与辅助功能) |
 | [S9](#s9) | 多步撤销、重做与后台热应用 | 现有类型化编辑、账本及工作副本生命周期 | [已完成](TODO_done.md#用户界面与辅助功能) |
 | [S10](#s10) | 统一版本与构建信息 | CMake 构建与六语「关于」文案 | [已完成](TODO_done.md#用户界面与辅助功能) |
-| [S11](#s11) | 2D／3D 画布图像导出 | ImGui／ImPlot 绘制、3D 渲染目标与 WIC | [S11 待办](../TODO.md#s11) |
+| [S11](#s11) | 2D／3D 画布图像导出 | ImGui／ImPlot 绘制、3D 渲染目标与 WIC | [已完成](TODO_done.md#用户界面与辅助功能) |
 | [S12](#s12) | 统一 CLI 与日常地图编辑 | [S9](#s9) 的编辑工作副本、现有无界面工具与 [S11](#s11) 的离屏导出 | [S12 待办](../TODO.md#s12) |
 | [S13](#s13) | 他列车启用时间与停止点 | [S9](#s9) 的后台编辑队列，现有他列车快照数据与距离处理 | [S13 待办](../TODO.md#s13) |
 | [S14](#s14) | 2D／3D 他轨道变化点编辑 | [S3](#s3) 的画布草稿、[S9](#s9) 的队列和现有他轨道编辑目标 | [S14 待办](../TODO.md#s14) |
@@ -230,19 +230,13 @@ Debug 和 Release 均通过六语空白界面验收。在独立工作区切换�
 
 <a id="s11"></a>
 
-## S11 2D／3D 画布图像导出
+## S11 2D／3D 画布图像导出（已完成）
 
-2D 平面图以 ImGui 绘制，纵断面图和曲线半径图使用 ImPlot。3D 场景和布景模型预览已各自从 DirectX 11 渲染目标显示画布，并在 ImGui 中绘制场景叠加内容或模型轴向标注。
+六语「文件 → 导出图像」按当前构图和画布的实际像素尺寸导出平面图、纵断面图、曲线半径图、3D 场景和 3D 布景模型预览。选择已启用的停靠画布时，程序先显示目标标签，再打开 PNG 保存对话框。
 
-候选库 DirectXTK ScreenGrab（MIT）负责 Direct3D 11 纹理读回和 WIC 编码。MinGW 安装前将 Windows SDK 的 `fxc.exe` 所在目录加入 `PATH`。执行 `vcpkg install directxtk:<triplet>`，使用 `find_package(directxtk CONFIG REQUIRED)`，在 `komapedit` 中私有链接 `Microsoft::DirectXTK`。 [ScreenGrab 文档](https://github.com/microsoft/DirectXTK/wiki/ScreenGrab) · [vcpkg 安装配方](https://github.com/microsoft/vcpkg/blob/master/ports/directxtk/portfile.cmake)
+[画布导出接口](../src/main_window/canvas_export.h)供 [S12](#s12) 复用。平面图按里程和像素比例定位，两种图表按中心里程和可见跨度定位，3D 场景按里程和垂直视场角取景，模型预览按模型路径或资源键、观察角度和距离系数取景。GUI 和参数化导出共用 DX11 离屏合成与静态链接的 DirectXTK ScreenGrab 写出流程。[依赖安装与验证](dev_zhcn.md#画布-png-导出)
 
-1. 在顶部菜单“文件”中新增“导出图像”选项，在其中的二级菜单中提供导出5种画布的选项和六语文案。按当前构图和画布的实际像素尺寸导出，输出范围以画布为界，保留视图使用的背景、坐标轴和已启用的常驻标注。
-2. 从 2D 视图复用 ImGui／ImPlot 绘制，从 3D 视图复用渲染目标和画布内标注的合成。完成指定视图的数据和模型加载后，将画布合成到离屏渲染目标。验证候选库后用 `DirectX::SaveWICTextureToFile` 将该目标写成 PNG。
-3. 离屏导出接收视图、输出路径及像素尺寸。2D 平面图用里程和比例定位，两种图表用中心里程和可见里程跨度定位。3D 场景按线路里程和相机视场角取景，模型预览按模型路径或布景资源键定位并指定观察角度和缩放。该接口供 [S12](#s12) 复用。
-
-**完成条件**
-
-逐个检查五种视图的 PNG 像素尺寸、构图和标注，覆盖中文输出路径、非默认位置与缩放、模型加载完成后的导出。以同参数对照 GUI 画布与离屏样图，在 [S12](#s12) 联动验收 CLI 构图。
+MinGW 的 Debug、Release 构建和七项 CTest 通过。指定地图的无窗验证与五种 GUI PNG 验收覆盖像素尺寸、裁切、背景、标注、中文路径、构图参数、模型加载收尾、取消保存和覆盖确认。CLI 的同参数构图对照列入 [S12](#s12)。
 
 <a id="s12"></a>
 

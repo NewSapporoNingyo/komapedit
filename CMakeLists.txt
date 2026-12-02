@@ -189,6 +189,19 @@ endif()
 
 find_package(assimp CONFIG REQUIRED)
 
+if(MINGW)
+    set(KOMAPEDIT_SCREEN_GRAB_TRIPLET x64-mingw-static)
+else()
+    set(KOMAPEDIT_SCREEN_GRAB_TRIPLET x64-windows-static-md)
+endif()
+set(KOMAPEDIT_SCREEN_GRAB_PREFIX "${VCPKG_INSTALLED_DIR}/${KOMAPEDIT_SCREEN_GRAB_TRIPLET}")
+find_package(directxmath CONFIG REQUIRED PATHS "${KOMAPEDIT_SCREEN_GRAB_PREFIX}" NO_DEFAULT_PATH)
+find_package(directxtk CONFIG REQUIRED PATHS "${KOMAPEDIT_SCREEN_GRAB_PREFIX}" NO_DEFAULT_PATH)
+get_target_property(KOMAPEDIT_SCREEN_GRAB_LIBRARY_TYPE Microsoft::DirectXTK TYPE)
+if(NOT KOMAPEDIT_SCREEN_GRAB_LIBRARY_TYPE STREQUAL "STATIC_LIBRARY")
+    message(FATAL_ERROR "komapedit requires a static DirectXTK package")
+endif()
+
 add_library(model_loader SHARED
     src/model_loader/model_loader.cpp
 )
@@ -313,6 +326,7 @@ add_executable(komapedit
     src/main_window/new_element_wizard.cpp
     src/main_window/new_project.cpp
     src/main_window/app_dialogs.cpp
+    src/main_window/canvas_export.cpp
     src/main_window/version.cpp
     src/main_window/ui_elements.cpp
     src/main_window/scene_preview_lifecycle.cpp
@@ -361,6 +375,7 @@ add_executable(komapedit
 if(KOMAPEDIT_DEBUG_BUILD)
     target_sources(komapedit PRIVATE
         src/main_window/debug_headless.cpp
+        src/main_window/canvas_export_validation.cpp
         src/main_window/plan_alignment_validation.cpp
         src/main_window/headless_entrypoints.cpp
         src/main_window/creator_message_validation.cpp
@@ -413,6 +428,7 @@ target_link_libraries(komapedit PRIVATE
     kme_own_track_geometry
     implot
     imgui
+    Microsoft::DirectXTK
     d3d11
     dxgi
     d3dcompiler

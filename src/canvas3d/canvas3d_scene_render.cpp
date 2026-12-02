@@ -731,20 +731,20 @@ float Canvas3D::Impl::scene_far_z(double window_forward_m) const {
     return static_cast<float>(std::clamp(far_z, 256.0, static_cast<double>(k_scene_background_far_z)));
 }
 
-SceneViewProjection Canvas3D::Impl::scene_view_projection(int width, int height) const {
+SceneViewProjection Canvas3D::Impl::scene_view_projection(int width, int height, float vertical_fov) const {
     const Vec3 forward = scene_forward();
     const Mat4 view = look_to_bve({0.0f, 0.0f, 0.0f}, forward, {0.0f, 1.0f, 0.0f});
     const float aspect = static_cast<float>(width) / static_cast<float>(height);
     const double window_forward_m = effective_scene_window_forward_m();
     const Mat4 projection = perspective_fov_lh_reverse_z(
-        k_scene_camera_fov_y, aspect, k_scene_near_z, scene_far_z(window_forward_m));
+        vertical_fov, aspect, k_scene_near_z, scene_far_z(window_forward_m));
     return {width, height, scene_camera_pos, forward, view, multiply(view, projection),
-            aspect, window_forward_m};
+            aspect, vertical_fov, window_forward_m};
 }
 
-void Canvas3D::Impl::render_scene_preview_target(const SceneViewProjection& frame_view, ImVec2 mouse_local,
+bool Canvas3D::Impl::render_scene_preview_target(const SceneViewProjection& frame_view, ImVec2 mouse_local,
                                  bool pick_enabled,
-                                 bool mileage_pick_enabled) {
+                                 bool mileage_pick_enabled, std::string* render_error) {
     const int width = frame_view.width;
     const int height = frame_view.height;
 #ifndef NDEBUG
@@ -755,7 +755,10 @@ void Canvas3D::Impl::render_scene_preview_target(const SceneViewProjection& fram
     scene_hovered_marker_index = -1;
     scene_hovered_mileage.reset();
     scene_hover_highlight_batch.clear();
-    if (!ensure_render_target(width, height, error) || !ensure_scene_pipeline(error)) return;
+    if (!ensure_render_target(width, height, error) || !ensure_scene_pipeline(error)) {
+        if (render_error) *render_error = std::move(error);
+        return false;
+    }
     upload_pending_scene_models();
     apply_scene_put_between_preview_result();
     if (!scene_data.markers.empty() && !scene_marker_font_cache_current()) {
@@ -789,7 +792,7 @@ void Canvas3D::Impl::render_scene_preview_target(const SceneViewProjection& fram
 
     const DVec3& render_origin = frame_view.camera_origin;
     const Mat4 background_proj = perspective_fov_lh_reverse_z(
-        k_scene_camera_fov_y, frame_view.aspect, k_scene_background_near_z, k_scene_background_far_z);
+        frame_view.vertical_fov, frame_view.aspect, k_scene_background_near_z, k_scene_background_far_z);
     const Mat4 background_view_proj = multiply(frame_view.view, background_proj);
     draw_background_model(background_view_proj, fog_ptr);
     context->ClearDepthStencilView(depth_dsv, D3D11_CLEAR_DEPTH, k_scene_depth_clear, 0);
@@ -962,12 +965,17 @@ void Canvas3D::Impl::render_scene_preview_target(const SceneViewProjection& fram
     ID3D11RenderTargetView* null_rtv = nullptr;
     context->OMSetRenderTargets(1, &null_rtv, nullptr);
     update_scene_fps_counter();
+    return true;
 }
 
 std::optional<Mat4> Canvas3D::Impl::render_model_preview_target(int width, int height,
-                                                               bool show_reference_grid) {
+                                                               bool show_reference_grid,
+                                                               std::string* render_error) {
     std::string error;
-    if (!ensure_render_target(width, height, error)) return std::nullopt;
+    if (!ensure_render_target(width, height, error)) {
+        if (render_error) *render_error = std::move(error);
+        return std::nullopt;
+    }
     const bool mesh_ready = has_model() && ensure_scene_mesh_pipeline(error);
 
     const ImVec4 bg = clamp_theme_color(background_color_value);
@@ -1017,5 +1025,6 @@ std::optional<Mat4> Canvas3D::Impl::render_model_preview_target(int width, int h
 
     ID3D11RenderTargetView* null_rtv = nullptr;
     context->OMSetRenderTargets(1, &null_rtv, nullptr);
+    if (render_error) *render_error = std::move(error);
     return reference_projection;
 }

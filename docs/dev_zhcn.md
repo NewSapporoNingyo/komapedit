@@ -25,6 +25,7 @@ komapedit 是使用 C++17 编写的 Windows 桌面应用，用于查看和编辑
 - Windows SDK、DirectX 11 和 WIC 开发库
 - Git
 - 可被 CMake 发现为 `assimp::assimp` 的 Assimp
+- 用于画布 PNG 导出的静态 DirectXTK 和 DirectXMath
 
 获取 Dear ImGui 和 ImPlot：
 
@@ -40,6 +41,14 @@ set VCPKG_ROOT=C:\path\to\vcpkg
 ```
 
 设置 `VCPKG_ROOT` 后，构建脚本会自动使用 vcpkg，默认 triplet 为 `x64-mingw-dynamic`。MSVC 用户通过 `VCPKG_DEFAULT_TRIPLET` 选择 `x64-windows` 等对应的 triplet。MinGW 辅助脚本 `install_Assimp.bat` 使用 `VCPKG_ROOT` 安装 `assimp:x64-mingw-dynamic`。
+
+在同一套 vcpkg 中安装静态 PNG 导出依赖。MinGW 用户将 Windows SDK 的 x64 `fxc.exe` 所在目录加入 `PATH`，在仓库根目录运行以下命令。overlay 为 DirectXTK 包构建指定 TDM-GCC 提供的 SAL 标注名称。
+
+```bat
+"%VCPKG_ROOT%\vcpkg.exe" install directxtk:x64-mingw-static --overlay-triplets=cmake\vcpkg-triplets
+```
+
+MSVC 用户运行 `vcpkg install directxtk:x64-windows-static-md`。CMake 从静态 triplet 查找 DirectXTK 和 DirectXMath，将 ScreenGrab 链接到 `komapedit.exe`。Assimp 继续使用主 triplet。
 
 ## 构建与测试
 
@@ -753,6 +762,16 @@ Canvas3D 在替换场景时建立放置轨道索引，支持自轨道别名、�
 `--headless-load` 是 `--headless-load-map` 的别名。读取 Map 或 Scenario 的模式均须传入路径。
 
 Win32 优先创建硬件设备，返回 `DXGI_ERROR_UNSUPPORTED` 时使用 WARP。Debug headless 通过进程级 `SetErrorMode` 抑制系统错误对话框。持久化契约使用隔离的 INI 目录。
+
+### 画布 PNG 导出
+
+`src/main_window/canvas_export.h` 定义类型化请求和无窗 ImGui 上下文。App 会话从已加载地图或模型绘制指定画布，将绘制数据合成到 DX11 纹理，并用 ScreenGrab 编码 PNG。线路坐标使用与 GUI 里程跳转框相同的 BVE 米值。GUI 命令按帧缓冲区的当前像素尺寸捕获目标画布，并共用合成和写出流程。
+
+使用带车站和可读取 X 格式布景模型的实图运行 Debug 验证。指定一个已存在的输出目录，用于图像解码检查、模型定位方式对照和写入失败验证。
+
+```bat
+build\komapedit.exe --debug-headless-canvas-export <map-path> --output-dir <existing-directory> --headless-output build\canvas-export.txt
+```
 
 ### 性能基准
 

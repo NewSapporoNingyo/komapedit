@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "canvas_export.h"
 #include "multilanguage.h"
 #include "operation_timing.h"
 #include "repeater_linkage.h"
@@ -49,6 +50,7 @@ enum class Canvas3DSceneMarkerListKind : std::uint8_t;
 struct Canvas3DPlacementDragUpdate;
 struct Canvas3DPlacementEditTarget;
 struct Canvas3DSceneMarkerVisibility;
+struct Canvas3DSceneUiText;
 struct KvEditReportSnapshot;
 struct KvEditReplay;
 struct KvMapSnapshot;
@@ -1919,6 +1921,9 @@ public:
     ~App();
 
     void render();
+    void complete_canvas_image_export();
+    // The calling session owns a CanvasImageContext and an initialized COM apartment.
+    bool export_canvas_image(const CanvasImageRequest& request, std::string& error);
     void add_log_at(std::string_view source_path, std::string text);
     void add_log_at(std::string_view source_path, LogSeverity severity, std::string text);
     void add_forwarded_log(std::string text);
@@ -1930,6 +1935,9 @@ public:
     std::uint32_t idle_wait_timeout_ms() const;
     void service_pending_persistence(const std::filesystem::path& layout_path);
 #ifndef NDEBUG
+    static int run_debug_headless_canvas_export(const std::string& path,
+                                                 const std::string& output_dir,
+                                                 const std::string& output_path);
     static int run_debug_headless_plan_benchmark(const std::string& path, int frames,
                                                  double unit_distance, double pan_pixels,
                                                  double max_frame_ms, const std::string& output_path,
@@ -2566,6 +2574,9 @@ private:
     double plan_focus_arrow_until_ = 0.0;
     std::unique_ptr<Canvas3D> model_preview_canvas_;
     std::unique_ptr<Canvas3D> scene_preview_canvas_;
+    std::optional<CanvasImageView> canvas_image_view_;
+    CanvasImageFrame canvas_image_frame_;
+    bool canvas_image_waiting_for_dock_ = false;
     ImVec4 model_preview_bg_color_ = ImVec4(0.0f, 0.0f, 0.0f, 1.0f);
     bool model_preview_show_reference_grid_ = false;
     bool scene_preview_started_ = false;
@@ -2840,6 +2851,10 @@ private:
 
     void handle_shortcuts();
     void render_menu();
+    void render_canvas_image_menu();
+    int begin_canvas_image_capture(CanvasImageView view) const;
+    void end_canvas_image_capture(int first_index, ImVec2 min, ImVec2 max);
+    std::filesystem::path choose_canvas_image_path(std::string& error);
     void render_toolbar();
     void render_status_bar();
     void render_mode_grid_controls();
@@ -2850,7 +2865,7 @@ private:
     void render_console();
     void reset_plot_axes();
     void render_plots();
-    void render_plan_canvas(ImVec2 size);
+    void render_plan_canvas(ImVec2 size, bool offscreen = false);
     std::optional<double> nearest_plan_measure_distance(
         ImVec2 origin, ImVec2 size, ImVec2 mouse);
     std::vector<PlanContextMenuEntry> collect_plan_context_entries(
@@ -2858,8 +2873,8 @@ private:
         const canvas2d::PlanScreenTransform& hit_transform, ImVec2 mouse, ImVec2 origin, ImVec2 size,
         float marker_canvas_margin, double marker_hover_radius_squared,
         bool enabled) const;
-    void render_profile_plot(const ProfileData& data, ImVec2 size);
-    void render_radius_plot(const ProfileData& data, ImVec2 size);
+    void render_profile_plot(const ProfileData& data, ImVec2 size, const ChartImageView* image = nullptr);
+    void render_radius_plot(const ProfileData& data, ImVec2 size, const ChartImageView* image = nullptr);
     void render_plot_mileage(ImGuiID plot_id, bool include_profile, bool include_radius);
     void render_plan_marker_context_menu(
         const char* popup_id,
@@ -2944,6 +2959,7 @@ private:
     void render_text_preview_window();
     void render_model_preview_window();
     void render_scene_preview_window();
+    Canvas3DSceneUiText scene_preview_ui_text() const;
     void preview_structure_model(const std::string& path);
     void open_model_preview_file();
     void reload_model_preview();
@@ -3102,9 +3118,7 @@ extern App* g_app;
 void wake_main_window();
 
 unsigned char ascii_lower(unsigned char ch) noexcept;
-const ImWchar* application_font_glyph_ranges(ImFontAtlas& fonts);
-void merge_required_symbol_glyphs(ImFontAtlas& fonts, float font_size);
-bool merge_korean_font(ImFontAtlas& fonts, float font_size);
+bool load_application_fonts(ImFontAtlas& fonts, float dpi_scale);
 LogSeverity classify_log_severity(std::string_view text) noexcept;
 ImVec4 main_bar_background_color();
 ImVec4 darkened_theme_color(ImVec4 color) noexcept;

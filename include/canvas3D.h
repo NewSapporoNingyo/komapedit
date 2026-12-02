@@ -546,6 +546,8 @@ public:
     void set_background_color(ImVec4 color);
 
     void render(ImVec2 size, bool show_reference_grid = false);
+    bool render_model_image(ImVec2 size, float yaw, float pitch, float distance_factor,
+                            bool show_reference_grid, std::string& error);
     bool load_scene(Canvas3DScene scene, std::string& error,
                     bool preserve_loaded_models = false,
                     bool preserve_camera = false);
@@ -604,6 +606,8 @@ public:
         ImVec2 size,
         const Canvas3DSceneUiText& ui_text = Canvas3DSceneUiText{},
         const Canvas3DSceneContextMenuOptions& context_menu_options = Canvas3DSceneContextMenuOptions{});
+    bool render_scene_image(ImVec2 size, float vertical_fov, const Canvas3DSceneUiText& ui_text,
+                            std::string& error);
 
 private:
     struct Impl;

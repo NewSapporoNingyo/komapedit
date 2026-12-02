@@ -172,6 +172,7 @@ This file archives completed items moved from [`TODO.md`](../TODO.md). Keep new 
 
 ### User Interface and Utilities
 
+- [x] Complete [S11 canvas image export](devplan.md#s11). File → Export Image saves the five canvas types with their current framing, backgrounds, and annotations. A typed offscreen interface uses the same PNG compositor and writer. Debug and Release builds, seven CTests, and real-route headless and GUI acceptance passed.
 - [x] Complete [S10 unified version and build information](devplan.md#s10). The About dialog shares one application version across all six languages and shows the Git commit and branch recorded at build time. Debug and Release passed six-language UI acceptance. An isolated worktree verified incremental updates after a branch switch, a new commit, and detached HEAD.
 - [x] Add [S9 map undo, redo, and background validation](devplan.md#s9). Finish fields and gestures to submit edits. The serial queue publishes validated changes together with the updated views, keeps per-transaction history, and saves on request. The active 3D gizmo mode follows the same target across publication. The real-route check covered a reversible save, reopen, rotation, Undo, Redo, and Revert All.
 - [x] Add single-click map element shortcuts to the 2D plan and 3D scene (S6). Both canvases open the new element wizard with the picked mileage. In 3D Select mode with editing enabled, clicking the highlighted editable object or marker opens its properties. Debug checks and full-screen GUI acceptance on the selected route covered mileage prefill, misses, overlapping picks, click and drag gestures, and both tooltips in all six languages.
@@ -391,6 +392,7 @@ This file archives completed items moved from [`TODO.md`](../TODO.md). Keep new 
 
 ### 用户界面与辅助功能
 
+- [x] 完成 [S11 画布图像导出](devplan.md#s11)。「文件 → 导出图像」按当前构图保存五种画布及其背景和标注。类型化离屏接口共用 PNG 合成与写出流程。Debug、Release 构建、七项 CTest、实图无窗验证和 GUI 验收通过。
 - [x] 完成 [S10 统一版本与构建信息](devplan.md#s10)。六语「关于」共用应用版本，并显示构建时的 Git 提交哈希和分支。Debug 和 Release 均通过六语界面验收。独立工作区验证了切换分支、新建提交和进入分离 HEAD 后的增量更新。
 - [x] 完成 [S9 多步撤销、重做与后台热应用](devplan.md#s9)。字段和拖动结束后自动入队，校验通过后发布工作副本和视图。保存等待队列，撤销与重做按事务回放。同一对象在热应用后保持 3D 操纵器模式。指定线路实机通过写盘、重开、恢复原值、旋转、撤销、重做和全部还原验收。
 - [x] 为车站、布景、信号现示、音效和 3D 音效列表添加键单元格注释（S8）。通过键单元格右键新建、编辑或删除注释，随表格应用进入工作副本，再由工具栏保存。信号主行与各物理辉光行独立存放注释。Debug 构建、七项 CTest、无界面编辑往返和信号列契约通过。指定线路的全屏验收覆盖五类列表的应用与悬停，以及信号主行和辉光行的实际保存、计数归零、重开与恢复原始文件。

@@ -364,6 +364,7 @@ struct SceneViewProjection {
     Mat4 view;
     Mat4 view_projection;
     float aspect;
+    float vertical_fov;
     double window_forward_m;
 };
 

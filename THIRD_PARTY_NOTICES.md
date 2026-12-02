@@ -12,6 +12,8 @@ binary distributions of komapedit.
 | [Dear ImGui](https://github.com/ocornut/imgui) | Docking GUI, Win32 backend, DirectX 11 backend, C++ std::string helper | MIT License | Copyright (c) 2014-2026 Omar Cornut |
 | [ImPlot](https://github.com/epezent/implot) | 2D plotting widgets | MIT License | Copyright (c) 2020 Evan Pezent |
 | [Assimp / Open Asset Import Library](https://github.com/assimp/assimp) | Structure model import for the 3D preview | Modified BSD 3-Clause License | Copyright (c) 2006-2026, assimp team |
+| [DirectX Tool Kit for DirectX 11](https://github.com/microsoft/DirectXTK) | ScreenGrab texture readback and PNG encoding | MIT License | Copyright (c) Microsoft Corporation. |
+| [DirectXMath](https://github.com/microsoft/DirectXMath) | DirectX Tool Kit build dependency | MIT License | Copyright (c) Microsoft Corporation. |
 | stb single-file libraries bundled with Dear ImGui | Font/text/rectangle-packing code used by Dear ImGui | MIT License or Public Domain | Copyright (c) 2017 Sean Barrett |
 
 The full Apache License 2.0 text is in LICENSE. The local third-party source
@@ -65,14 +67,15 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## MIT License Notice
 
-The following MIT License text applies to Dear ImGui, ImPlot, and the stb
-components listed above when the MIT option is used.
+The following MIT License text applies to Dear ImGui, ImPlot, DirectX Tool Kit,
+DirectXMath, and the stb components listed above when the MIT option is used.
 
 Copyright notices:
 
 - Copyright (c) 2014-2026 Omar Cornut
 - Copyright (c) 2020 Evan Pezent
 - Copyright (c) 2017 Sean Barrett
+- Copyright (c) Microsoft Corporation. (DirectX Tool Kit and DirectXMath)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

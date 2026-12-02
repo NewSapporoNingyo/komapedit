@@ -301,6 +301,20 @@ void App::sync_scene_preview_marker_visibility() {
     }
 }
 
+Canvas3DSceneUiText App::scene_preview_ui_text() const {
+    Canvas3DSceneUiText text;
+    text.mileage = tr("info.mileage").c_str();
+    text.unit_m = tr("unit.m").c_str();
+    text.loading = tr("status.scene_loading").c_str();
+    text.straight = tr("scene.route_info.straight").c_str();
+    text.interpolate = tr("scene.route_info.interpolate").c_str();
+    text.next_station = tr("scene.route_info.next_station").c_str();
+    text.speed_limit = tr("scene.route_info.speed_limit").c_str();
+    text.signal = tr("scene.route_info.signal").c_str();
+    text.no_station_ahead = tr("scene.route_info.no_station_ahead").c_str();
+    return text;
+}
+
 void App::render_scene_preview_window() {
     scene_preview_canvas_->process_scene_loading();
     auto drain_scene_preview_logs = [this]() {
@@ -394,9 +408,7 @@ void App::render_scene_preview_window() {
         ImGui::PopStyleVar();
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + toolbar_padding_y);
         ImVec2 avail = ImGui::GetContentRegionAvail();
-        Canvas3DSceneUiText scene_ui_text;
-        scene_ui_text.mileage = tr("info.mileage").c_str();
-        scene_ui_text.unit_m = tr("unit.m").c_str();
+        Canvas3DSceneUiText scene_ui_text = scene_preview_ui_text();
         scene_ui_text.switch_signal_aspect = tr("menu.switch_signal_aspect").c_str();
         scene_ui_text.element_properties = tr("dialog.element_properties").c_str();
         scene_ui_text.delete_element = tr("button.delete").c_str();
@@ -449,24 +461,21 @@ void App::render_scene_preview_window() {
         scene_ui_text.jump_to_repeater_start_position = tr("menu.jump_to_repeater_start_position").c_str();
         scene_ui_text.jump_to_repeater_end_or_change_position =
             tr("menu.jump_to_repeater_end_or_change_position").c_str();
-        scene_ui_text.loading = tr("status.scene_loading").c_str();
-        scene_ui_text.straight = tr("scene.route_info.straight").c_str();
-        scene_ui_text.interpolate = tr("scene.route_info.interpolate").c_str();
-        scene_ui_text.next_station = tr("scene.route_info.next_station").c_str();
-        scene_ui_text.speed_limit = tr("scene.route_info.speed_limit").c_str();
-        scene_ui_text.signal = tr("scene.route_info.signal").c_str();
-        scene_ui_text.no_station_ahead = tr("scene.route_info.no_station_ahead").c_str();
         Canvas3DSceneContextMenuOptions context_menu_options;
         context_menu_options.element_properties_enabled = edit_actions_available();
         context_menu_options.new_element_enabled = edit_actions_available();
         sync_scene_preview_marker_visibility();
         Canvas3DSceneFrameResult scene_result;
+        const int first_index = begin_canvas_image_capture(CanvasImageView::Scene);
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
         {
             GuiTiming::Activation timing_activation(active_edit_timing());
             GuiTiming::Stage timing_stage(kme::timing::GuiStage::SceneFirstFrame);
             scene_result = scene_preview_canvas_->render_scene_preview(avail, scene_ui_text, context_menu_options);
             edit_timing_wait_scene_frame_ = false;
         }
+        end_canvas_image_capture(first_index, origin,
+            ImVec2(origin.x + std::max(avail.x, 50.0f), origin.y + std::max(avail.y, 50.0f)));
         if (scene_result.placement_drag) {
             apply_scene_placement_drag_update(*scene_result.placement_drag);
         }
@@ -705,7 +714,9 @@ void App::render_model_preview_window() {
         ImGui::PopStyleVar();
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + toolbar_padding_y);
         ImVec2 avail = ImGui::GetContentRegionAvail();
+        const int first_index = begin_canvas_image_capture(CanvasImageView::Model);
         model_preview_canvas_->render(avail, model_preview_show_reference_grid_);
+        end_canvas_image_capture(first_index, ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
     }
     focus_model_preview_next_ = false;
     ImGui::End();

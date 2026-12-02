@@ -226,17 +226,21 @@ ImU32 Canvas3D::Impl::scene_instance_metric_color(size_t instance_count) const {
 }
 
 void Canvas3D::Impl::draw_scene_metrics_overlay(ImDrawList* draw, ImVec2 origin, ImVec2 size,
-                                const Canvas3DSceneStats& stats) const {
+                                const Canvas3DSceneStats& stats, bool show_fps) const {
     if (!draw || size.x <= 0.0f || size.y <= 0.0f || !scene_active) return;
     char prefix[64] = {};
     char instance[64] = {};
     char suffix[96] = {};
     std::snprintf(prefix, sizeof(prefix), "chunks=%zu  ", stats.chunk_count);
     std::snprintf(instance, sizeof(instance), "instances=%zu", stats.drawn_instance_count);
-    std::snprintf(suffix, sizeof(suffix), "  models=%zu/%zu  %.1f fps",
-                  stats.model_ready_count,
-                  stats.model_path_count,
-                  static_cast<double>(scene_fps_counter.value));
+    if (show_fps) {
+        std::snprintf(suffix, sizeof(suffix), "  models=%zu/%zu  %.1f fps",
+                      stats.model_ready_count, stats.model_path_count,
+                      static_cast<double>(scene_fps_counter.value));
+    } else {
+        std::snprintf(suffix, sizeof(suffix), "  models=%zu/%zu",
+                      stats.model_ready_count, stats.model_path_count);
+    }
     const ImVec2 prefix_size = ImGui::CalcTextSize(prefix);
     const ImVec2 instance_size = ImGui::CalcTextSize(instance);
     const ImVec2 suffix_size = ImGui::CalcTextSize(suffix);
@@ -253,6 +257,27 @@ void Canvas3D::Impl::draw_scene_metrics_overlay(ImDrawList* draw, ImVec2 origin,
                   scene_instance_metric_color(stats.drawn_instance_count), instance);
     ImVec2 suffix_pos(instance_pos.x + instance_size.x, layout.pos.y);
     draw->AddText(suffix_pos, normal_color, suffix);
+}
+
+void Canvas3D::Impl::draw_scene_image(ImVec2 origin, ImVec2 size,
+                                      const Canvas3DSceneUiText& ui_text,
+                                      const Canvas3DSceneStats& stats, bool show_fps) const {
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ImVec2 end(origin.x + size.x, origin.y + size.y);
+    draw->PushClipRect(origin, end, true);
+    if (render_srv) {
+        draw->AddImage(reinterpret_cast<void*>(render_srv), origin, end);
+    } else {
+        draw->AddRectFilled(origin, end, IM_COL32(0, 0, 0, 255));
+    }
+    if (stats.loading) {
+        draw_scene_loading_overlay(draw, origin, size, ui_text.loading);
+    } else {
+        draw_scene_overlay(draw, origin, size);
+        draw_scene_route_overlay(draw, origin, size, ui_text);
+        draw_scene_metrics_overlay(draw, origin, size, stats, show_fps);
+    }
+    draw->PopClipRect();
 }
 
 void Canvas3D::Impl::draw_scene_loading_overlay(ImDrawList* draw, ImVec2 origin, ImVec2 size,
@@ -574,23 +599,12 @@ Canvas3DSceneFrameResult Canvas3D::Impl::render_scene_preview(
     }
 
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    ImVec2 end(origin.x + avail.x, origin.y + avail.y);
-    if (render_srv) {
-        draw->AddImage(reinterpret_cast<void*>(render_srv), origin, end);
-    } else {
-        draw->AddRectFilled(origin, end, IM_COL32(0, 0, 0, 255));
-    }
+    const ImVec2 end(origin.x + avail.x, origin.y + avail.y);
     const Canvas3DSceneStats stats = scene_stats();
     {
     KME_SCENE_PROFILE(Overlay);
-    if (stats.loading) {
-        draw_scene_loading_overlay(draw, origin, avail, ui_text.loading);
-    } else {
-        draw_scene_overlay(draw, origin, avail);
-        draw_scene_route_overlay(draw, origin, avail, ui_text);
-        draw_scene_metrics_overlay(draw, origin, avail, stats);
-        if (frame_view) draw_scene_structure_gizmo(draw, origin, *frame_view);
-    }
+    draw_scene_image(origin, avail, ui_text, stats, true);
+    if (!stats.loading && frame_view) draw_scene_structure_gizmo(draw, origin, *frame_view);
     }
 
     const bool select_mode = scene_interaction_mode == Canvas3DSceneInteractionMode::Select;

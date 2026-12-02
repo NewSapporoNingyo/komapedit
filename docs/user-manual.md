@@ -66,6 +66,7 @@ If you close a window, reopen it from `Map Info List`, `2D View`, `3D View`, or 
 - `Recent Maps`: Opens a recently used map or clears the history.
 - `Reload`: Reads the current map again, refreshes an active 3D scene, and reloads the current single-model preview. The shortcut is `F5`. If there are unsaved changes, the program asks for confirmation first.
 - `Export CSV...`: Selects a directory and exports the current geometry data for the own track and every other track, overwriting existing files with the same names. Export stops if different tracks generate the same output filename; see the Console for details. See the appendix for the CSV fields.
+- `Export Image` saves the plan, elevation profile, curve-radius chart, 3D scene, or Structure model preview as a PNG. Open the view, wait for its map or model to load, and choose the view from the submenu. The app activates the corresponding docked tab and exports the canvas at its current pixel size with its background, axes, and annotations. The save dialog asks for confirmation before replacing an existing file.
 - `Exit`: Closes the program. If there are unsaved changes, you can save them, discard them, or cancel the exit.
 
 Opening a `BveTs Scenario 2.00` file lets you view its Scenario data and load a map from it:

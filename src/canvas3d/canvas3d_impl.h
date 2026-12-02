@@ -764,7 +764,8 @@ struct Canvas3D::Impl {
     static float point_segment_distance_sq(ImVec2 point, ImVec2 a, ImVec2 b,
                                            float* segment_fraction = nullptr);
 
-    canvas3d_detail::SceneViewProjection scene_view_projection(int width, int height) const;
+    canvas3d_detail::SceneViewProjection scene_view_projection(
+        int width, int height, float vertical_fov = canvas3d_detail::k_scene_camera_fov_y) const;
 
     bool update_scene_gizmo_projection(canvas3d_detail::SceneGizmoHandle& gizmo,
                                        bool visible,
@@ -819,9 +820,9 @@ struct Canvas3D::Impl {
 
     float scene_far_z(double window_forward_m) const;
 
-    void render_scene_preview_target(const canvas3d_detail::SceneViewProjection& view, ImVec2 mouse_local,
+    bool render_scene_preview_target(const canvas3d_detail::SceneViewProjection& view, ImVec2 mouse_local,
                                      bool pick_enabled,
-                                     bool mileage_pick_enabled);
+                                     bool mileage_pick_enabled, std::string* render_error = nullptr);
 
     struct SceneFpsCounter {
         using Clock = std::chrono::steady_clock;
@@ -858,7 +859,10 @@ struct Canvas3D::Impl {
     ImU32 scene_instance_metric_color(size_t instance_count) const;
 
     void draw_scene_metrics_overlay(ImDrawList* draw, ImVec2 origin, ImVec2 size,
-                                    const Canvas3DSceneStats& stats) const;
+                                    const Canvas3DSceneStats& stats, bool show_fps) const;
+
+    void draw_scene_image(ImVec2 origin, ImVec2 size, const Canvas3DSceneUiText& ui_text,
+                          const Canvas3DSceneStats& stats, bool show_fps) const;
 
     void draw_scene_loading_overlay(ImDrawList* draw, ImVec2 origin, ImVec2 size,
                                     const char* text) const;
@@ -889,7 +893,10 @@ struct Canvas3D::Impl {
         const Canvas3DSceneContextMenuOptions& context_menu_options);
 
     std::optional<canvas3d_detail::Mat4> render_model_preview_target(
-        int width, int height, bool show_reference_grid);
+        int width, int height, bool show_reference_grid, std::string* render_error = nullptr);
+
+    void draw_model_image(ImVec2 origin, ImVec2 size,
+                          const std::optional<canvas3d_detail::Mat4>& reference_projection) const;
 
     void draw_model_preview_reference_grid(const canvas3d_detail::Mat4& model_to_clip);
 

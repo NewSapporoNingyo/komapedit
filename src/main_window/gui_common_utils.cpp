@@ -73,6 +73,8 @@
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
+namespace {
+
 const ImWchar* application_font_glyph_ranges(ImFontAtlas& fonts) {
     static ImVector<ImWchar> ranges;
     if (ranges.empty()) {
@@ -106,6 +108,30 @@ bool merge_korean_font(ImFontAtlas& fonts, float font_size) {
     config.MergeMode = true;
     config.PixelSnapH = true;
     return fonts.AddFontFromFileTTF(font_path.c_str(), font_size, &config) != nullptr;
+}
+
+} // namespace
+
+bool load_application_fonts(ImFontAtlas& fonts, float dpi_scale) {
+    const char* font_candidates[] = {
+        "C:/Windows/Fonts/msyh.ttc",
+        "C:/Windows/Fonts/YuGothM.ttc",
+        "C:/Windows/Fonts/meiryo.ttc",
+        "C:/Windows/Fonts/msjh.ttc",
+        "C:/Windows/Fonts/segoeui.ttf"
+    };
+    const float font_size = k_default_font_size * dpi_scale;
+    const auto font = std::find_if(std::begin(font_candidates), std::end(font_candidates),
+                                   [](const char* path) { return std::filesystem::exists(path); });
+    if (font != std::end(font_candidates)) {
+        fonts.AddFontFromFileTTF(*font, font_size, nullptr, application_font_glyph_ranges(fonts));
+    } else {
+        ImFontConfig config;
+        config.SizePixels = font_size;
+        fonts.AddFontDefault(&config);
+    }
+    merge_required_symbol_glyphs(fonts, font_size);
+    return merge_korean_font(fonts, font_size);
 }
 
 unsigned char ascii_lower(unsigned char ch) noexcept {

@@ -25,6 +25,7 @@ Implemented behavior is defined by the source and user guide. Pending work is li
 - Windows SDK, DirectX 11, and WIC development libraries
 - Git
 - Assimp discoverable by CMake as `assimp::assimp`
+- Static DirectXTK and DirectXMath for PNG canvas export
 
 Fetch Dear ImGui and ImPlot:
 
@@ -40,6 +41,14 @@ set VCPKG_ROOT=C:\path\to\vcpkg
 ```
 
 Build scripts use vcpkg when `VCPKG_ROOT` is set. The default triplet is `x64-mingw-dynamic`. MSVC users should set `VCPKG_DEFAULT_TRIPLET` to a matching triplet such as `x64-windows`. The MinGW helper `install_Assimp.bat` uses `VCPKG_ROOT` to install `assimp:x64-mingw-dynamic`.
+
+Install the static PNG export dependency in the same vcpkg installation. For MinGW, add the Windows SDK's x64 `fxc.exe` directory to `PATH` and run the following command from the repository root. The overlay supplies the SAL annotation name used by TDM-GCC when building the DirectXTK package.
+
+```bat
+"%VCPKG_ROOT%\vcpkg.exe" install directxtk:x64-mingw-static --overlay-triplets=cmake\vcpkg-triplets
+```
+
+For MSVC, run `vcpkg install directxtk:x64-windows-static-md`. CMake finds DirectXTK and DirectXMath under the static triplet and links ScreenGrab into `komapedit.exe`. The main triplet still selects the Assimp package.
 
 ## Build and test
 
@@ -753,6 +762,16 @@ Select checks by affected component and record build, contract-test, headless, a
 The command `--headless-load` is an alias for `--headless-load-map`. Pass a path to every mode that takes a Map or Scenario.
 
 Win32 tries hardware device creation first and uses WARP when creation returns `DXGI_ERROR_UNSUPPORTED`. Debug headless uses process-wide `SetErrorMode` to suppress system error dialogs. Persistence contracts use isolated INI directories.
+
+### Canvas PNG export
+
+`src/main_window/canvas_export.h` defines the typed request and offscreen ImGui context. An App session renders the requested canvas from its loaded map or model, composes the draw data into a DX11 texture, and uses ScreenGrab to encode PNG. Route coordinates use the same BVE metres as the GUI distance jump. The GUI command captures the selected canvas draw data at its current framebuffer dimensions and uses the same compositor and PNG writer.
+
+Run the Debug validation with a real map that has stations and a readable X-format Structure model. Supply an existing output directory for the decoded-image, model-selector, and write-failure checks.
+
+```bat
+build\komapedit.exe --debug-headless-canvas-export <map-path> --output-dir <existing-directory> --headless-output build\canvas-export.txt
+```
 
 ### Performance benchmarks
 
