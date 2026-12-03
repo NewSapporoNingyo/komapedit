@@ -22,6 +22,7 @@ description: Make a small komapedit UI text, menu, toolbar, dialog, label, or He
 5. Use standard Hong Kong written Chinese for `zh_hk`, with 行 for rows, 欄 for columns, and 單元格 for cells. Base translations on the Simplified Chinese text, consulting Japanese and English when needed. Keep wording concise and use consistent Hong Kong terms such as 檔案, 儲存, 套用, 還原, 重設, 控制台, 屬性, 字體, and 信號.
 6. Use standard South Korean terminology for `ko`. Use 행, 열, and 셀 for rows, columns, and cells. Keep actions distinct, including 적용 for Apply, 저장 for Save, 되돌리기 for Revert, and 초기화 for Reset.
 7. If the control persists state, use `komapedit-ui-persistence` as well.
+8. Keep controls visible in the same positions when edit mode is off. Render editing buttons and menu items disabled and text inputs read-only.
 
 ## Validate
 

@@ -262,6 +262,10 @@ GUI 与 CLI 通过现有 Maploader v15 和快照 v10 编辑、新建 `Train[trai
 
 Debug 构建、七项 CTest、PowerShell CLI 契约和 `debug new-element-edit` 通过。夹具覆盖同里程停止点、缺失启用、反向列车、UTF-8 BOM 与 Shift-JIS Include。GSR 121M 全屏 GUI 验收覆盖启用秒数、停止点移位与创建、双向定位和保存。GUI 与 CLI 从磁盘读回后，测试源文件按字节恢复，线路 Git 差异回到基线。
 
+**S13 问题修正。** 启用时间和触发里程在他列车列表内编辑。关闭编辑模式时输入框只读，新增按钮保持可见并灰显。重载同一地图时按列车定义恢复路径勾选，涵盖 `F5`、仅重载线形和 Scenario 重选当前地图。[编辑模式控件规则](../.agents/skills/komapedit-trilingual-ui-menu-change/SKILL.md#preserve-behavior-and-layout)
+
+Debug 回归覆盖合并提交、保留原表达式、无效时刻、撤销与重做、修改未保存的新增启用项，以及重载时的定义重排、增删与重复项。GSR 121M 的 GUI 保存和 CLI 读回核实了 `12M` 的 `1491 m`、`29611.5` 秒和 `55000 m` 停止点。验收后恢复 `Mapot12M.txt` 原始字节，线路 Git 工作树干净。
+
 <a id="s14"></a>
 
 ## S14 2D／3D 他轨道变化点编辑

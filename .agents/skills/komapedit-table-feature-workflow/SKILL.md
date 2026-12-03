@@ -28,6 +28,7 @@ Do not reintroduce `kv_get_ir_json()`, GUI-side source reparsing, a fallback dat
 4. Make the find input adapt to narrow widths while keeping button widths stable.
 5. Assign horizontal/vertical scroll ownership deliberately. Avoid nested vertical scrolling that hides rows or headers.
 6. Preserve current dynamic shapes such as Section parameter columns and Signal aspect structure/glare rows.
+7. Follow the [edit-mode control rule](../komapedit-trilingual-ui-menu-change/SKILL.md#preserve-behavior-and-layout) for table actions and inputs.
 
 ## Connect views through stable identity
 

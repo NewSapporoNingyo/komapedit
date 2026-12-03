@@ -346,32 +346,57 @@ void App::render_other_trains_window() {
             ImGui::PushID(static_cast<int>(group_index));
             const bool can_add = edit_available && group.has_definition &&
                 !new_element_wizard_.awaiting_validation;
-            bool has_edit_button = false;
+            const bool can_edit = edit_available && group.enable && !group.enable->edit_id.empty();
+            const auto input_flags = can_edit ? ImGuiInputTextFlags_None : ImGuiInputTextFlags_ReadOnly;
+            const auto& time_label = tr("label.enable_time");
+            const auto& distance_label = tr("label.enable_distance");
+            const float label_width = std::max(ImGui::CalcTextSize(time_label.c_str()).x,
+                                               ImGui::CalcTextSize(distance_label.c_str()).x);
+            const float input_width = std::clamp(
+                ImGui::GetContentRegionAvail().x - label_width - ImGui::GetStyle().ItemInnerSpacing.x,
+                ImGui::GetFontSize() * 4.0f, ImGui::GetFontSize() * 12.0f);
+            std::string time;
+            std::string distance;
             if (group.enable) {
                 const CachedTableRow& enable = *group.enable;
-                ImGui::Text("%s  %s  @ %s m", tr("label.enable_time").c_str(),
-                            enable.cells[0].c_str(), enable.cells[1].c_str());
-                if (edit_available && !enable.edit_id.empty()) {
-                    has_edit_button = true;
-                    if (ImGui::SmallButton(tr("dialog.element_properties").c_str())) {
-                        request_element_inspector(enable.edit_id, "otherTrain.enable");
-                    }
-                }
-            } else {
-                ImGui::Text("%s  -", tr("label.enable_time").c_str());
-                if (can_add) {
-                    has_edit_button = true;
-                    if (ImGui::SmallButton(tr("button.add_other_train_enable").c_str())) {
-                        open_new_element_wizard_for_template("other_train.enable", group.train_key);
-                    }
+                time = enable.cells[0];
+                distance = enable.cells[1];
+                const auto draft = other_train_enable_drafts_.find(enable.edit_id);
+                if (draft != other_train_enable_drafts_.end()) {
+                    if (draft->second.time) time = *draft->second.time;
+                    if (draft->second.distance) distance = *draft->second.distance;
                 }
             }
-            if (can_add) {
-                if (has_edit_button) ImGui::SameLine();
-                if (ImGui::SmallButton(tr("button.add_other_train_stop").c_str())) {
-                    open_new_element_wizard_for_template("other_train.stop", group.train_key);
+            ImGui::SetNextItemWidth(input_width);
+            const bool time_changed = ImGui::InputText(time_label.c_str(), &time, input_flags);
+            if (can_edit) {
+                hot_edit_input_active_ |= ImGui::IsItemActive();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+                    ImGui::SetTooltip("%s", tr("hint.pretrain_time").c_str());
                 }
             }
+            ImGui::SetNextItemWidth(input_width);
+            const bool distance_changed = ImGui::InputText(distance_label.c_str(), &distance, input_flags);
+            if (can_edit) {
+                hot_edit_input_active_ |= ImGui::IsItemActive();
+                if (time_changed || distance_changed) {
+                    stage_other_train_enable_edit(group.enable->edit_id,
+                        time_changed ? std::make_optional(std::move(time)) : std::nullopt,
+                        distance_changed ? std::make_optional(std::move(distance)) : std::nullopt);
+                }
+            }
+
+            ImGui::BeginDisabled(!can_add);
+            if (!group.enable) {
+                if (ImGui::SmallButton(tr("button.add_other_train_enable").c_str())) {
+                    open_new_element_wizard_for_template("other_train.enable", group.train_key);
+                }
+                ImGui::SameLine();
+            }
+            if (ImGui::SmallButton(tr("button.add_other_train_stop").c_str())) {
+                open_new_element_wizard_for_template("other_train.stop", group.train_key);
+            }
+            ImGui::EndDisabled();
             ImGui::PopID();
 
             if (group.row_indices.empty()) continue;

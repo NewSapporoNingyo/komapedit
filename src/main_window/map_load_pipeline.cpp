@@ -98,11 +98,30 @@ void App::publish_load_result(LoadResult result) {
     wake_main_window();
 }
 
+namespace {
+
+MapViewRestoreState::OtherTrainDefinitionKey other_train_definition_key(const TableRow& row) {
+    return {normalize_train_lookup_key(table_cell(row, "trainKey")),
+            ascii_lower(table_cell(row, "sourceFilePath")),
+            ascii_lower(table_cell(row, "resolvedFilePath")),
+            table_cell(row, "trackKey"), table_cell(row, "direction"), table_cell(row, "distance")};
+}
+
+}  // namespace
+
 MapViewRestoreState App::capture_map_view_state() const {
     MapViewRestoreState state;
     for (const auto& track : model_.other_tracks) {
         state.other_tracks.emplace(track.key, MapViewRestoreState::OtherTrackSettings{
             track.visible, track.color, track.range_min, track.range_max});
+    }
+    if (!other_train_path_visible_.empty()) {
+        state.other_train_map_key = normalized_path_key(file_path_);
+        for (size_t index = other_train_path_visible_.size(); index != 0; --index) {
+            const size_t row_index = index - 1;
+            state.other_train_visibility[other_train_definition_key(model_.other_trains[row_index])]
+                .push_back(other_train_path_visible_[row_index]);
+        }
     }
     state.has_cp = has_model_ && model_.has_cp_arb;
     std::copy(std::begin(model_.cp_arb), std::end(model_.cp_arb), state.cp.begin());
@@ -453,6 +472,17 @@ void App::apply_load_result(LoadResult result) {
     has_model_ = true;
     rebuild_marker_overlay_cache();
     reset_marker_visibility();
+    if (result.view_to_restore && !result.view_to_restore->other_train_visibility.empty() &&
+        result.view_to_restore->other_train_map_key == normalized_path_key(result.path)) {
+        auto& visibility = result.view_to_restore->other_train_visibility;
+        for (size_t index = 0; index < model_.other_trains.size(); ++index) {
+            const auto saved = visibility.find(other_train_definition_key(model_.other_trains[index]));
+            if (saved == visibility.end()) continue;
+            other_train_path_visible_[index] = saved->second.back();
+            saved->second.pop_back();
+            if (saved->second.empty()) visibility.erase(saved);
+        }
+    }
     scene_preview_dirty_ = true;
     scene_preview_preserve_models_on_rebuild_ =
         scene_preview_started_ && result.preserve_scene_preview_models;

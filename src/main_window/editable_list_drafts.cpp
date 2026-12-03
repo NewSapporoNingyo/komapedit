@@ -528,7 +528,7 @@ bool build_editable_list_pending_changes(
 }
 
 bool App::has_unapplied_editable_list_drafts() const {
-    return has_creator_message_drafts() || has_editable_list_drafts(
+    return !other_train_enable_drafts_.empty() || has_creator_message_drafts() || has_editable_list_drafts(
                station_definition_edit_) ||
         has_editable_list_drafts(
                structure_model_edit_) ||
@@ -686,6 +686,7 @@ void App::stage_list_hot_edit(EditableListEditState& edit, const EditableListSpe
 
 void App::discard_all_editable_list_drafts() {
     clear_creator_message_drafts();
+    other_train_enable_drafts_.clear();
     signal_aspect_column_confirmation_.reset();
     pending_editable_list_actions_.clear();
     editable_list_comment_dialog_.reset();

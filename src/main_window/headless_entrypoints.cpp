@@ -1505,6 +1505,7 @@ int App::run_debug_headless_new_element_edit(
                 ~FixtureCleanup() {
                     std::error_code error;
                     std::filesystem::remove(directory / "map.txt", error);
+                    std::filesystem::remove(directory / "other-map.txt", error);
                     std::filesystem::remove(directory / "train.txt", error);
                     std::filesystem::remove(directory, error);
                 }
@@ -1553,13 +1554,36 @@ int App::run_debug_headless_new_element_edit(
             };
             const std::string enable_id = train.model_.other_train_enables[0].edit_id;
             const std::string stop_id = train.model_.other_train_stops[0].edit_id;
-            require(train.open_element_inspector(enable_id, "otherTrain.enable") &&
-                find_inspector_field(train.inspector_, "trainKey")->read_only &&
-                set_field(train.inspector_, "time", "29611.5"), "other_train_enable_inspector");
-            train.apply_inspector_changes();
+            train.stage_other_train_enable_edit(enable_id, std::nullopt, "125");
+            train.flush_hot_edit(true);
             require(train.map_edit_queue_busy() && drain() &&
+                table_cell_number(train.model_.other_train_enables[0], "distance") == 125.0 &&
+                headless_source_text(train.handle_, path).find("Train['reverse'].Enable('8:13:30');") !=
+                    std::string::npos &&
+                read_source_bytes(path) == bytes, "other_train_inline_distance_preserves_time_expression");
+
+            train.stage_other_train_enable_edit(enable_id, "8:70:00", std::nullopt);
+            train.flush_hot_edit(true);
+            require(drain() && train.has_unapplied_editable_list_drafts() && !train.check_save_drafts() &&
+                table_cell(train.model_.other_train_enables[0], "time") == "8:13:30",
+                "other_train_inline_invalid_time_keeps_working_copy");
+
+            train.stage_other_train_enable_edit(enable_id, "29611.5", std::nullopt);
+            train.stage_other_train_enable_edit(enable_id, std::nullopt, "150");
+            train.flush_hot_edit(true);
+            require(train.map_edit_queue_.size() == 1 && drain() &&
+                table_cell_number(train.model_.other_train_enables[0], "time") == 29611.5 &&
+                table_cell_number(train.model_.other_train_enables[0], "distance") == 150.0 &&
+                !train.has_unapplied_editable_list_drafts() && train.map_edit_history_cursor_ == 2,
+                "other_train_inline_fields_share_one_transaction");
+            train.request_map_history_action(MapEditAction::Undo);
+            require(drain() && table_cell_number(train.model_.other_train_enables[0], "distance") == 125.0 &&
+                table_cell(train.model_.other_train_enables[0], "time") == "8:13:30",
+                "other_train_inline_undo");
+            train.request_map_history_action(MapEditAction::Redo);
+            require(drain() && table_cell_number(train.model_.other_train_enables[0], "distance") == 150.0 &&
                 table_cell_number(train.model_.other_train_enables[0], "time") == 29611.5,
-                "other_train_enable_queue_publishes");
+                "other_train_inline_redo");
 
             train.locate_other_train_stop_row_on_plan(0);
             train.locate_other_train_stop_row_in_list(0);
@@ -1597,6 +1621,18 @@ int App::run_debug_headless_new_element_edit(
                 set_field(wizard.form, "time", "9:15:00") &&
                 train.apply_new_element_insert() && drain() &&
                 train.model_.other_train_enables.size() == 2, "other_train_wizard_enables_idle");
+            const auto idle_enable = std::find_if(train.model_.other_train_enables.begin(),
+                train.model_.other_train_enables.end(), [](const TableRow& row) {
+                    return table_cell(row, "trainKey") == "idle";
+                });
+            require(idle_enable != train.model_.other_train_enables.end(), "other_train_inserted_enable_row");
+            const auto idle_id = idle_enable->edit_id;
+            train.stage_other_train_enable_edit(idle_id, "33301.5", std::nullopt);
+            train.flush_hot_edit(true);
+            require(drain() && train.pending_edit_changes_.at(idle_id).operation == "insert" &&
+                train.pending_edit_changes_.at(idle_id).field_changes.at("distance") == "100" &&
+                headless_source_text(train.handle_, path).find("Train['idle'].Enable(33301.5);") !=
+                    std::string::npos, "other_train_inline_merges_unsaved_insert");
             require(train.open_new_element_wizard_for_template("other_train.stop", "idle"),
                 "other_train_stop_wizard");
             wizard.target_file_path = path;
@@ -1618,6 +1654,41 @@ int App::run_debug_headless_new_element_edit(
                 train.model_.other_train_enables.size() == 1 &&
                 train.model_.other_train_stops.size() == 2 &&
                 read_source_bytes(path) == bytes, "other_train_revert_all");
+
+            const std::string definitions_header = "BveTs Map 2.02:utf-8\r\n0; Curve.SetGauge(1.067);\r\n";
+            const std::string reverse = "Train['reverse'].Load('train.txt','0',-1);\r\n";
+            const auto write_definitions = [&](const std::string& definitions) {
+                std::ofstream output(map_path, std::ios::binary | std::ios::trunc);
+                output << definitions_header << definitions << "400;\r\n";
+                output.close();
+                require(static_cast<bool>(output), "other_train_visibility_fixture_written");
+            };
+            const auto publish_view = [&](const std::string& map, std::optional<MapViewRestoreState> view) {
+                LoadResult loaded = load_map_worker(map, 25.0, false, 0.0, 0.0, 25.0, {});
+                require(loaded.ok, "other_train_visibility_fixture_loaded");
+                loaded.preserve_settings = view.has_value();
+                loaded.view_to_restore = std::move(view);
+                train.apply_load_result(std::move(loaded));
+            };
+            write_definitions(reverse + reverse + "Train['reverse'].Load('train.txt','0',1);\r\n"
+                "Train['retired'].Load('train.txt','0',1);\r\n");
+            publish_view(path, std::nullopt);
+            require(train.other_train_path_visible_ == std::vector<unsigned char>({0, 0, 0, 0}),
+                "other_train_first_open_visibility_defaults");
+            train.other_train_path_visible_ = {1, 0, 1, 1};
+            auto view = train.capture_map_view_state();
+            write_definitions("Train['REVERSE'].Load('train.txt','0',1);\r\n"
+                "Train['new'].Load('train.txt','0',1);\r\n" + reverse + reverse);
+            publish_view(path, std::move(view));
+            require(train.other_train_path_visible_ == std::vector<unsigned char>({1, 0, 1, 0}),
+                "other_train_reload_visibility_follows_definitions");
+
+            const auto other_map = directory / "other-map.txt";
+            require(create_utf8_bve_file_exclusive(other_map, "BveTs Map 2.02:utf-8\r\ninclude 'map.txt';\r\n", error),
+                "other_train_different_entry_fixture");
+            publish_view(wide_to_utf8(other_map.wstring()), train.capture_map_view_state());
+            require(train.other_train_path_visible_ == std::vector<unsigned char>({0, 0, 0, 0}),
+                "other_train_visibility_is_scoped_to_route");
         }
 
         // Save the same mixed Inspector edits only inside an owned fixture.

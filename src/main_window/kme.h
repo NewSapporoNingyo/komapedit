@@ -1571,6 +1571,9 @@ struct MapViewRestoreState {
         double range_max;
     };
     std::map<std::string, OtherTrackSettings> other_tracks;
+    using OtherTrainDefinitionKey = std::array<std::string, 6>;
+    std::string other_train_map_key;
+    std::map<OtherTrainDefinitionKey, std::vector<unsigned char>> other_train_visibility;
     bool has_cp = false;
     std::array<double, 3> cp{0.0, 0.0, 25.0};
     View2D plan_view;
@@ -1898,6 +1901,12 @@ struct CreatorMessageDraft {
     bool deleted = false;
 };
 
+struct OtherTrainEnableDraft {
+    std::optional<std::string> time;
+    std::optional<std::string> distance;
+    std::uint64_t revision = 0;
+};
+
 struct CreatorMessageCellEdit {
     std::string edit_id;
     std::string baseline;
@@ -2122,6 +2131,7 @@ private:
     bool edit_mode_enabled_ = false;
     bool edit_mode_warning_dont_show_ = false;
     bool edit_registry_loaded_ = false;
+    std::map<std::string, OtherTrainEnableDraft> other_train_enable_drafts_;
     std::map<std::string, MapElementPendingChange> pending_edit_changes_;
     struct PendingEditCounts {
         size_t added = 0;
@@ -2688,6 +2698,9 @@ private:
                             const std::optional<MapElementInspectorRequest>& inspector);
     void schedule_hot_edit(std::string object, std::function<void()> submit, bool immediate = false);
     void stage_inspector_hot_edit(bool immediate = false);
+    void stage_other_train_enable_edit(const std::string& edit_id, std::optional<std::string> time,
+                                       std::optional<std::string> distance);
+    bool apply_other_train_enable_draft(const std::string& edit_id);
     void stage_list_hot_edit(EditableListEditState& edit, const EditableListSpec& spec,
                              const std::string& row_id = {});
     void flush_hot_edit(bool force);

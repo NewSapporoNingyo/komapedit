@@ -480,6 +480,84 @@ void App::request_exit() {
     request_close_action(PendingCloseAction::ExitApplication);
 }
 
+void App::stage_other_train_enable_edit(const std::string& edit_id, std::optional<std::string> time,
+                                       std::optional<std::string> distance) {
+    auto& draft = other_train_enable_drafts_[edit_id];
+    if (time) draft.time = std::move(time);
+    if (distance) draft.distance = std::move(distance);
+    ++draft.revision;
+    schedule_hot_edit(edit_id, [this, edit_id] { apply_other_train_enable_draft(edit_id); });
+}
+
+bool App::apply_other_train_enable_draft(const std::string& edit_id) {
+    if (!edit_actions_available()) return false;
+    const auto draft = other_train_enable_drafts_.find(edit_id);
+    if (draft == other_train_enable_drafts_.end()) return false;
+
+    size_t row_index = 0;
+    if (!find_row_index_by_edit_id(model_.other_train_enables, edit_id, row_index)) return false;
+    const auto original = original_edit_rows_.find(edit_id);
+    const TableRow& baseline = original == original_edit_rows_.end()
+        ? model_.other_train_enables[row_index] : original->second.row;
+
+    MapEditLedger candidate = pending_edit_changes_;
+    auto [entry, inserted] = candidate.try_emplace(edit_id);
+    auto& change = entry->second;
+    if (inserted) {
+        change.change_id = "change-" + edit_id;
+        change.edit_id = edit_id;
+        change.row_kind = "otherTrain.enable";
+        std::string error;
+        const auto metadata = resolve_inspector_target_metadata(handle_, edit_id, change.row_kind, &error);
+        if (!metadata) {
+            KME_ADD_LOG("[error]Train.Enable edit target unavailable: " + error);
+            set_program_status("status.edit.resolve_before_save");
+            return false;
+        }
+        change.expected_source_hash = expected_source_hash_for_edit_target(
+            model_, pending_edit_changes_, edit_id, metadata->expected_source_hash, metadata->source.file_path);
+    }
+
+    const auto requested_distance = [&change] {
+        const auto value = change.field_changes.find("distance");
+        return value == change.field_changes.end() ? std::string{} : value->second;
+    };
+    const auto previous_distance = requested_distance();
+    const auto update_field = [&](const char* key, const std::optional<std::string>& text,
+                                  MapElementNumericConstraint constraint) {
+        if (!text) return true;
+        MapElementEditFieldState field;
+        field.key = key;
+        field.original_value = table_cell(baseline, key);
+        field.required = true;
+        field.numeric_constraint = constraint;
+        set_edit_field_buffer(field, *text);
+        const auto value = validated_edit_form_value(field, change.row_kind, false);
+        if (!value) return false;
+        if (change.operation == "update" && *value == field.original_value) {
+            change.field_changes.erase(key);
+        } else {
+            change.field_changes.insert_or_assign(key, *value);
+        }
+        return true;
+    };
+    if (!update_field("time", draft->second.time, MapElementNumericConstraint::None) ||
+        !update_field("distance", draft->second.distance, MapElementNumericConstraint::Finite)) return false;
+    if (requested_distance() != previous_distance) {
+        change.distance_resolution_key.clear();
+        change.distance_boundary_token.clear();
+        change.distance_expression.clear();
+        change.confirm_environment_mismatch = false;
+    }
+    if (change.operation == "update" && change.field_changes.empty()) candidate.erase(entry);
+    return apply_edit_ledger_to_preview(candidate, std::nullopt, false, edit_id, false,
+        [this, edit_id, revision = draft->second.revision](bool applied) {
+            const auto current = other_train_enable_drafts_.find(edit_id);
+            if (current == other_train_enable_drafts_.end()) failed_map_edit_origins_.erase(edit_id);
+            else if (applied && current->second.revision == revision) other_train_enable_drafts_.erase(current);
+        });
+}
+
 bool App::snapshot_local_preview_row(const std::string& edit_id, const std::string& row_kind) {
     if (edit_id.empty() || row_kind.empty()) return false;
     if (original_edit_rows_.find(edit_id) != original_edit_rows_.end()) return true;
@@ -1645,6 +1723,18 @@ bool App::publish_map_edit(ActiveMapEdit& edit, PreparedMapEdit& result) {
         if (result.creator_messages) model_.creator_messages = std::move(*result.creator_messages);
         if (result.other_train_enables) model_.other_train_enables = std::move(*result.other_train_enables);
         if (result.other_train_stops) model_.other_train_stops = std::move(*result.other_train_stops);
+    }
+    if ((refresh.full || train_enables) && !other_train_enable_drafts_.empty()) {
+        std::set<std::string_view> enable_ids;
+        for (const auto& row : model_.other_train_enables) enable_ids.insert(row.edit_id);
+        for (auto draft = other_train_enable_drafts_.begin(); draft != other_train_enable_drafts_.end();) {
+            if (enable_ids.count(draft->first)) {
+                ++draft;
+            } else {
+                failed_map_edit_origins_.erase(draft->first);
+                draft = other_train_enable_drafts_.erase(draft);
+            }
+        }
     }
     if (refresh.repeater_links && !refresh.full) {
         const auto previous_rows = std::move(model_.repeaters);
