@@ -128,8 +128,8 @@ komapedit 是一款面向 Windows 的轻量级 BVE Trainsim 地图查看与编�
 | `FlangeNoise.Change(index)`                                                                                                                                                                 |   √   |    √     |    √     |     ✕      | 在表格和标记中查看噪声事件；编辑里程与 index |
 | `JointNoise.Play(index)`                                                                                                                                                                    |   √   |    √     |    √     |     ✕      | 在表格和标记中查看噪声事件；编辑里程与 index |
 | `Train.Add(trainKey, filePath, trackKey, direction)` / `Train[trainKey].Load(filePath, trackKey, direction)`                                                                                |   △   |    ✕     |    ✕     |     ✕      | 显示他列车定义，部分读取外部定义文件 |
-| `Train[trainKey].Enable(time)` / `Train[trainKey].Enable(second)`                                                                                                                           |   √   |    ✕     |    ✕     |     ✕      | 在他列车停止位置表上方显示启用时间 |
-| `Train[trainKey].Stop(decelerate, stopTime, accelerate, speed)`                                                                                                                             |   √   |    ✕     |    ✕     |     ✕      | 显示只读的他列车停止位置表、路径与地图标记 |
+| `Train[trainKey].Enable(time)` / `Train[trainKey].Enable(second)`                                                                                                                           |   √   |    √     |    √     |     ✕      | 编辑触发里程和时刻或秒数，每列车最多一条 Enable |
+| `Train[trainKey].Stop(decelerate, stopTime, accelerate, speed)`                                                                                                                             |   √   |    √     |    √     |     ✕      | 编辑或新增停止点，同步表格、平面图路径和标记 |
 
 ## 版权、许可和第三方声明
 

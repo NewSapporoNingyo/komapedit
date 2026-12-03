@@ -278,9 +278,10 @@ void App::render_other_trains_window() {
     }
     ImGui::EndDisabled();
     ensure_table_cache();
-    const bool has_stop_rows = !table_cache_.other_train_stop_rows.empty();
+    const bool has_train_groups = !table_cache_.other_train_stop_groups.empty();
+    const bool edit_available = edit_actions_available();
     const auto& file_name_header = tr("column.file_name");
-    if (has_stop_rows) {
+    if (has_train_groups) {
         ImGui::TextUnformatted(tr("frame.other_train_definitions").c_str());
     }
     const int definition_row_count = static_cast<int>(table_cache_.other_train_rows.size());
@@ -332,23 +333,48 @@ void App::render_other_trains_window() {
         }
         ImGui::EndTable();
     }
-    if (has_stop_rows) {
+    if (has_train_groups) {
         const int total_stop_rows = static_cast<int>(table_cache_.other_train_stop_rows.size());
         if (other_train_stop_list_scroll_row_ >= total_stop_rows) other_train_stop_list_scroll_row_ = -1;
         if (other_train_stop_list_highlight_row_ >= total_stop_rows) other_train_stop_list_highlight_row_ = -1;
         const int scroll_target_row = other_train_stop_list_scroll_row_;
         for (size_t group_index = 0; group_index < table_cache_.other_train_stop_groups.size(); ++group_index) {
-            CachedOtherTrainStopGroup& group = table_cache_.other_train_stop_groups[group_index];
-            if (group.row_indices.empty()) continue;
-
+            const CachedOtherTrainStopGroup& group = table_cache_.other_train_stop_groups[group_index];
             ImGui::Separator();
             std::string stop_title = tr("frame.other_train_stops") + " - [" + group.train_key + "]";
             ImGui::TextUnformatted(stop_title.c_str());
-            ImGui::SetNextItemWidth(220.0f);
-            ImGui::InputText((tr("label.enable_time") + "##enable_" +
-                              std::to_string(group_index)).c_str(),
-                             &group.enable_time, ImGuiInputTextFlags_ReadOnly);
+            ImGui::PushID(static_cast<int>(group_index));
+            const bool can_add = edit_available && group.has_definition &&
+                !new_element_wizard_.awaiting_validation;
+            bool has_edit_button = false;
+            if (group.enable) {
+                const CachedTableRow& enable = *group.enable;
+                ImGui::Text("%s  %s  @ %s m", tr("label.enable_time").c_str(),
+                            enable.cells[0].c_str(), enable.cells[1].c_str());
+                if (edit_available && !enable.edit_id.empty()) {
+                    has_edit_button = true;
+                    if (ImGui::SmallButton(tr("dialog.element_properties").c_str())) {
+                        request_element_inspector(enable.edit_id, "otherTrain.enable");
+                    }
+                }
+            } else {
+                ImGui::Text("%s  -", tr("label.enable_time").c_str());
+                if (can_add) {
+                    has_edit_button = true;
+                    if (ImGui::SmallButton(tr("button.add_other_train_enable").c_str())) {
+                        open_new_element_wizard_for_template("other_train.enable", group.train_key);
+                    }
+                }
+            }
+            if (can_add) {
+                if (has_edit_button) ImGui::SameLine();
+                if (ImGui::SmallButton(tr("button.add_other_train_stop").c_str())) {
+                    open_new_element_wizard_for_template("other_train.stop", group.train_key);
+                }
+            }
+            ImGui::PopID();
 
+            if (group.row_indices.empty()) continue;
             const int row_count = static_cast<int>(group.row_indices.size());
             ImVec2 table_size(0.0f, scroll_x_table_height_for_rows(row_count));
             int scroll_target_group_row = -1;
@@ -390,10 +416,11 @@ void App::render_other_trains_window() {
                     if (stop_row_index >= table_cache_.other_train_stop_rows.size()) continue;
                     const CachedTableRow& row = table_cache_.other_train_stop_rows[stop_row_index];
                     ImGui::TableNextRow();
-                    if (other_train_stop_list_highlight_row_ >= 0 &&
-                        stop_row_index == static_cast<size_t>(other_train_stop_list_highlight_row_)) {
-                        ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, k_find_match_row_color);
-                    }
+                    const bool highlighted = other_train_stop_list_highlight_row_ ==
+                        static_cast<int>(stop_row_index);
+                    const ImU32 color = editable_row_bg_color(
+                        row.edit_id, highlighted ? k_find_match_row_color : 0);
+                    if (color != 0) ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, color);
                     if (group_row_index == scroll_target_group_row) {
                         ImGui::SetScrollHereY(0.5f);
                         other_train_stop_list_scroll_row_ = -1;
@@ -403,16 +430,21 @@ void App::render_other_trains_window() {
                         ImGui::TableSetColumnIndex(i);
                         const std::string& value = row.cells[static_cast<size_t>(i)];
                         if (i == k_other_train_stop_distance_column) {
-                            const size_t marker_index = stop_row_index;
-                            const bool can_locate = marker_index < other_train_stop_marker_cache_.size() &&
-                                other_train_stop_marker_cache_[marker_index].has_value();
-                            ImGui::PushID(i);
-                            const bool should_locate =
-                                render_text_cell_with_context(value, tr("menu.locate_on_plan"), can_locate);
-                            ImGui::PopID();
-                            if (should_locate) {
-                                locate_other_train_stop_row_on_plan(marker_index);
+                            const bool can_locate = stop_row_index < other_train_stop_marker_cache_.size() &&
+                                other_train_stop_marker_cache_[stop_row_index].has_value();
+                            const bool can_edit = edit_available && !row.edit_id.empty();
+                            const TextCellContextAction action = render_text_cell_with_context_actions(
+                                value, tr("menu.locate_on_plan"), can_locate, {}, false,
+                                tr("dialog.element_properties"), can_edit, tr("button.delete"), can_edit);
+                            if (action == TextCellContextAction::Primary) {
+                                locate_other_train_stop_row_on_plan(stop_row_index);
                                 other_train_stop_list_highlight_row_ = static_cast<int>(stop_row_index);
+                            } else if (action == TextCellContextAction::Quaternary) {
+                                request_element_delete(row.edit_id, "otherTrain.stop");
+                            } else if (action == TextCellContextAction::Tertiary ||
+                                       (can_edit && ImGui::IsItemHovered() &&
+                                        ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))) {
+                                request_element_inspector(row.edit_id, "otherTrain.stop");
                             }
                             continue;
                         }

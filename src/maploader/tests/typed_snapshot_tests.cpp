@@ -11531,6 +11531,142 @@ void pretrain_edit_contract() {
     }
 }
 
+void other_train_edit_contract() {
+    const auto write = [](const std::filesystem::path& path, const std::string& bytes) {
+        std::ofstream output(path, std::ios::binary | std::ios::trunc);
+        output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    };
+    const auto read = [](const std::filesystem::path& path) {
+        std::ifstream input(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    for (const bool cp932 : {false, true}) {
+        TempFixture fixture;
+        const auto child = fixture.directory / "events.txt";
+        const std::string child_path = child.u8string();
+        const std::string root = "BveTs Map 2.02:utf-8\n"
+            "0; Curve.SetGauge(1.067);\n"
+            "$train='Reverse'; $clock='8:13:30'; $brake=2;\n"
+            "Train[$train].Load('train.txt','0',-1);\n"
+            "Train.Add('Clock','train.txt','0',1);\n"
+            "Train['Seconds'].Load('train.txt','0',1);\n"
+            "include 'events.txt';\n500; Beacon.Put(1,0,0);\n";
+        const std::string header = cp932 ? "BveTs Map 2.02:shift_jis" :
+            "\xef\xbb\xbf" "BveTs Map 2.02:utf-8";
+        const std::string comment = cp932 ? "# \x93\xfa\x96\x7b" : u8"# 日本";
+        const std::string before = header + "\r\n" + comment + "\r\n"
+            "100;\r\ntRaIn[$train].EnAbLe($clock); // enable comment\r\n"
+            "150;\r\nTrain[$train].Stop($brake, // dwell comment\r\n"
+            "60, (1 + 1), 70); // stop comment\r\n"
+            "Train[$train].Stop(2,0,2,45);\r\n"
+            "250;\r\nTrain[$train].Stop(2,30,2,55);\r\n300;\r\n";
+        write(fixture.map_path, root);
+        write(child, before);
+        write(fixture.directory / "train.txt", "BveTs Train 1.01:utf-8\n");
+
+        const std::string path = fixture.path_utf8();
+        constexpr auto edit_profile = KV_LOAD_PREVIEW | KV_LOAD_EDIT_METADATA;
+        MapHandle handle(kv_load_map_ex(path.c_str(), 25.0, edit_profile));
+        KvMapSnapshot baseline{};
+        const bool loaded = handle.value && kv_get_map_snapshot(
+            handle.value, KV_MAP_SNAPSHOT_VERSION, &baseline, sizeof(baseline)) &&
+            baseline.other_train_definition_count == 3 &&
+            baseline.other_train_enable_count == 1 && baseline.other_train_stop_count == 3;
+        check(loaded, "other-train encoded Include loads with missing enables and zero-stop trains");
+        if (!loaded) continue;
+        check(baseline.other_train_definitions[0].direction.number_value == -1,
+              "other-train reverse definition survives parsing");
+        const std::string enable = map_string(baseline, baseline.other_train_enables[0].metadata.edit_id);
+        const std::string stop = map_string(baseline, baseline.other_train_stops[0].metadata.edit_id);
+        const std::string same_distance = map_string(
+            baseline, baseline.other_train_stops[1].metadata.edit_id);
+        const std::string hash = map_string(baseline,
+            baseline.source_files[baseline.other_train_stops[0].metadata.source_file_index].source_hash);
+        check(!enable.empty() && !stop.empty() && !same_distance.empty() && stop != same_distance,
+              "other-train stable IDs distinguish stops at the same mileage");
+        for (const auto& target_case : {std::make_pair(enable, "otherTrain.enable"),
+                                       std::make_pair(stop, "otherTrain.stop")}) {
+            KvEditTargetSnapshot target{};
+            check(kv_get_edit_target_typed(handle.value, utf8_view(target_case.first),
+                                           &target, sizeof(target)) &&
+                      target.source.include_stack.count >= 2 &&
+                      arena_view(target.string_data, target.string_size, target.row_kind) ==
+                          target_case.second,
+                  "other-train edit target exposes kind and Include provenance");
+        }
+        const auto memory = [&]() {
+            const char* raw = kv_get_source_text(handle.value, child_path.c_str());
+            const std::string result = raw ? raw : "";
+            kv_free_string(raw);
+            return result;
+        };
+        const auto apply = [&](const KvEditBatch& batch) {
+            KvEditReportSnapshot report{};
+            const bool ok = kv_edit_apply_to_memory_typed(handle.value, &batch, &report,
+                sizeof(report)) && report.ok && report.full_reparse_ok &&
+                report.non_target_changed_count == 0;
+            if (!ok) {
+                for (std::uint64_t i = 0; i < report.blocking_error_count; ++i) {
+                    std::cerr << arena_view(report.string_data, report.string_size,
+                                            report.blocking_errors[i]) << '\n';
+                }
+            }
+            return ok;
+        };
+        UpdateBatch move(enable, hash, "250", "distance");
+        check(apply(move.batch) && memory().find("tRaIn[$train].EnAbLe($clock);") != std::string::npos,
+              "other-train mileage move preserves the source statement and expressions");
+        check(kv_edit_reset_memory(handle.value), "other-train reset restores the encoded Include baseline");
+
+        UpdateBatch seconds(enable, hash, "29611.5", "time");
+        UpdateBatch dwell(stop, hash, "61", "stopTime");
+        check(apply(seconds.batch), "other-train enable clock changes to numeric seconds");
+        check(apply(dwell.batch), "other-train stop update uses the saved baseline hash");
+        const std::string edited = memory();
+        check(edited.find("tRaIn[$train].EnAbLe(29611.5); // enable comment") != std::string::npos &&
+                  edited.find("Stop($brake, // dwell comment") != std::string::npos &&
+                  edited.find("61, (1 + 1), 70); // stop comment") != std::string::npos,
+              "other-train parameter edits preserve the key and untouched argument text");
+        SimpleEditBatch remove(same_distance, KV_EDIT_DELETE, hash);
+        check(apply(remove.batch) && memory().find("Stop(2,0,2,45)") == std::string::npos,
+              "other-train delete affects the selected same-mileage stop");
+        SimpleInsertBatch clock(child_path, "add-clock",
+            {{"rowKind", "otherTrain.enable"}, {"trainKey", "Clock"},
+             {"distance", "250"}, {"time", "9:00:00"}});
+        SimpleInsertBatch numeric(child_path, "add-seconds",
+            {{"rowKind", "otherTrain.enable"}, {"trainKey", "Seconds"},
+             {"distance", "250"}, {"time", "950.25"}});
+        SimpleInsertBatch new_stop(child_path, "add-stop",
+            {{"rowKind", "otherTrain.stop"}, {"trainKey", "Clock"}, {"distance", "250"},
+             {"decelerate", "1.5"}, {"stopTime", "0"}, {"accelerate", "2"}, {"speed", "45"}});
+        check(apply(clock.batch) && apply(numeric.batch) && apply(new_stop.batch),
+              "other-train creates both enable forms and a first stop");
+        check(read(child) == before && read(fixture.map_path) == root,
+              "other-train memory Apply leaves physical sources intact");
+        KvEditReportSnapshot saved{};
+        check(kv_edit_commit_typed(handle.value, &saved, sizeof(saved)) &&
+                  saved.ok && saved.full_reparse_ok && saved.changed_file_count == 1,
+              "other-train Save writes one physical source");
+        const std::string committed = read(child);
+        check(committed.find(header + "\r\n" + comment + "\r\n") == 0 &&
+                  committed.find("Train['Clock'].Enable('09:00:00');\r\n") != std::string::npos &&
+                  committed.find("Train['Seconds'].Enable(950.25);\r\n") != std::string::npos &&
+                  read(fixture.map_path) == root,
+              "other-train writeback preserves encoding, BOM, line endings and parent");
+
+        MapHandle reloaded(kv_load_map_ex(path.c_str(), 25.0, edit_profile));
+        KvMapSnapshot snapshot{};
+        check(reloaded.value && kv_get_map_snapshot(
+                  reloaded.value, KV_MAP_SNAPSHOT_VERSION, &snapshot, sizeof(snapshot)) &&
+                  snapshot.other_train_enable_count == 3 && snapshot.other_train_stop_count == 3 &&
+                  snapshot.other_train_enables[0].time.kind == KV_VALUE_NUMBER &&
+                  snapshot.other_train_enables[0].time.number_value == 29611.5 &&
+                  snapshot.other_train_stops[0].stop_time.number_value == 61 &&
+                  snapshot.beacon_count == 1,
+              "other-train source values and the non-target beacon survive reload");
+    }
+}
+
 void creator_message_contract() {
     const auto write = [](const std::filesystem::path& path, const std::string& bytes) {
         std::ofstream output(path, std::ios::binary | std::ios::trunc);
@@ -11998,6 +12134,7 @@ int edit_contract() {
     working_copy_disk_baseline_contract();
     creator_message_contract();
     pretrain_edit_contract();
+    other_train_edit_contract();
     untouched_object_key_contract();
     section_sparse_bounds_contract();
     repeater_section_field_rejection_contract();

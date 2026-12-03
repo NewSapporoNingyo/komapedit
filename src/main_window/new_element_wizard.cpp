@@ -81,7 +81,7 @@ struct NewElementTemplateCategoryInfo {
     const char* label_key;
 };
 
-constexpr std::array<NewElementTemplateCategoryInfo, 8>
+constexpr std::array<NewElementTemplateCategoryInfo, 9>
     k_new_element_template_categories = {{
         {"scenery", NewElementTemplateCategory::Scenery, "aux.scenery"},
         {"station", NewElementTemplateCategory::Station, "aux.station"},
@@ -90,6 +90,7 @@ constexpr std::array<NewElementTemplateCategoryInfo, 8>
         {"other_track", NewElementTemplateCategory::OtherTrack,
          "frame.othertracks"},
         {"signal", NewElementTemplateCategory::Signal, "aux.signal"},
+        {"other_train", NewElementTemplateCategory::OtherTrain, "menu.map_info.other_trains"},
         {"sound", NewElementTemplateCategory::Sound, "aux.sound"},
         {"effects", NewElementTemplateCategory::Effects, "aux.effects"},
         {"other", NewElementTemplateCategory::Other, "aux.other"},
@@ -522,6 +523,31 @@ const std::vector<NewElementTemplate>& new_element_templates_internal() {
             {
                 {"distance", "distance", MapElementNumericConstraint::Finite, true, "0"},
                 {"passTime", "passTime", MapElementNumericConstraint::None, true, "00:00:00"},
+            },
+        },
+        {
+            "other_train.enable", NewElementTemplateCategory::OtherTrain, 0,
+            "otherTrain.enable", "",
+            "Train[trainKey].Enable(time);",
+            "new_element.usage.other_train_enable", false,
+            {
+                {"trainKey", "trainKey", MapElementNumericConstraint::None, true, ""},
+                {"distance", "distance", MapElementNumericConstraint::Finite, true, "0"},
+                {"time", "time", MapElementNumericConstraint::None, true, "00:00:00"},
+            },
+        },
+        {
+            "other_train.stop", NewElementTemplateCategory::OtherTrain, 1,
+            "otherTrain.stop", "",
+            "Train[trainKey].Stop(decelerate, stopTime, accelerate, speed);",
+            "new_element.usage.other_train_stop", false,
+            {
+                {"trainKey", "trainKey", MapElementNumericConstraint::None, true, ""},
+                {"distance", "distance", MapElementNumericConstraint::Finite, true, "0"},
+                {"decelerate", "decelerate", MapElementNumericConstraint::Finite, true, ""},
+                {"stopTime", "stopTime", MapElementNumericConstraint::Finite, true, ""},
+                {"accelerate", "accelerate", MapElementNumericConstraint::Finite, true, ""},
+                {"speed", "speed", MapElementNumericConstraint::Finite, true, ""},
             },
         },
         {
@@ -1087,7 +1113,9 @@ void App::open_new_element_wizard(std::optional<double> distance_prefill) {
     }
 }
 
-bool App::open_new_element_wizard_for_template(std::string_view template_id) {
+bool App::open_new_element_wizard_for_template(std::string_view template_id,
+                                              std::string_view train_key) {
+    if (new_element_wizard_.awaiting_validation) return false;
     const std::vector<NewElementTemplate>& templates = new_element_templates();
     const auto selected = std::find_if(
         templates.begin(), templates.end(),
@@ -1105,6 +1133,10 @@ bool App::open_new_element_wizard_for_template(std::string_view template_id) {
     wizard.built_template = -1;
     wizard.built_target_file.clear();
     rebuild_new_element_wizard_form();
+    if (!train_key.empty()) {
+        set_edit_field_buffer(*find_inspector_field(wizard.form, "trainKey"),
+                              std::string(train_key));
+    }
     return true;
 }
 

@@ -71,30 +71,32 @@ void hash_source(KmeByteHash64& hash, const EditSourceInfo& source) {
     hash_string(hash, source.raw_text_preview);
 }
 
+void hash_cached_row(KmeByteHash64& hash, const CachedTableRow& row, CacheSummary& summary) {
+    ++summary.rows;
+    hash.integer(static_cast<std::uint64_t>(row.cells.size()));
+    summary.cells += row.cells.size();
+    for (const std::string& cell : row.cells) hash_string(hash, cell);
+    hash_string(hash, row.edit_id);
+    hash_source(hash, row.source);
+    hash_string(hash, row.open_path);
+    hash_string(hash, row.tooltip_text);
+    hash.integer(static_cast<std::uint64_t>(row.editable_field_count));
+    hash.integer(static_cast<std::uint64_t>(row.primary_structure_field_count));
+    hash.integer(static_cast<std::uint64_t>(row.secondary_structure_field_count));
+    hash.integer(static_cast<std::uint64_t>(row.repeater_chain_begin_index));
+    hash.integer(static_cast<std::uint64_t>(row.repeater_chain_begin_count));
+    hash.byte(row.invalid_track_key ? 1 : 0);
+    if (!row.edit_id.empty() || !row.source.file_path.empty()) {
+        ++summary.identities;
+    }
+}
+
 template <typename Row>
 void hash_cached_rows(KmeByteHash64& hash,
                       const std::vector<Row>& rows,
                       CacheSummary& summary) {
     hash.integer(static_cast<std::uint64_t>(rows.size()));
-    summary.rows += rows.size();
-    for (const CachedTableRow& row : rows) {
-        hash.integer(static_cast<std::uint64_t>(row.cells.size()));
-        summary.cells += row.cells.size();
-        for (const std::string& cell : row.cells) hash_string(hash, cell);
-        hash_string(hash, row.edit_id);
-        hash_source(hash, row.source);
-        hash_string(hash, row.open_path);
-        hash_string(hash, row.tooltip_text);
-        hash.integer(static_cast<std::uint64_t>(row.editable_field_count));
-        hash.integer(static_cast<std::uint64_t>(row.primary_structure_field_count));
-        hash.integer(static_cast<std::uint64_t>(row.secondary_structure_field_count));
-        hash.integer(static_cast<std::uint64_t>(row.repeater_chain_begin_index));
-        hash.integer(static_cast<std::uint64_t>(row.repeater_chain_begin_count));
-        hash.byte(row.invalid_track_key ? 1 : 0);
-        if (!row.edit_id.empty() || !row.source.file_path.empty()) {
-            ++summary.identities;
-        }
-    }
+    for (const CachedTableRow& row : rows) hash_cached_row(hash, row, summary);
 }
 
 CacheSummary summarize_table_cache(const TableUiCache& cache) {
@@ -116,7 +118,9 @@ CacheSummary summarize_table_cache(const TableUiCache& cache) {
     summary.rows += cache.other_train_stop_groups.size();
     for (const CachedOtherTrainStopGroup& group : cache.other_train_stop_groups) {
         hash_string(hash, group.train_key);
-        hash_string(hash, group.enable_time);
+        hash.byte(group.has_definition ? 1 : 0);
+        hash.byte(group.enable ? 1 : 0);
+        if (group.enable) hash_cached_row(hash, *group.enable, summary);
         hash.integer(static_cast<std::uint64_t>(group.row_indices.size()));
         for (size_t index : group.row_indices) {
             hash.integer(static_cast<std::uint64_t>(index));

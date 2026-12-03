@@ -172,6 +172,7 @@ This file archives completed items moved from [`TODO.md`](../TODO.md). Keep new 
 
 ### User Interface and Utilities
 
+- [x] Complete [S13 other-train enable times and stop points](devplan.md#s13). The GUI and CLI edit and create both statement types with stable source identity, trigger and stop mileage, and both forms of enable time. Debug contracts and full-screen GUI acceptance covered queued edits, path and marker navigation, Include writeback, reload, and restoration.
 - [x] Complete [S11 canvas image export](devplan.md#s11). File → Export Image saves the five canvas types with their current framing, backgrounds, and annotations. A typed offscreen interface uses the same PNG compositor and writer. Debug and Release builds, seven CTests, and real-route headless and GUI acceptance passed.
 - [x] Complete [S12 unified CLI and daily map editing](devplan.md#s12). Interactive and single-run commands use the same parser, typed working copies, and five PNG export views. Debug includes 45 migrated diagnostic commands. Debug and Release passed the CLI contract, shell tests, and real-route save and reopen checks.
 - [x] Complete the [S12 CLI fixes](devplan.md#s12). The console launcher `kme-cli.exe` runs interactive sessions and single commands. Terminal sessions show the shared version and `>>` prompt. Both builds passed the PowerShell CLI contract. PowerShell and cmd accepted keyboard input. The real-route check covered Save, reopen, and byte-for-byte restoration.
@@ -394,6 +395,7 @@ This file archives completed items moved from [`TODO.md`](../TODO.md). Keep new 
 
 ### 用户界面与辅助功能
 
+- [x] 完成 [S13 他列车启用时间与停止点](devplan.md#s13)。GUI 与 CLI 支持编辑和新建两类语句，覆盖两种启用时间形式、触发与停止里程以及稳定来源身份。Debug 契约和全屏 GUI 验证了队列、路径和标记定位、Include 写盘、重载与恢复。
 - [x] 完成 [S11 画布图像导出](devplan.md#s11)。「文件 → 导出图像」按当前构图保存五种画布及其背景和标注。类型化离屏接口共用 PNG 合成与写出流程。Debug、Release 构建、七项 CTest、实图无窗验证和 GUI 验收通过。
 - [x] 完成 [S12 统一 CLI 与日常地图编辑](devplan.md#s12)。交互与单次命令共用解析、类型化工作副本和五种 PNG 导出，Debug 迁移了 45 个诊断命令。Debug 和 Release 均通过 CLI 契约、终端测试及实图保存重开验证。
 - [x] 完成 [S12 CLI 问题修复](devplan.md#s12)。控制台启动器 `kme-cli.exe` 运行交互会话和单次命令，终端会话显示统一版本和 `>>` 提示符。两种构建均通过 PowerShell CLI 契约。PowerShell 和 cmd 的键盘输入通过验证。实图完成保存、重开和字节级恢复验证。

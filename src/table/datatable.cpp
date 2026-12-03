@@ -83,10 +83,6 @@ const std::vector<std::string>& signal_aspect_column_headers() {
     return headers;
 }
 
-std::string normalize_train_lookup_key(const std::string& key) {
-    return ascii_lower(trim_gui_ascii_copy(key));
-}
-
 float scroll_x_table_height_for_rows(int row_count) {
     const ImGuiStyle& style = ImGui::GetStyle();
     const float text_row_height = ImGui::GetTextLineHeight() + style.CellPadding.y * 2.0f;

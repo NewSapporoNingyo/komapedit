@@ -31,7 +31,6 @@
 #include <string>
 #include <system_error>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -191,8 +190,16 @@ void App::ensure_table_cache() {
 
     cache.other_train_distance_width = 0.0f;
     expand_width_for_text(cache.other_train_distance_width, k_other_train_columns[k_other_train_distance_column].header);
-    std::vector<std::pair<std::string, std::string>> definition_train_keys;
-    std::unordered_set<std::string> seen_definition_train_keys;
+    std::unordered_map<std::string, size_t> group_by_train_key;
+    const auto train_group = [&](const std::string& train_key) -> CachedOtherTrainStopGroup& {
+        auto [entry, added] = group_by_train_key.try_emplace(
+            normalize_train_lookup_key(train_key), cache.other_train_stop_groups.size());
+        if (added) {
+            cache.other_train_stop_groups.emplace_back();
+            cache.other_train_stop_groups.back().train_key = train_key;
+        }
+        return cache.other_train_stop_groups[entry->second];
+    };
     cache.other_train_rows.reserve(model_.other_trains.size());
     for (size_t row_index = 0; row_index < model_.other_trains.size(); ++row_index) {
         const TableRow& row = model_.other_trains[row_index];
@@ -202,10 +209,7 @@ void App::ensure_table_cache() {
         cached.cells[0] = std::to_string(row_index + 1);
         cached.cells[k_other_train_distance_column] = table_cell(row, "distance");
         cached.cells[2] = table_cell(row, "trainKey");
-        std::string normalized_train_key = normalize_train_lookup_key(cached.cells[2]);
-        if (seen_definition_train_keys.insert(normalized_train_key).second) {
-            definition_train_keys.emplace_back(std::move(normalized_train_key), cached.cells[2]);
-        }
+        train_group(cached.cells[2]).has_definition = true;
         cached.cells[k_other_train_file_path_column] = table_cell(row, "filePath");
         cached.cells[4] = table_cell(row, "trackKey");
         cached.cells[5] = table_cell(row, "direction");
@@ -224,15 +228,11 @@ void App::ensure_table_cache() {
                           k_other_train_stop_columns[k_other_train_stop_distance_column].header);
     expand_width_for_text(cache.other_train_stop_file_path_width,
                           k_other_train_stop_columns[k_other_train_stop_file_path_column].header);
-    std::vector<CachedOtherTrainStopGroup> stop_groups;
-    std::unordered_map<std::string, size_t> stop_group_index_by_train_key;
     cache.other_train_stop_rows.reserve(model_.other_train_stops.size());
-    std::unordered_map<std::string, std::string> enable_time_by_train_key;
-    enable_time_by_train_key.reserve(model_.other_train_enables.size());
     for (const TableRow& row : model_.other_train_enables) {
-        enable_time_by_train_key.emplace(
-            normalize_train_lookup_key(table_cell(row, "trainKey")),
-            table_cell(row, "time"));
+        auto& enable = train_group(table_cell(row, "trainKey")).enable.emplace();
+        copy_table_row_metadata(row, enable);
+        enable.cells = {table_cell(row, "time"), table_cell(row, "distance")};
     }
     for (size_t row_index = 0; row_index < model_.other_train_stops.size(); ++row_index) {
         const TableRow& row = model_.other_train_stops[row_index];
@@ -241,21 +241,9 @@ void App::ensure_table_cache() {
         cached.cells.resize(IM_ARRAYSIZE(k_other_train_stop_columns));
         cached.cells[k_other_train_stop_distance_column] = table_cell(row, "distance");
         cached.cells[2] = table_cell(row, "trainKey");
-        std::string normalized_train_key = normalize_train_lookup_key(cached.cells[2]);
-        auto group_it = stop_group_index_by_train_key.find(normalized_train_key);
-        if (group_it == stop_group_index_by_train_key.end()) {
-            const size_t group_index = stop_groups.size();
-            CachedOtherTrainStopGroup group;
-            group.train_key = cached.cells[2];
-            const auto enable = enable_time_by_train_key.find(normalized_train_key);
-            if (enable != enable_time_by_train_key.end() && !enable->second.empty()) {
-                group.enable_time = enable->second;
-            }
-            stop_groups.push_back(std::move(group));
-            group_it = stop_group_index_by_train_key.emplace(std::move(normalized_train_key), group_index).first;
-        }
-        cached.cells[0] = std::to_string(stop_groups[group_it->second].row_indices.size() + 1);
-        stop_groups[group_it->second].row_indices.push_back(row_index);
+        auto& group = train_group(cached.cells[2]);
+        cached.cells[0] = std::to_string(group.row_indices.size() + 1);
+        group.row_indices.push_back(row_index);
         cached.cells[3] = table_cell(row, "decelerate");
         cached.cells[4] = table_cell(row, "stopTime");
         cached.cells[5] = table_cell(row, "accelerate");
@@ -268,17 +256,6 @@ void App::ensure_table_cache() {
         expand_width_for_text(cache.other_train_stop_file_path_width,
                               cached.cells[k_other_train_stop_file_path_column]);
         cache.other_train_stop_rows.push_back(std::move(cached));
-    }
-    cache.other_train_stop_groups.reserve(stop_groups.size());
-    for (const auto& definition_key : definition_train_keys) {
-        const auto group_it = stop_group_index_by_train_key.find(definition_key.first);
-        if (group_it == stop_group_index_by_train_key.end()) continue;
-        auto& group = stop_groups[group_it->second];
-        group.train_key = definition_key.second;
-        cache.other_train_stop_groups.push_back(std::exchange(group, {}));
-    }
-    for (auto& group : stop_groups) {
-        if (!group.row_indices.empty()) cache.other_train_stop_groups.push_back(std::move(group));
     }
 
     auto append_section_rows = [&](const std::vector<TableRow>& rows,

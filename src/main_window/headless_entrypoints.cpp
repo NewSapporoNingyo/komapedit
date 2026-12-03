@@ -1492,6 +1492,134 @@ int App::run_debug_headless_new_element_edit(
             app.new_element_wizard_ = NewElementWizardState{};
         }
 
+        {
+            const auto require = [&](bool condition, const char* stage) {
+                if (!check(stage, condition)) throw std::runtime_error(stage);
+            };
+            const auto directory = std::filesystem::temp_directory_path() /
+                ("komapedit-other-train-" + std::to_string(GetCurrentProcessId()) + "-" +
+                 std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+            require(std::filesystem::create_directory(directory), "other_train_fixture_created");
+            struct FixtureCleanup {
+                std::filesystem::path directory;
+                ~FixtureCleanup() {
+                    std::error_code error;
+                    std::filesystem::remove(directory / "map.txt", error);
+                    std::filesystem::remove(directory / "train.txt", error);
+                    std::filesystem::remove(directory, error);
+                }
+            } cleanup{directory};
+            const auto map_path = directory / "map.txt";
+            const std::string path = wide_to_utf8(map_path.wstring());
+            const std::string bytes = "BveTs Map 2.02:utf-8\r\n0; Curve.SetGauge(1.067);\r\n"
+                "Train['reverse'].Load('train.txt','0',-1);\r\n"
+                "Train.Add('idle','train.txt','0',1);\r\n"
+                "100; Train['reverse'].Enable('8:13:30');\r\n"
+                "125; Train['reverse'].Stop(2,60,2,70);\r\n"
+                "200; Train['reverse'].Stop(2,0,2,65);\r\n"
+                "250; Beacon.Put(1,0,0);\r\n400;\r\n";
+            std::string error;
+            require(create_utf8_bve_file_exclusive(map_path, bytes, error) &&
+                create_utf8_bve_file_exclusive(directory / "train.txt",
+                                               "BveTs Train 1.01:utf-8\r\n", error),
+                "other_train_fixture_sources");
+            LoadResult preview = load_map_worker(path, 25.0, false, 0.0, 0.0, 25.0, {});
+            LoadResult metadata = load_map_worker(path, 25.0, false, 0.0, 0.0, 25.0,
+                                                   LoadModelOptions{true});
+            require(preview.ok && metadata.ok, "other_train_two_stage_load");
+            struct RestoreAppOwner {
+                App* previous = g_app;
+                ~RestoreAppOwner() { g_app = previous; }
+            } restore_app_owner;
+            App train(nullptr, settings, 1.0f, false, false);
+            train.adopt_headless_map(preview, 25.0);
+            train.apply_edit_metadata_result(std::move(metadata));
+            require(train.edit_registry_loaded_ && train.model_.other_train_enables.size() == 1 &&
+                train.model_.other_train_stops.size() == 2 &&
+                !train.model_.other_train_enables[0].edit_id.empty() &&
+                !train.model_.other_train_stops[0].edit_id.empty(), "other_train_metadata_merged");
+            train.enable_live_map_edits();
+            const auto drain = [&] {
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+                while (train.map_edit_queue_busy() && !train.blocked_map_edit_ &&
+                       std::chrono::steady_clock::now() < deadline) {
+                    train.poll_map_edit_queue();
+                    if (train.map_edit_future_.valid()) {
+                        train.map_edit_future_.wait_for(std::chrono::milliseconds(2));
+                    }
+                }
+                train.process_pending_element_inspector();
+                return !train.map_edit_queue_busy();
+            };
+            const std::string enable_id = train.model_.other_train_enables[0].edit_id;
+            const std::string stop_id = train.model_.other_train_stops[0].edit_id;
+            require(train.open_element_inspector(enable_id, "otherTrain.enable") &&
+                find_inspector_field(train.inspector_, "trainKey")->read_only &&
+                set_field(train.inspector_, "time", "29611.5"), "other_train_enable_inspector");
+            train.apply_inspector_changes();
+            require(train.map_edit_queue_busy() && drain() &&
+                table_cell_number(train.model_.other_train_enables[0], "time") == 29611.5,
+                "other_train_enable_queue_publishes");
+
+            train.locate_other_train_stop_row_on_plan(0);
+            train.locate_other_train_stop_row_in_list(0);
+            require(train.open_element_inspector(stop_id, "otherTrain.stop") &&
+                set_field(train.inspector_, "distance", "250") &&
+                set_field(train.inspector_, "stopTime", "61"), "other_train_stop_inspector");
+            train.apply_inspector_changes();
+            require(train.map_edit_queue_busy() && drain(), "other_train_stop_queue_publishes");
+            require(train.model_.other_train_stops.size() == 2 &&
+                train.model_.other_train_stops[1].edit_id == stop_id &&
+                train.plan_marker_selection_.matches(PlanMarkerKind::OtherTrainStop, 1) &&
+                train.other_train_stop_list_highlight_row_ == 1 &&
+                train.other_train_stop_marker_cache_[1] &&
+                train.other_train_stop_marker_cache_[1]->edit_id == stop_id &&
+                train.other_train_path_cache_.size() == 1 &&
+                train.other_train_path_cache_[0].reverse_direction &&
+                train.other_train_path_cache_[0].d_max == 250, "other_train_stop_queue_relinks");
+            train.request_map_history_action(MapEditAction::Undo);
+            require(drain() && train.model_.other_train_stops[0].edit_id == stop_id &&
+                train.other_train_path_cache_[0].d_max == 200, "other_train_undo");
+            train.request_map_history_action(MapEditAction::Redo);
+            require(drain() && train.model_.other_train_stops[1].edit_id == stop_id &&
+                train.other_train_path_cache_[0].d_max == 250, "other_train_redo");
+
+            train.ensure_table_cache();
+            const auto& groups = train.table_cache_.other_train_stop_groups;
+            require(groups.size() == 2 && groups[0].enable &&
+                groups[0].enable->edit_id == enable_id && groups[1].train_key == "idle" &&
+                !groups[1].enable && groups[1].row_indices.empty(), "other_train_empty_group");
+            require(train.open_new_element_wizard_for_template("other_train.enable", "idle"),
+                "other_train_enable_wizard");
+            auto& wizard = train.new_element_wizard_;
+            wizard.target_file_path = path;
+            require(set_field(wizard.form, "distance", "100") &&
+                set_field(wizard.form, "time", "9:15:00") &&
+                train.apply_new_element_insert() && drain() &&
+                train.model_.other_train_enables.size() == 2, "other_train_wizard_enables_idle");
+            require(train.open_new_element_wizard_for_template("other_train.stop", "idle"),
+                "other_train_stop_wizard");
+            wizard.target_file_path = path;
+            require(set_field(wizard.form, "distance", "200") &&
+                set_field(wizard.form, "decelerate", "2") &&
+                set_field(wizard.form, "stopTime", "0") &&
+                set_field(wizard.form, "accelerate", "1.5") &&
+                set_field(wizard.form, "speed", "45") &&
+                train.apply_new_element_insert() && drain() &&
+                train.model_.other_train_stops.size() == 3, "other_train_wizard_adds_stop");
+            train.request_element_delete(stop_id, "otherTrain.stop");
+            require(train.pending_delete_request_.has_value() &&
+                train.model_.other_train_stops.size() == 3, "other_train_stop_delete_deferred");
+            train.process_pending_element_delete();
+            require(drain() && train.model_.other_train_stops.size() == 2,
+                "other_train_stop_delete_applied");
+            train.request_map_history_action(MapEditAction::Revert);
+            require(drain() && train.pending_edit_changes_.empty() &&
+                train.model_.other_train_enables.size() == 1 &&
+                train.model_.other_train_stops.size() == 2 &&
+                read_source_bytes(path) == bytes, "other_train_revert_all");
+        }
+
         // Save the same mixed Inspector edits only inside an owned fixture.
         for (const bool insert_first : {true, false}) {
             for (const bool revert_x : {false, true}) {

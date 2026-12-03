@@ -238,7 +238,7 @@
 - **地图布景（PutBetween）**：显示 `Structure.PutBetween`，用于查看两条轨道之间的变形布景。
 - **布景模型**：显示 structureKey 和模型路径。右键 key 可预览模型或把该 key 填入已打开且类型匹配的新建元素向导。
 - **连续布景**：将同名 `Repeater.Begin`/`Begin0`/`End` 显示为区间，可定位起点、终点或变化点。属性窗口用于调整各段参数、模型顺序和结束里程，具体操作见第 10 节。
-- **他列车**：显示他列车定义、停止位置和只读的 `Train.Enable` 时间。可逐条控制路径显示，并把停止位置定位到平面图。
+- **他列车列表**按列车显示启用时间、触发里程和停止点。开启编辑模式后，用「属性/编辑」修改已有启用，用「新增启用」为缺少启用的列车创建语句。时间可输入 `08:13:30` 一类的时刻或从零点起算的秒数。用「新增停止点」创建停止点，右键点击表格或平面图中的停止点即可编辑。已有语句的列车键只读。定义表中的复选框控制各列车的路径显示，停止点菜单可在表格与平面图之间定位。
 
 #### 轨道几何、信号与闭塞
 
@@ -527,6 +527,8 @@ PowerShell 通过 `$LASTEXITCODE` 提供退出码，命令提示符通过 `%ERRO
 | 修改加权候选 | `scenario candidate set route 0 --path Alternate.txt --weight 2.5` |
 
 `element kinds` 列出可新增的类型和语句形式。用多个 `--field NAME=VALUE` 指定参数，用 `--target-file PATH` 指定 Include 源文件或列表，用 `--before ID` 在指定资源行前插入。把关联操作写成 UTF-8 文件，每行一条 `element` 或 `resource` 编辑命令，再用 `edit batch FILE` 将它们作为一个事务应用。同时插入 Repeater Begin 和 End 时，两条命令使用同一个 `--pair` 值。遇到里程选址提示时，用报告中的 `--resolution-key`、`--boundary` 及对应表达式或确认选项重试。将 Put 或 Begin 改为零偏移形式时，指定目标方法，原偏移非零时附加 `--confirm-offset-loss`。简式 `Signal.Put` 用 `--field form=full --confirm-signal-full` 转为完整式。已有 `null` 限速可以读取，修改其它参数时保留原值。新限速值采用数字。
+
+用 `element list --kind otherTrain.enable` 或 `element list --kind otherTrain.stop` 查询编辑 ID。新增时填写 `trainKey` 和 `distance`。启用的 `time` 接受时刻或秒数。停止点的 `decelerate` 和 `accelerate` 单位为 km/h/s，`stopTime` 单位为秒，`speed` 单位为 km/h。用 `element set ID` 修改已有语句的里程和参数。
 
 会话中的地图和资源编辑在内存应用，Scenario 使用独立草稿。用 `save map` 一起保存地图和资源列表，用 `revert map` 恢复两者的保存状态。Scenario 草稿用 `save scenario` 保存，或用 `revert scenario` 还原。可在 `open`、`reload`、`scenario select` 或 `exit` 时加 `--discard` 丢弃待保存修改。单次编辑命令默认输出校验报告或草稿，加 `--save` 提交。保存时会校验磁盘源文件哈希。`scenario candidate add` 和 `delete` 保留候选顺序，`set --implicit-weight` 恢复默认权重 `1`。当前 Route 路径的修改保存后会重开地图。保存当前 Route 的变更前，先保存或还原地图修改。
 

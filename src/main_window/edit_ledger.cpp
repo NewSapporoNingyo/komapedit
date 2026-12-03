@@ -1480,8 +1480,10 @@ App::PreparedMapEdit App::prepare_map_edit(KvEditReplay* replay,
         timing.finish();
         const bool signal = refresh.kinds.count("signal.aspect") != 0;
         const bool messages = refresh.kinds.count("creator.message") != 0;
+        const bool train_enables = refresh.kinds.count("otherTrain.enable") != 0;
+        const bool train_stops = refresh.kinds.count("otherTrain.stop") != 0;
         if (candidate && (refresh.full || refresh.alignment || refresh.repeater_links ||
-                          signal || messages)) {
+                          signal || messages || train_enables || train_stops)) {
             GuiTiming::Stage prepare(kme::timing::GuiStage::SnapshotGet);
             KvMapSnapshot snapshot{};
             if (!kv_get_map_snapshot(candidate, KV_MAP_SNAPSHOT_VERSION, &snapshot, sizeof(snapshot))) {
@@ -1497,6 +1499,10 @@ App::PreparedMapEdit App::prepare_map_edit(KvEditReplay* replay,
                 if (refresh.repeater_links) result.repeater_rows = hydrate_repeater_rows(snapshot);
                 if (signal) result.signal_aspects = hydrate_signal_aspect_rows(snapshot);
                 if (messages) result.creator_messages = hydrate_creator_message_rows(snapshot);
+                if (train_enables) {
+                    result.other_train_enables = hydrate_other_train_enable_rows(snapshot);
+                }
+                if (train_stops) result.other_train_stops = hydrate_other_train_stop_rows(snapshot);
             }
         }
     } catch (const std::exception& error) {
@@ -1547,6 +1553,7 @@ bool App::publish_map_edit(ActiveMapEdit& edit, PreparedMapEdit& result) {
     };
     const auto uses_projection = [&](const std::string& kind) {
         return refresh.full || kind == "signal.aspect" || kind == "creator.message" ||
+            kind == "otherTrain.enable" || kind == "otherTrain.stop" ||
             kind == "curve" || kind == "gradient" || kind == "otherTrack.change" ||
             (kind == "repeater" && refresh.repeater_links);
     };
@@ -1591,6 +1598,14 @@ bool App::publish_map_edit(ActiveMapEdit& edit, PreparedMapEdit& result) {
     }
 
     timing.next(kme::timing::GuiStage::PreviewHydration);
+    const bool train_enables = refresh.kinds.count("otherTrain.enable") != 0;
+    const bool train_stops = refresh.kinds.count("otherTrain.stop") != 0;
+    const bool replace_train_stops = refresh.full || train_stops;
+    const int previous_train_scroll = other_train_stop_list_scroll_row_;
+    const int previous_train_highlight = other_train_stop_list_highlight_row_;
+    const PlanMarkerSelection previous_plan_selection = plan_marker_selection_;
+    std::vector<TableRow> previous_train_stops;
+    if (replace_train_stops) previous_train_stops = std::move(model_.other_train_stops);
     if (result.model) {
         MapModel& refreshed = *result.model;
         std::map<std::string, const OtherTrack*> previous_tracks;
@@ -1622,10 +1637,14 @@ bool App::publish_map_edit(ActiveMapEdit& edit, PreparedMapEdit& result) {
             std::copy(std::begin(refreshed.cp_arb), std::end(refreshed.cp_arb), std::begin(model_.cp_arb));
             if (refresh.kinds.count("signal.aspect")) model_.signal_aspects = std::move(refreshed.signal_aspects);
             if (refresh.kinds.count("creator.message")) model_.creator_messages = std::move(refreshed.creator_messages);
+            if (train_enables) model_.other_train_enables = std::move(refreshed.other_train_enables);
+            if (train_stops) model_.other_train_stops = std::move(refreshed.other_train_stops);
         }
     } else {
         if (result.signal_aspects) model_.signal_aspects = std::move(*result.signal_aspects);
         if (result.creator_messages) model_.creator_messages = std::move(*result.creator_messages);
+        if (result.other_train_enables) model_.other_train_enables = std::move(*result.other_train_enables);
+        if (result.other_train_stops) model_.other_train_stops = std::move(*result.other_train_stops);
     }
     if (refresh.repeater_links && !refresh.full) {
         const auto previous_rows = std::move(model_.repeaters);
@@ -1675,6 +1694,30 @@ bool App::publish_map_edit(ActiveMapEdit& edit, PreparedMapEdit& result) {
     refresh_pending_edit_counts();
     timing.next(kme::timing::GuiStage::PreviewRefresh);
     refresh_local_preview_after_edits(targets, refresh.full || refresh.alignment);
+    if (train_enables || replace_train_stops) {
+        const auto remap_stop = [&](int index) -> int {
+            if (index < 0 || !replace_train_stops) return index;
+            const size_t old_index = static_cast<size_t>(index);
+            size_t current_index = 0;
+            if (old_index < previous_train_stops.size() &&
+                !previous_train_stops[old_index].edit_id.empty() &&
+                find_row_index_by_edit_id(model_.other_train_stops,
+                                          previous_train_stops[old_index].edit_id, current_index)) {
+                return static_cast<int>(current_index);
+            }
+            return -1;
+        };
+        other_train_stop_list_scroll_row_ = remap_stop(previous_train_scroll);
+        other_train_stop_list_highlight_row_ = remap_stop(previous_train_highlight);
+        if (previous_plan_selection.kind == PlanMarkerKind::OtherTrainStop) {
+            const int index = remap_stop(static_cast<int>(previous_plan_selection.row_index));
+            if (index >= 0) {
+                plan_marker_selection_ = {PlanMarkerKind::OtherTrainStop, static_cast<size_t>(index)};
+            } else {
+                plan_marker_selection_.clear();
+            }
+        }
+    }
     if (pending_edit_changes_.empty()) distance_resolution_choices_.clear();
     if (edit.intent.inspector &&
         (!live_map_edits_ || edit.intent.origin.empty() ||

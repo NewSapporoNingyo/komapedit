@@ -208,6 +208,16 @@ std::string map_snapshot_track_key_text(const KvMapSnapshot& snapshot, const KvV
     return map_snapshot_value_text(snapshot, value);
 }
 
+std::string map_snapshot_train_key_text(const KvMapSnapshot& snapshot, const KvValue& key) {
+    if (key.kind == KV_VALUE_NUMBER) {
+        if (key.number_value >= -0x1p63 && key.number_value < 0x1p63) {
+            return std::to_string(static_cast<std::int64_t>(key.number_value));
+        }
+        return map_snapshot_track_key_text(snapshot, key);
+    }
+    return map_snapshot_value_text(snapshot, key);
+}
+
 void apply_map_row_metadata(TableRow& output, const KvMapSnapshot& snapshot,
                             const KvRowMetadata& metadata) {
     output.edit_id = map_snapshot_string(snapshot, metadata.edit_id);
@@ -717,6 +727,39 @@ void normalize_station_preview_rows(MapModel& model) {
     bind_station_position_edit_ids(model);
 }
 
+std::vector<TableRow> hydrate_other_train_enable_rows(const KvMapSnapshot& snapshot) {
+    std::vector<TableRow> rows;
+    rows.reserve(static_cast<size_t>(snapshot.other_train_enable_count));
+    for (std::uint64_t i = 0; i < snapshot.other_train_enable_count; ++i) {
+        const KvOtherTrainEnableRow& input = snapshot.other_train_enables[i];
+        TableRow row;
+        put_map_common_event_cells(row, snapshot, input);
+        row.cells["trainKey"] = map_snapshot_train_key_text(snapshot, input.train_key);
+        row.cells["time"] = map_snapshot_value_text(snapshot, input.time);
+        apply_map_row_metadata(row, snapshot, input.metadata);
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
+std::vector<TableRow> hydrate_other_train_stop_rows(const KvMapSnapshot& snapshot) {
+    std::vector<TableRow> rows;
+    rows.reserve(static_cast<size_t>(snapshot.other_train_stop_count));
+    for (std::uint64_t i = 0; i < snapshot.other_train_stop_count; ++i) {
+        const KvOtherTrainStopRow& input = snapshot.other_train_stops[i];
+        TableRow row;
+        put_map_common_event_cells(row, snapshot, input);
+        row.cells["trainKey"] = map_snapshot_train_key_text(snapshot, input.train_key);
+        row.cells["decelerate"] = map_snapshot_value_text(snapshot, input.decelerate);
+        row.cells["stopTime"] = map_snapshot_value_text(snapshot, input.stop_time);
+        row.cells["accelerate"] = map_snapshot_value_text(snapshot, input.accelerate);
+        row.cells["speed"] = map_snapshot_value_text(snapshot, input.speed);
+        apply_map_row_metadata(row, snapshot, input.metadata);
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
 MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
                               const std::string& path,
                               double snapshot_call_seconds) {
@@ -1024,7 +1067,7 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
         TableRow row;
         row.cells["distance"] = format_double(input.distance, 6);
         row.cells["method"] = map_snapshot_string(snapshot, input.method);
-        row.cells["trainKey"] = map_snapshot_value_text(snapshot, input.train_key);
+        row.cells["trainKey"] = map_snapshot_train_key_text(snapshot, input.train_key);
         row.cells["filePath"] = map_snapshot_value_text(snapshot, input.load_file_path);
         row.cells["resolvedFilePath"] = map_snapshot_string(snapshot, input.resolved_file_path);
         row.cells["trackKey"] = map_snapshot_track_key_text(snapshot, input.track_key);
@@ -1034,30 +1077,8 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
         apply_map_row_metadata(row, snapshot, input.metadata);
         model.other_trains.push_back(std::move(row));
     }
-    model.other_train_enables.reserve(
-        static_cast<size_t>(snapshot.other_train_enable_count));
-    for (std::uint64_t i = 0; i < snapshot.other_train_enable_count; ++i) {
-        const KvOtherTrainEnableRow& input = snapshot.other_train_enables[i];
-        TableRow row;
-        put_map_common_event_cells(row, snapshot, input);
-        row.cells["trainKey"] = map_snapshot_value_text(snapshot, input.train_key);
-        row.cells["time"] = map_snapshot_value_text(snapshot, input.time);
-        apply_map_row_metadata(row, snapshot, input.metadata);
-        model.other_train_enables.push_back(std::move(row));
-    }
-    model.other_train_stops.reserve(static_cast<size_t>(snapshot.other_train_stop_count));
-    for (std::uint64_t i = 0; i < snapshot.other_train_stop_count; ++i) {
-        const KvOtherTrainStopRow& input = snapshot.other_train_stops[i];
-        TableRow row;
-        put_map_common_event_cells(row, snapshot, input);
-        row.cells["trainKey"] = map_snapshot_value_text(snapshot, input.train_key);
-        row.cells["decelerate"] = map_snapshot_value_text(snapshot, input.decelerate);
-        row.cells["stopTime"] = map_snapshot_value_text(snapshot, input.stop_time);
-        row.cells["accelerate"] = map_snapshot_value_text(snapshot, input.accelerate);
-        row.cells["speed"] = map_snapshot_value_text(snapshot, input.speed);
-        apply_map_row_metadata(row, snapshot, input.metadata);
-        model.other_train_stops.push_back(std::move(row));
-    }
+    model.other_train_enables = hydrate_other_train_enable_rows(snapshot);
+    model.other_train_stops = hydrate_other_train_stop_rows(snapshot);
     auto add_referenced_keys = [&](const KvReferencedKeyRow* inputs, std::uint64_t count,
                                    std::vector<TableRow>& output) {
         output.reserve(static_cast<size_t>(count));

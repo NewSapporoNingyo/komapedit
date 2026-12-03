@@ -392,12 +392,14 @@ Value track_key_from_display_text(const std::string& text) {
     return Value::str(trimmed);
 }
 
-Value pretrain_time_from_edit_text(const std::string& text) {
-    const std::string input = trim_field_copy(text);
+Value time_from_edit_text(const std::string& text, const char* field_name,
+                         bool pad_single_digit_hour) {
+    std::string input = trim_field_copy(text);
     double seconds = 0.0;
     if (parse_trimmed_finite_number(input, seconds)) {
         return Value::num(seconds);
     }
+    if (pad_single_digit_hour && input.find(':') == 1) input.insert(input.begin(), '0');
     const size_t colon = input.find(':');
     // Hours may exceed one day. Keep the clock form as a string instead of
     // normalizing it to seconds or imposing an undocumented 24-hour limit.
@@ -410,8 +412,8 @@ Value pretrain_time_from_edit_text(const std::string& text) {
     if (clock && input[colon + 1] <= '5' && input[colon + 4] <= '5') {
         return Value::str(input);
     }
-    throw std::runtime_error(
-        "PreTrain.Pass passTime requires hh:mm:ss (without quotes) or finite seconds");
+    throw std::runtime_error(std::string(field_name) +
+        " requires hh:mm:ss (without quotes) or finite seconds");
 }
 
 const Value& arg_or_null(const std::vector<Value>& values, size_t index) {

@@ -408,10 +408,36 @@ void write_pretrain(SemanticWriter& out, const KvMapSnapshot& snapshot,
     field(out, "distance", changed_number(change, "distance", row.distance));
     out.label("passTime");
     if (const std::string* input = changed_field(change, "passTime")) {
-        out.value(pretrain_time_from_edit_text(*input));
+        out.value(time_from_edit_text(*input, "PreTrain.Pass passTime"));
     } else {
         out.value(snapshot, row.pass_time);
     }
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
+}
+
+void write_other_train_enable(SemanticWriter& out, const KvMapSnapshot& snapshot,
+                              const KvOtherTrainEnableRow& row,
+                              const MapEditChange* change = nullptr) {
+    field(out, "distance", changed_number(change, "distance", row.distance));
+    changed_value(out, snapshot, change, "trainKey", row.train_key);
+    out.label("time");
+    if (const std::string* input = changed_field(change, "time")) {
+        out.value(time_from_edit_text(*input, "Train.Enable time", true));
+    } else {
+        out.value(snapshot, row.time);
+    }
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
+}
+
+void write_other_train_stop(SemanticWriter& out, const KvMapSnapshot& snapshot,
+                            const KvOtherTrainStopRow& row,
+                            const MapEditChange* change = nullptr) {
+    field(out, "distance", changed_number(change, "distance", row.distance));
+    changed_value(out, snapshot, change, "trainKey", row.train_key);
+    changed_required_number_value(out, snapshot, change, "decelerate", row.decelerate);
+    changed_required_number_value(out, snapshot, change, "stopTime", row.stop_time);
+    changed_required_number_value(out, snapshot, change, "accelerate", row.accelerate);
+    changed_required_number_value(out, snapshot, change, "speed", row.speed);
     field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
 }
 
@@ -860,6 +886,10 @@ void reject_unknown_target_fields(const SemanticElementSnapshot& target,
         allowed = {"distance", "type", "section", "sendData"};
     } else if (target.row_kind == "preTrain.pass") {
         allowed = {"distance", "passTime"};
+    } else if (target.row_kind == "otherTrain.enable") {
+        allowed = {"distance", "time"};
+    } else if (target.row_kind == "otherTrain.stop") {
+        allowed = {"distance", "decelerate", "stopTime", "accelerate", "speed"};
     } else if (target.row_kind == "mapSound.play") {
         allowed = {"distance", "soundKey"};
     } else if (target.row_kind == "mapSound3D.put") {
@@ -1172,23 +1202,14 @@ SemanticMapSnapshot build_semantic_map_snapshot(MapContext& ctx) {
         const KvOtherTrainEnableRow& row = snapshot.other_train_enables[i];
         emit_element(output, full, snapshot, row.metadata, "otherTrain.enable", "otherTrain.enable",
                      static_cast<size_t>(i), [&](SemanticWriter& out) {
-            field(out, "distance", row.distance);
-            field(out, snapshot, "trainKey", row.train_key);
-            field(out, snapshot, "time", row.time);
-            field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
+            write_other_train_enable(out, snapshot, row);
         });
     }
     for (std::uint64_t i = 0; i < snapshot.other_train_stop_count; ++i) {
         const KvOtherTrainStopRow& row = snapshot.other_train_stops[i];
         emit_element(output, full, snapshot, row.metadata, "otherTrain.stop", "otherTrain.stop",
                      static_cast<size_t>(i), [&](SemanticWriter& out) {
-            field(out, "distance", row.distance);
-            field(out, snapshot, "trainKey", row.train_key);
-            field(out, snapshot, "decelerate", row.decelerate);
-            field(out, snapshot, "stopTime", row.stop_time);
-            field(out, snapshot, "accelerate", row.accelerate);
-            field(out, snapshot, "speed", row.speed);
-            field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
+            write_other_train_stop(out, snapshot, row);
         });
     }
     auto emit_sections = [&](const KvSectionRow* rows, std::uint64_t count,
@@ -1459,6 +1480,12 @@ std::string expected_target_semantic(MapContext& ctx,
         write(snapshot.beacons, snapshot.beacon_count, write_beacon);
     } else if (target.row_kind == "preTrain.pass") {
         write(snapshot.pretrains, snapshot.pretrain_count, write_pretrain);
+    } else if (target.row_kind == "otherTrain.enable") {
+        write(snapshot.other_train_enables, snapshot.other_train_enable_count,
+              write_other_train_enable);
+    } else if (target.row_kind == "otherTrain.stop") {
+        write(snapshot.other_train_stops, snapshot.other_train_stop_count,
+              write_other_train_stop);
     } else if (target.row_kind == "mapSound.play") {
         write(snapshot.map_sounds, snapshot.map_sound_count, write_map_sound);
     } else if (target.row_kind == "mapSound3D.put") {
@@ -1747,6 +1774,14 @@ std::string expected_insert_semantic(MapContext& ctx,
         KvPreTrainRow row{};
         path_row(row);
         write_pretrain(out, fake.snapshot, row, &change);
+    } else if (row_kind == "otherTrain.enable") {
+        KvOtherTrainEnableRow row{};
+        path_row(row);
+        write_other_train_enable(out, fake.snapshot, row, &change);
+    } else if (row_kind == "otherTrain.stop") {
+        KvOtherTrainStopRow row{};
+        path_row(row);
+        write_other_train_stop(out, fake.snapshot, row, &change);
     } else if (row_kind == "mapSound.play") {
         KvMapSoundRow row{};
         path_row(row);

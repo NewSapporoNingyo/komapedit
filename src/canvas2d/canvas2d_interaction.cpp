@@ -318,6 +318,7 @@ std::vector<PlanContextMenuEntry> App::collect_plan_context_entries(
             case PlanMarkerKind::Section: return std::string("section.begin");
             case PlanMarkerKind::Beacon: return std::string("beacon.put");
             case PlanMarkerKind::PreTrain: return std::string("preTrain.pass");
+            case PlanMarkerKind::OtherTrainStop: return std::string("otherTrain.stop");
             case PlanMarkerKind::Irregularity: return std::string("irregularity.change");
             case PlanMarkerKind::MapSound: return std::string("mapSound.play");
             case PlanMarkerKind::MapSound3D: return std::string("mapSound3D.put");
@@ -416,7 +417,7 @@ std::vector<PlanContextMenuEntry> App::collect_plan_context_entries(
     add_plan_markers(data.draw_distance_markers, PlanMarkerKind::DrawDistance);
     for (const PlanOtherTrainStopMarker& marker : data.other_train_stop_markers) {
         add_candidate(PlanMarkerKind::OtherTrainStop, marker.row_index, marker.x, marker.y,
-                      marker.edit_id, std::string{});
+                      marker.edit_id, "otherTrain.stop");
     }
     add_plan_markers(data.section_markers, PlanMarkerKind::Section);
     add_plan_markers(data.signal_markers, PlanMarkerKind::Signal);
@@ -586,7 +587,19 @@ void App::render_plan_marker_context_menu(
                     other_train_stop_marker_cache_[entry.row_index].has_value();
                 ImGui::BeginDisabled(!can_locate);
                 if (ImGui::MenuItem(tr("menu.locate_in_other_train_stop_list").c_str())) {
-                    locate_other_train_stop_row_in_list(entry.row_index);
+                    size_t row_index = entry.row_index;
+                    if (entry.edit_id.empty() ||
+                        find_row_index_by_edit_id(model_.other_train_stops, entry.edit_id, row_index)) {
+                        locate_other_train_stop_row_in_list(row_index);
+                    }
+                }
+                ImGui::EndDisabled();
+                ImGui::BeginDisabled(!can_edit);
+                if (ImGui::MenuItem(tr("dialog.element_properties").c_str())) {
+                    request_element_inspector(entry.edit_id, "otherTrain.stop");
+                }
+                if (ImGui::MenuItem(tr("button.delete").c_str())) {
+                    request_element_delete(entry.edit_id, "otherTrain.stop");
                 }
                 ImGui::EndDisabled();
                 break;

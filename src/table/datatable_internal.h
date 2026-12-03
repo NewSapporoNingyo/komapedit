@@ -47,7 +47,6 @@ private:
     bool drawing_;
 };
 
-std::string normalize_train_lookup_key(const std::string& key);
 float scroll_x_table_height_for_rows(int row_count);
 bool render_file_path_cell_with_context(
     const std::string& display_text, const std::string& open_path,

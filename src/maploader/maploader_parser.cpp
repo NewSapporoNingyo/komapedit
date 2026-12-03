@@ -2038,7 +2038,7 @@ private:
             row.file_path = ctx_.current_file_path;
             row.order = ctx_.next_parse_order();
             row.source = diagnostic_source(current_statement_start_, "train.enable");
-            attach_active_noneditable_ref(ctx_, row);
+            attach_active_edit_ref(ctx_, row);
             ctx_.other_train_enables.push_back(std::move(row));
         } else {
             OtherTrainStop row;
@@ -2050,7 +2050,7 @@ private:
             row.speed = a[4];
             row.file_path = ctx_.current_file_path;
             row.order = ctx_.next_parse_order();
-            attach_active_noneditable_ref(ctx_, row);
+            attach_active_edit_ref(ctx_, row);
             ctx_.other_train_stops.push_back(std::move(row));
         }
     }

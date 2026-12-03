@@ -74,7 +74,8 @@
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 bool App::render_map_element_field_control(MapElementEditFieldState& field,
-                                           float width) {
+                                           float width,
+                                           std::string_view row_kind) {
     ImGui::SetNextItemWidth(width);
     const MapElementNumericChoiceSet options =
         map_element_numeric_choices(field.numeric_constraint);
@@ -154,6 +155,20 @@ bool App::render_map_element_field_control(MapElementEditFieldState& field,
     case MapElementKeySource::SignalAspect:
         render_table_options(model_.signal_aspects, "signalAspectKey");
         break;
+    case MapElementKeySource::Train: {
+        std::set<std::string> seen;
+        if (row_kind == "otherTrain.enable") {
+            for (const TableRow& row : model_.other_train_enables) {
+                seen.insert(normalize_train_lookup_key(table_cell(row, "trainKey")));
+            }
+        }
+        for (const TableRow& row : model_.other_trains) {
+            const std::string& candidate = table_cell(row, "trainKey");
+            const std::string key = normalize_train_lookup_key(candidate);
+            if (!key.empty() && seen.insert(key).second) select_option(candidate, candidate);
+        }
+        break;
+    }
     case MapElementKeySource::Track: {
         static const std::array<std::string, 3> k_own_track_keys = {
             "0", "''", "'0'"
@@ -252,7 +267,8 @@ void App::render_map_element_field_inputs(
             std::max(160.0f, ImGui::GetContentRegionAvail().x * 0.55f);
         ImGui::BeginDisabled(field.read_only || field.disabled);
         const std::string previous_value = edit_field_buffer_text(field);
-        const bool input_changed = render_map_element_field_control(field, input_width);
+        const bool input_changed = render_map_element_field_control(
+            field, input_width, inspector.row_kind);
         const bool active_text = field.key_source == MapElementKeySource::None &&
             map_element_numeric_choices(field.numeric_constraint).count == 0 && ImGui::IsItemActive();
         ImGui::EndDisabled();
@@ -277,8 +293,10 @@ void App::render_map_element_field_inputs(
                 stage_inspector_hot_edit();
             }
         }
-        if (inspector.row_kind == "preTrain.pass" && field.key == "passTime" &&
-            ImGui::IsItemHovered()) {
+        const bool clock_field =
+            (inspector.row_kind == "preTrain.pass" && field.key == "passTime") ||
+            (inspector.row_kind == "otherTrain.enable" && field.key == "time");
+        if (clock_field && ImGui::IsItemHovered()) {
             const ImVec2 label_size = ImGui::CalcTextSize(field.label.c_str(), nullptr, true);
             const ImVec2 label_min(
                 ImGui::GetItemRectMax().x - label_size.x,

@@ -192,6 +192,10 @@ inline std::string trim_gui_ascii_copy(const std::string& text) {
     return text.substr(first, last - first + 1);
 }
 
+inline std::string normalize_train_lookup_key(const std::string& key) {
+    return ascii_lower(trim_gui_ascii_copy(key));
+}
+
 inline bool is_own_track_lookup_alias(const std::string& normalized_key) {
     for (const char* alias : k_own_track_lookup_aliases) {
         if (normalized_key == alias) return true;
@@ -519,7 +523,8 @@ struct CachedRepeaterRow : CachedTableRow {
 
 struct CachedOtherTrainStopGroup {
     std::string train_key;
-    std::string enable_time = "-";
+    std::optional<CachedTableRow> enable;
+    bool has_definition = false;
     std::vector<size_t> row_indices;
 };
 
@@ -727,7 +732,7 @@ struct EditMetadataTableRows {
     bool editable = true;
 };
 
-inline constexpr std::array<EditMetadataTableRows, 38> k_edit_metadata_table_rows = {{
+inline constexpr std::array<EditMetadataTableRows, 39> k_edit_metadata_table_rows = {{
     {"curve", &MapModel::curve_rows},
     {"gradient", &MapModel::gradient_rows},
     {"otherTrack.change", &MapModel::other_track_changes},
@@ -737,7 +742,8 @@ inline constexpr std::array<EditMetadataTableRows, 38> k_edit_metadata_table_row
     {"structure.between", &MapModel::structures_between},
     {"structure.model", &MapModel::structure_models},
     {"otherTrain.definition", &MapModel::other_trains, false},
-    {"otherTrain.stop", &MapModel::other_train_stops, false},
+    {"otherTrain.enable", &MapModel::other_train_enables},
+    {"otherTrain.stop", &MapModel::other_train_stops},
     {"otherTrain.structureKey", &MapModel::other_train_structure_keys, false},
     {"otherTrain.sound3DKey", &MapModel::other_train_sound_3d_keys, false},
     {"signal.aspect", &MapModel::signal_aspects},
@@ -1237,6 +1243,7 @@ enum class NewElementTemplateCategory {
     Station,
     TrackGeometry,
     OtherTrack,
+    OtherTrain,
     Signal,
     Sound,
     Effects,
@@ -1263,6 +1270,7 @@ enum class MapElementKeySource {
     Sound,
     Sound3D,
     SignalAspect,
+    Train,
 };
 
 struct MapElementEditFieldState {
@@ -2219,6 +2227,8 @@ private:
         std::vector<TableRow> repeater_rows;
         std::optional<std::vector<TableRow>> signal_aspects;
         std::optional<std::vector<TableRow>> creator_messages;
+        std::optional<std::vector<TableRow>> other_train_enables;
+        std::optional<std::vector<TableRow>> other_train_stops;
         std::vector<std::string> logs;
         std::string error;
     };
@@ -2827,7 +2837,8 @@ private:
     std::string current_document_entry_path() const;
     void render_element_inspector();
     bool render_map_element_field_control(MapElementEditFieldState& field,
-                                          float width);
+                                          float width,
+                                          std::string_view row_kind = {});
     void render_map_element_field_inputs(
         MapElementInspectorState& inspector,
         bool render_optional_insertion_argument_toggles = false);
@@ -2835,7 +2846,8 @@ private:
     void render_section_values_edit_ui(MapElementInspectorState& inspector);
     void render_new_element_wizard();
     void open_new_element_wizard(std::optional<double> distance_prefill = std::nullopt);
-    bool open_new_element_wizard_for_template(std::string_view template_id);
+    bool open_new_element_wizard_for_template(std::string_view template_id,
+                                              std::string_view train_key = {});
     void render_new_file_wizard();
     void open_new_file_wizard(std::optional<NewFileKind> template_kind = std::nullopt);
     bool can_use_resource_key_in_new_element_wizard(
@@ -3178,6 +3190,8 @@ bool new_file_resource_list_is_already_referenced(
     NewFileKind kind);
 const char* resource_list_name_translation_key(ResourceListKind kind);
 std::vector<TableRow> hydrate_repeater_rows(const KvMapSnapshot& snapshot);
+std::vector<TableRow> hydrate_other_train_enable_rows(const KvMapSnapshot& snapshot);
+std::vector<TableRow> hydrate_other_train_stop_rows(const KvMapSnapshot& snapshot);
 std::vector<TableRow> hydrate_signal_aspect_rows(const KvMapSnapshot& snapshot);
 void bind_station_position_edit_ids(MapModel& model);
 void rebuild_speed_limit_runtime_cache(MapModel& model);

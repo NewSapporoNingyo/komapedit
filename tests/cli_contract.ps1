@@ -357,6 +357,74 @@ function Test-OrphanTransitions([string] $Root) {
     }
 }
 
+function Test-OtherTrain([string] $Root) {
+    $entry = Join-Path $Root 'other-train route.txt'
+    $events = Join-Path $Root 'train-events.txt'
+    Write-Fixture (Join-Path $Root 'train.txt') @('BveTs Train 1.01:utf-8')
+    Write-Fixture $entry @(
+        'BveTs Map 2.02:utf-8',
+        '0; Curve.SetGauge(1.067);',
+        'Train[''reverse''].Load(''train.txt'',''0'',-1);',
+        'Train.Add(''clock'', ''train.txt'', ''0'', 1);',
+        'Train[''seconds''].Load(''train.txt'',''0'',1);',
+        'include ''train-events.txt'';',
+        '500;'
+    )
+    Write-Fixture $events @(
+        'BveTs Map 2.02:utf-8',
+        '100; Train[''reverse''].Enable(''8:13:30'');',
+        '200; Train[''reverse''].Stop(2,60,2,70);',
+        '300;'
+    ) $utf8Bom
+    $entryBytes = [IO.File]::ReadAllBytes($entry)
+    $original = [IO.File]::ReadAllBytes($events)
+    $prefix = @('--input', $entry)
+    $kinds = Invoke-Cli @('element', 'kinds')
+    Assert-Contains $kinds.Out 'otherTrain.enable'
+    Assert-Contains $kinds.Out 'otherTrain.stop'
+    $enable = Find-RowId (Invoke-Cli ($prefix + @('element', 'list', '--kind', 'otherTrain.enable'))).Out 'otherTrain.enable'
+    $stop = Find-RowId (Invoke-Cli ($prefix + @('element', 'list', '--kind', 'otherTrain.stop'))).Out 'otherTrain.stop'
+    Assert-Contains (Invoke-Cli ($prefix + @('element', 'show', $enable))).Out "Enable('8:13:30')"
+    $setTime = "element set $enable --field time=29611.5"
+    $setStop = "element set $stop --field stopTime=61"
+    $clock = 'element add otherTrain.enable --target-file train-events.txt --field distance=200 --field trainKey=clock --field time=9:30:00'
+    $seconds = 'element add otherTrain.enable --target-file train-events.txt --field distance=200 --field trainKey=seconds --field time=950.25'
+    $addStop = 'element add otherTrain.stop --target-file train-events.txt --field distance=200 --field trainKey=clock --field decelerate=2 --field stopTime=0 --field accelerate=1.5 --field speed=45'
+    $showSource = 'source show train-events.txt'
+    $preview = Invoke-Cli $prefix @($setTime, $setStop, $clock, $seconds, $addStop,
+        $showSource, 'revert map', $showSource, 'exit')
+    Assert-Contains $preview.Out "Train['reverse'].Enable(29611.5);"
+    Assert-Contains $preview.Out "Train['reverse'].Stop(2,61,2,70);"
+    Assert-Contains $preview.Out "Train['clock'].Enable('09:30:00');"
+    Assert-Contains $preview.Out "Train['seconds'].Enable(950.25);"
+    Assert-Contains $preview.Out "Train['clock'].Stop(2,0,1.5,45);"
+    Assert-Contains $preview.Out "Train['reverse'].Enable('8:13:30');"
+    Assert-FileBytes $events $original
+
+    $duplicate = Invoke-Cli ($prefix + @('element', 'add', 'otherTrain.enable',
+        '--target-file', $events, '--field', 'distance=200', '--field', 'trainKey=REVERSE',
+        '--field', 'time=0')) -Status 1
+    Assert-Contains $duplicate.Err 'Duplicate Train[reverse].Enable'
+    Assert-Contains $duplicate.Err 'train-events.txt'
+    $unknown = Invoke-Cli $prefix @($addStop.Replace('trainKey=clock', 'trainKey=unknown')) -Status 1
+    Assert-Contains $unknown.Err "Unknown trainKey 'unknown'"
+    $keyChange = Invoke-Cli ($prefix + @('element', 'set', $stop, '--field', 'trainKey=clock')) -Status 1
+    Assert-Contains $keyChange.Err 'unsupported semantic edit field trainKey'
+    foreach ($invalid in @("element set $enable --field time=9:60:00",
+                           "element set $stop --field speed=NaN",
+                           $addStop.Replace(' --field speed=45', ''))) {
+        [void](Invoke-Cli $prefix @($invalid) -Status 1)
+    }
+    Assert-FileBytes $events $original
+    $saved = Invoke-Cli $prefix @($setTime, $setStop, $clock, $seconds, $addStop,
+        'save map', 'reload', $showSource, 'exit')
+    Assert-Contains $saved.Out "Train['clock'].Enable('09:30:00');"
+    Assert-Contains $saved.Out "Train['seconds'].Enable(950.25);"
+    Assert-Contains $saved.Out "Train['clock'].Stop(2,0,1.5,45);"
+    Assert-Contains (Invoke-Cli ($prefix + @('element', 'list', '--kind', 'otherTrain.stop'))).Out "Train['reverse'].Stop(2,61,2,70);"
+    Assert-FileBytes $entry $entryBytes
+}
+
 function Test-Scenario([string] $Root, [string] $Source) {
     foreach ($name in @('second.txt', 'third.txt')) {
         Write-Fixture (Join-Path $Root $name) @('BveTs Map 2.02:utf-8', '100;', '200;')
@@ -428,6 +496,7 @@ try {
     $root = [IO.Directory]::CreateDirectory((Join-Path $fixture.FullName "$snow routes and lists")).FullName
     $source = Test-Map $root
     Test-OrphanTransitions $root
+    Test-OtherTrain $root
     Test-Scenario $root $source
 } finally {
     $resolved = Get-Item -LiteralPath $fixtureRoot

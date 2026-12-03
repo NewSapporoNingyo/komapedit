@@ -623,7 +623,7 @@ void App::rebuild_marker_overlay_cache() {
         state.distance = table_cell_number(row, "distance");
         state.order = table_cell_number(row, "order");
         state.train_key = table_cell(row, "trainKey");
-        state.normalized_train_key = normalize_track_lookup_key(state.train_key);
+        state.normalized_train_key = normalize_train_lookup_key(state.train_key);
         state.track_key = table_cell(row, "trackKey");
         state.reverse_direction = table_cell_number(row, "direction") < 0.0;
         definitions_by_train_key[state.normalized_train_key].push_back(
@@ -647,7 +647,7 @@ void App::rebuild_marker_overlay_cache() {
          stop_row_index < model_.other_train_stops.size(); ++stop_row_index) {
         const TableRow& row = model_.other_train_stops[stop_row_index];
         const std::string normalized_train_key =
-            normalize_track_lookup_key(table_cell(row, "trainKey"));
+            normalize_train_lookup_key(table_cell(row, "trainKey"));
         const auto definitions_it = definitions_by_train_key.find(normalized_train_key);
         if (definitions_it == definitions_by_train_key.end() ||
             definitions_it->second.empty()) {

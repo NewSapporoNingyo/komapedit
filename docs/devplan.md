@@ -2,7 +2,7 @@
 
 ## 目标与方案
 
-S1–S12 记录已完成阶段，S13–S28 按默认开发顺序列出待办。
+S1–S13 记录已完成阶段，S14–S28 按默认开发顺序列出待办。
 
 | 项目 | 方案 |
 | --- | --- |
@@ -31,7 +31,7 @@ S1–S12 记录已完成阶段，S13–S28 按默认开发顺序列出待办。
 | [2D 画布](../src/canvas2d/canvas2D.cpp)、[图表绘制](../src/canvas2d/profile_plots.cpp)、[线形编辑](../src/canvas2d/canvas2d_alignment.cpp)、[快照接收](../src/main_window/map_snapshot_hydration.cpp) | ImGui 与 ImPlot 绘制平面图、纵断面图和曲线半径图，支持 PNG 导出、里程点选和自轨道线形草稿预览 | 他轨道变化点拖动 |
 | [3D 场景渲染](../src/canvas3d/canvas3d_scene_render.cpp)、[模型预览](../src/canvas3d/canvas3d_model_preview.cpp)、[预览窗口与加载流程](../src/main_window/scene_preview_lifecycle.cpp) | 场景与单模型预览各有相机和渲染目标并支持 PNG 导出，模型预览提供参考网格与轴向标注 | 单体与连续快速放置、模型组合与预设落位 |
 | [背景图变换](../src/canvas2d/canvas2d_background.cpp)、[背景图历史](../src/main_window/background_image.cpp) | 画布坐标变换、背景图位姿、两点对齐和按地图恢复 | 独立线形草稿的背景图、现有地图背景图的拖动手柄 |
-| [解析器](../src/maploader/maploader_parser.cpp)、[类型化快照](../src/maploader/maploader_snapshot.cpp)、[他列车表格](../src/table/datatable_route_tables.cpp) | 他列车定义、启用时间和停止点数据，分组表格与路径定位；外部定义文件中的资源键提取 | 地图内语句编辑、新建，以及外部定义文件的完整文档模型 |
+| [解析器](../src/maploader/maploader_parser.cpp)、[类型化快照](../src/maploader/maploader_snapshot.cpp)、[他列车表格](../src/table/datatable_route_tables.cpp) | 他列车定义、启用和停止点的类型化编辑、分组表格与路径定位，以及外部定义文件中的资源键提取 | 他列车外部定义文件的完整文档模型 |
 | [源码记录](../src/maploader/maploader_internal.h)、[解析器](../src/maploader/maploader_parser.cpp)、[资源列表表格](../src/table/datatable_resource_lists.cpp) | 源码位置、原始语句、作者消息专用注释、资源列表行记录和表格缓存 | 项目元数据、元素标记与列表注释 |
 | [表达式解析](../src/maploader/maploader_parser.cpp)、[变量环境与赋值记录](../src/maploader/maploader_internal.h)、[编辑链](../src/maploader/maploader_edits.cpp) | 变量、运算和数学函数求值，语句变量环境，原始参数保留，完整重解析和非目标语义校验 | 参数表达式输入、赋值身份与变量变更影响验证 |
 | [新建元素模板](../src/main_window/new_element_wizard.cpp)、[结构化编辑批次](../src/maploader/maploader_edits.cpp) | 重复布景及曲线、坡度组合向导，批量插入和距离处理 | 通用多语句预设及跨里程相对组 |
@@ -44,7 +44,7 @@ S1–S12 记录已完成阶段，S13–S28 按默认开发顺序列出待办。
 
 ## 开发顺序
 
-从 S13 开始，按表中前置条件推进。前置条件满足的独立阶段可以提前交付，自定义工作区作为收尾阶段。
+从 S14 开始，按表中前置条件推进。前置条件满足的独立阶段可以提前交付，自定义工作区作为收尾阶段。
 
 | 阶段 | 交付内容 | 前置条件 | 进度入口 |
 | --- | --- | --- | --- |
@@ -60,7 +60,7 @@ S1–S12 记录已完成阶段，S13–S28 按默认开发顺序列出待办。
 | [S10](#s10) | 统一版本与构建信息 | CMake 构建与六语「关于」文案 | [已完成](TODO_done.md#用户界面与辅助功能) |
 | [S11](#s11) | 2D／3D 画布图像导出 | ImGui／ImPlot 绘制、3D 渲染目标与 WIC | [已完成](TODO_done.md#用户界面与辅助功能) |
 | [S12](#s12) | 统一 CLI 与日常地图编辑 | [S9](#s9) 的编辑工作副本、现有无界面工具与 [S11](#s11) 的离屏导出 | [已完成](TODO_done.md#用户界面与辅助功能) |
-| [S13](#s13) | 他列车启用时间与停止点 | [S9](#s9) 的后台编辑队列，现有他列车快照数据与距离处理 | [S13 待办](../TODO.md#s13) |
+| [S13](#s13) | 他列车启用时间与停止点 | [S9](#s9) 的后台编辑队列，现有他列车快照数据与距离处理 | [已完成](TODO_done.md#用户界面与辅助功能) |
 | [S14](#s14) | 2D／3D 他轨道变化点编辑 | [S3](#s3) 的画布草稿、[S9](#s9) 的队列和现有他轨道编辑目标 | [S14 待办](../TODO.md#s14) |
 | [S15](#s15) | 独立线形草稿 | 现有 2D 坐标变换、草稿文档与圆曲线生成规则 | [S15 待办](../TODO.md#s15) |
 | [S16](#s16) | 他列车定义文件 | 外部文档的数据与保存契约，地图引用修改使用 [S9](#s9) | [S16 待办](../TODO.md#s16) |
@@ -254,20 +254,13 @@ S12 初次验收写入的信号现示限速 `56` 和车站键 `0` 的注释保�
 
 <a id="s13"></a>
 
-## S13 他列车启用时间与停止点
+## S13 他列车启用时间与停止点（已完成）
 
-**主要位置：** 地图解析与编辑、类型化快照、他列车表格、检查器与新建元素向导。
+GUI 与 CLI 通过现有 Maploader v15 和快照 v10 编辑、新建 `Train[trainKey].Enable` 与 `Train[trainKey].Stop`。启用支持触发里程、时刻和秒数，每列车最多一条。停止点支持停止里程、减速度、停站时间、加速度和加速后的速度。新建时选择已有列车键，修改已有语句时保留列车键及未改参数的原表达式。参照 2026-11-13 的官方规范缓存。 [BVE 地图规范](https://bvets.net/jp/edit/formats/route/map.html)
 
-复用 `maploader` 的启用时刻解析、停止点字段和源码记录。编辑与新建通过 [S9](#s9) 引入的现有队列更新工作副本，并由完整重解析验证目标值。 [BVE 地图规范](https://bvets.net/jp/edit/formats/route/map.html)
+他列车列表为零停止点的列车提供新增入口。停止点与平面图路径随工作副本更新，采用同一编辑 ID 接续定位。后台队列完成重解析与语义校验后发布 GUI 变更，保存写入语句所在的源文件。 [S9 工作副本](#s9) · [操作说明](user-manual_zhcn.md#6-地图信息表格)
 
-1. 先接通 `Train[trainKey].Enable` 的编辑目标、字段、源码生成与新建入口，覆盖时刻和秒数两种官方形式，以及启用里程。
-2. 再接通 `Train[trainKey].Stop` 的减速度、停站时长、加速度、后续速度和停止里程，沿用既有距离移动与插入链。
-3. 编辑与新建的操作逻辑尽可能沿用现有逻辑，避免出现另一套独立于现有方式的操作逻辑。
-4. 更新表格分组、列车路径和停止点标记的编辑身份，明确重复启用语句的编辑入口及列车键修改范围。
-5. 更新GUI与cli中的相关组件，测试时先使用cli确认后端编辑与新建逻辑正常，再开始GUI验收。
-6. 覆盖已有与缺失启用语句、零个至多个停止点、相同里程、反向列车和被引用地图，完成自动入队、更新工作副本、保存、还原及重载验证。
-
-**完成条件：** 启用时间和停止点均可编辑与新建；目标值经完整重解析确认，表格与路径同步更新，其他列车及非目标语句保持既有语义。
+Debug 构建、七项 CTest、PowerShell CLI 契约和 `debug new-element-edit` 通过。夹具覆盖同里程停止点、缺失启用、反向列车、UTF-8 BOM 与 Shift-JIS Include。GSR 121M 全屏 GUI 验收覆盖启用秒数、停止点移位与创建、双向定位和保存。GUI 与 CLI 从磁盘读回后，测试源文件按字节恢复，线路 Git 差异回到基线。
 
 <a id="s14"></a>
 

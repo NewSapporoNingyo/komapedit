@@ -126,8 +126,8 @@ komapedit は、BVE Trainsim のマップをプレビュー・編集する Windo
 | `FlangeNoise.Change(index)` | √ | √ | √ | ✕ | テーブルとマーカーにフランジきしり音のイベントを表示。距離程とインデックスを編集 |
 | `JointNoise.Play(index)` | √ | √ | √ | ✕ | テーブルとマーカーに分岐器通過音のイベントを表示。距離程とインデックスを編集 |
 | `Train.Add(trainKey, filePath, trackKey, direction)` / `Train[trainKey].Load(filePath, trackKey, direction)` | △ | ✕ | ✕ | ✕ | 他列車の定義を表示。外部定義ファイルの読み込みは一部対応 |
-| `Train[trainKey].Enable(time)` / `Train[trainKey].Enable(second)` | √ | ✕ | ✕ | ✕ | 他列車の停止位置テーブル上部に有効化時刻を表示 |
-| `Train[trainKey].Stop(decelerate, stopTime, accelerate, speed)` | √ | ✕ | ✕ | ✕ | 他列車の停止位置テーブル、走行経路、マップ上のマーカーを読み取り専用で表示 |
+| `Train[trainKey].Enable(time)` / `Train[trainKey].Enable(second)` | √ | √ | √ | ✕ | 有効化の距離程と時刻または秒数を編集。Enable は列車ごとに最大 1 件 |
+| `Train[trainKey].Stop(decelerate, stopTime, accelerate, speed)` | √ | √ | √ | ✕ | 停車位置を編集または追加すると、テーブル、平面図の走行経路、マーカーが更新される |
 
 ## ライセンスとサードパーティーの権利表記
 

@@ -15,6 +15,7 @@
 
 #include <charconv>
 #include <tuple>
+#include <type_traits>
 
 namespace kme::maploader::detail {
 
@@ -1355,7 +1356,7 @@ std::string build_pretrain_statement(const MapEditChange& change,
     const auto time = change.field_changes.find("passTime");
     if (time == change.field_changes.end()) return statement.raw_text;
     return "PreTrain.Pass(" +
-        value_to_bve_arg(pretrain_time_from_edit_text(time->second)) + ");";
+        value_to_bve_arg(time_from_edit_text(time->second, "PreTrain.Pass passTime")) + ");";
 }
 
 std::string build_beacon_statement(const MapEditChange& change,
@@ -1640,15 +1641,7 @@ std::string build_section_speed_limit_statement(const MapEditChange& change,
     return build_section_statement(change, statement, row.method);
 }
 
-std::string replace_first_own_track_argument(const ParsedStatement& statement,
-                                            std::pair<size_t, size_t> span,
-                                            std::string_view value) {
-    const size_t args_start = statement.raw_text.find(
-        statement.raw_arguments, statement.raw_text.find('(') + 1);
-    if (args_start == std::string::npos) {
-        throw std::runtime_error("own-track argument span is unavailable");
-    }
-    const auto raw = std::string_view(statement.raw_arguments).substr(span.first, span.second - span.first);
+std::string replace_bve_argument_value(std::string_view raw, std::string_view value) {
     std::string argument;
     bool replaced = false;
     for (size_t i = 0; i < raw.size();) {
@@ -1667,8 +1660,53 @@ std::string replace_first_own_track_argument(const ParsedStatement& statement,
         }
     }
     if (!replaced) argument.append(value);
+    return argument;
+}
+
+std::string replace_first_own_track_argument(const ParsedStatement& statement,
+                                            std::pair<size_t, size_t> span,
+                                            std::string_view value) {
+    const size_t args_start = statement.raw_text.find(
+        statement.raw_arguments, statement.raw_text.find('(') + 1);
+    if (args_start == std::string::npos) {
+        throw std::runtime_error("own-track argument span is unavailable");
+    }
+    const auto raw = std::string_view(statement.raw_arguments).substr(span.first, span.second - span.first);
     std::string result = statement.raw_text;
-    result.replace(args_start + span.first, span.second - span.first, argument);
+    result.replace(args_start + span.first, raw.size(),
+                   replace_bve_argument_value(raw, value));
+    return result;
+}
+
+template <typename Row>
+std::string build_other_train_statement(const MapEditChange& change,
+                                        const ParsedStatement& statement,
+                                        const Row&) {
+    if (!has_non_distance_field_change(change)) return statement.raw_text;
+    constexpr bool enable = std::is_same_v<Row, OtherTrainEnable>;
+    constexpr std::array stop_fields{"decelerate", "stopTime", "accelerate", "speed"};
+    std::vector<std::pair<size_t, size_t>> spans;
+    parse_bve_argument_fields(statement.raw_arguments, &spans);
+    size_t method_open = raw_object_key_span(statement.raw_text).value().second + 1;
+    while (statement.raw_text[method_open] != '(') {
+        if (csv_comment_starts_at(statement.raw_text, method_open)) {
+            method_open = text_line_span(statement.raw_text, method_open).next_begin;
+        } else {
+            ++method_open;
+        }
+    }
+    std::string result = statement.raw_text;
+    for (size_t index = enable ? 1 : stop_fields.size(); index-- > 0;) {
+        const auto field = change.field_changes.find(enable ? "time" : stop_fields[index]);
+        if (field == change.field_changes.end()) continue;
+        const std::string value = enable
+            ? value_to_bve_arg(time_from_edit_text(field->second, "Train.Enable time", true))
+            : normalized_number_arg(field->second);
+        const auto [begin, end] = spans.at(index);
+        const auto raw = std::string_view(statement.raw_arguments).substr(begin, end - begin);
+        result.replace(method_open + 1 + begin, raw.size(),
+                       replace_bve_argument_value(raw, value));
+    }
     return result;
 }
 
@@ -2442,6 +2480,12 @@ static constexpr EditableRowFamily k_editable_row_families[] = {
      index_target_family<&MapContext::beacons, build_beacon_statement>},
     {"preTrain.pass", "preTrain",
      index_target_family<&MapContext::pretrains, build_pretrain_statement>},
+    {"otherTrain.enable", "otherTrain.enable",
+     index_target_family<&MapContext::other_train_enables,
+                         build_other_train_statement<OtherTrainEnable>>},
+    {"otherTrain.stop", "otherTrain.stop",
+     index_target_family<&MapContext::other_train_stops,
+                         build_other_train_statement<OtherTrainStop>>},
     {"section.begin", "section.begin",
      index_target_family<&MapContext::section_begins, build_section_begin_statement>},
     {"section.speedLimit", "section.speedLimit",
@@ -2608,6 +2652,10 @@ std::string build_replacement_statement(const MapEditChange& change,
                                         const EditableTarget& target) {
     if (target.row_kind == "creator.message" && !change.replacement_statement.empty()) {
         throw std::runtime_error("creator message edits require structured content");
+    }
+    if ((target.row_kind == "otherTrain.enable" || target.row_kind == "otherTrain.stop") &&
+        !change.replacement_statement.empty()) {
+        throw std::runtime_error("other-train edits require structured fields");
     }
     const bool editable_csv_list =
         target.row_kind == "station.list" ||
@@ -3165,6 +3213,11 @@ ValidatedInsert validate_insert_change(const MapEditChange& change) {
                                     {"distance", "type", "section", "sendData"});
     } else if (row_kind == "preTrain.pass") {
         validate_insert_field_names(change, {"distance", "passTime"});
+    } else if (row_kind == "otherTrain.enable") {
+        validate_insert_field_names(change, {"distance", "trainKey", "time"});
+    } else if (row_kind == "otherTrain.stop") {
+        validate_insert_field_names(
+            change, {"distance", "trainKey", "decelerate", "stopTime", "accelerate", "speed"});
     } else if (row_kind == "mapSound.play") {
         validate_insert_field_names(change, {"distance", "soundKey"});
     } else if (row_kind == "mapSound3D.put") {
@@ -3479,8 +3532,20 @@ std::string build_insert_statement(const MapEditChange& change,
             + insert_required_number(change, "sendData") + ");";
     }
     if (row_kind == "preTrain.pass") {
-        return "PreTrain.Pass(" + value_to_bve_arg(pretrain_time_from_edit_text(
-            required_string_field(change, "passTime", ""))) + ");";
+        return "PreTrain.Pass(" + value_to_bve_arg(time_from_edit_text(
+            required_string_field(change, "passTime", ""), "PreTrain.Pass passTime")) + ");";
+    }
+    if (row_kind == "otherTrain.enable") {
+        return "Train[" + insert_required_key(change, "trainKey") + "].Enable(" +
+            value_to_bve_arg(time_from_edit_text(
+                required_string_field(change, "time", ""), "Train.Enable time", true)) + ");";
+    }
+    if (row_kind == "otherTrain.stop") {
+        return "Train[" + insert_required_key(change, "trainKey") + "].Stop(" +
+            insert_required_number(change, "decelerate") + "," +
+            insert_required_number(change, "stopTime") + "," +
+            insert_required_number(change, "accelerate") + "," +
+            insert_required_number(change, "speed") + ");";
     }
     if (row_kind == "mapSound.play") {
         return "Sound[" + insert_required_key(change, "soundKey") + "].Play();";
@@ -5721,6 +5786,7 @@ void validate_edit_report(MapContext& baseline,
         std::string candidate_structure_load_edit_id;
     };
     std::vector<ResourceListReplacement> resource_list_replacements;
+    std::optional<std::unordered_set<std::string>> defined_train_keys;
     for (const MapEditChange* item : changes) {
         const MapEditChange& change = *item;
         const auto& operation = change.operation;
@@ -5879,6 +5945,19 @@ void validate_edit_report(MapContext& baseline,
                 continue;
             }
             try {
+                if (change.row_kind == "otherTrain.enable" || change.row_kind == "otherTrain.stop") {
+                    if (!defined_train_keys) {
+                        auto& keys = defined_train_keys.emplace();
+                        keys.reserve(candidate->other_trains.size());
+                        for (const auto& row : candidate->other_trains) {
+                            keys.insert(trim_field_copy(key_text(row.train_key)));
+                        }
+                    }
+                    const std::string& key = change.field_changes.at("trainKey");
+                    if (defined_train_keys->count(ascii_lower(trim_field_copy(key))) == 0) {
+                        throw std::runtime_error("Unknown trainKey '" + key + "'");
+                    }
+                }
                 expected_target_canonical.emplace(
                     change.edit_id, expected_insert_semantic(baseline, change));
             } catch (const std::exception& e) {
@@ -6015,6 +6094,8 @@ void validate_edit_report(MapContext& baseline,
         collect_candidate_rows(candidate->irregularities, "irregularity.change");
         collect_candidate_rows(candidate->beacons, "beacon.put");
         collect_candidate_rows(candidate->pretrains, "preTrain.pass");
+        collect_candidate_rows(candidate->other_train_enables, "otherTrain.enable");
+        collect_candidate_rows(candidate->other_train_stops, "otherTrain.stop");
         collect_candidate_rows(candidate->section_begins, "section.begin");
         collect_candidate_rows(candidate->section_speed_limits, "section.speedLimit");
         collect_candidate_rows(candidate->map_sounds, "mapSound.play");
@@ -8476,6 +8557,8 @@ void populate_committed_edit_state(MapContext& ctx, MapEditReport& report) {
     append_committed_rows(ctx, report, "irregularity.change", ctx.irregularities);
     append_committed_rows(ctx, report, "beacon.put", ctx.beacons);
     append_committed_rows(ctx, report, "preTrain.pass", ctx.pretrains);
+    append_committed_rows(ctx, report, "otherTrain.enable", ctx.other_train_enables);
+    append_committed_rows(ctx, report, "otherTrain.stop", ctx.other_train_stops);
     append_committed_rows(ctx, report, "section.begin", ctx.section_begins);
     append_committed_rows(ctx, report, "section.speedLimit", ctx.section_speed_limits);
     append_committed_rows(ctx, report, "mapSound.play", ctx.map_sounds);

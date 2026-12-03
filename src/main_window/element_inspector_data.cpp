@@ -101,6 +101,7 @@ bool row_kind_supports_delete(const std::string& row_kind) {
         row_kind == "signal.put" || row_kind == "repeater" ||
         row_kind == "irregularity.change" ||
         row_kind == "beacon.put" || row_kind == "preTrain.pass" ||
+        row_kind == "otherTrain.enable" || row_kind == "otherTrain.stop" ||
         row_kind == "mapSound.play" ||
         row_kind == "mapSound3D.put" || row_kind == "rollingNoise.change" ||
         row_kind == "flangeNoise.change" || row_kind == "jointNoise.play" ||
@@ -952,7 +953,7 @@ void set_inspector_row_field_value(TableRow& row,
 }
 
 bool row_kind_has_source_distance_string(const std::string& row_kind) {
-    static constexpr std::array<const char*, 25> k_distance_row_kinds = {
+    static constexpr std::array<const char*, 27> k_distance_row_kinds = {
         "station.put",
         "structure.put",
         "structure.between",
@@ -961,6 +962,8 @@ bool row_kind_has_source_distance_string(const std::string& row_kind) {
         "irregularity.change",
         "beacon.put",
         "preTrain.pass",
+        "otherTrain.enable",
+        "otherTrain.stop",
         "mapSound.play",
         "mapSound3D.put",
         "rollingNoise.change",
@@ -1001,6 +1004,10 @@ MapElementKeySource map_element_key_source_for_field(
     }
     if (row_kind == "signal.put" && field_key == "signalAspectKey") {
         return MapElementKeySource::SignalAspect;
+    }
+    if ((row_kind == "otherTrain.enable" || row_kind == "otherTrain.stop") &&
+        field_key == "trainKey") {
+        return MapElementKeySource::Train;
     }
     if ((field_key == "trackKey" &&
          (row_kind == "structure.put" || row_kind == "signal.put" ||
@@ -1413,6 +1420,18 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
     } else if (request.row_kind == "preTrain.pass") {
         add_row_field("distance", "distance", MapElementNumericConstraint::Finite, true);
         add_row_field("passTime", "passTime", MapElementNumericConstraint::None, true);
+    } else if (request.row_kind == "otherTrain.enable" || request.row_kind == "otherTrain.stop") {
+        add_row_field("trainKey", "trainKey", MapElementNumericConstraint::None, false);
+        next.fields.back().read_only = true;
+        next.fields.back().key_source = MapElementKeySource::None;
+        add_row_field("distance", "distance", MapElementNumericConstraint::Finite, true);
+        if (request.row_kind == "otherTrain.enable") {
+            add_row_field("time", "time", MapElementNumericConstraint::None, true);
+        } else {
+            for (const char* key : {"decelerate", "stopTime", "accelerate", "speed"}) {
+                add_row_field(key, key, MapElementNumericConstraint::Finite, true);
+            }
+        }
     } else if (request.row_kind == "mapSound.play") {
         add_row_field("distance", "distance", MapElementNumericConstraint::Finite, true);
         add_row_field("soundKey", "soundKey", MapElementNumericConstraint::None, true);

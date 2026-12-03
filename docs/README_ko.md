@@ -124,8 +124,8 @@ komapedit는 BVE Trainsim 맵 파일을 살펴보고 편집하는 가벼운 Wind
 | `FlangeNoise.Change(index)` | √ | √ | √ | ✕ | 표와 마커로 소음 이벤트를 확인하고 거리와 인덱스를 편집합니다. |
 | `JointNoise.Play(index)` | √ | √ | √ | ✕ | 표와 마커로 소음 이벤트를 확인하고 거리와 인덱스를 편집합니다. |
 | `Train.Add(trainKey, filePath, trackKey, direction)` / `Train[trainKey].Load(filePath, trackKey, direction)` | △ | ✕ | ✕ | ✕ | 외부 정의 파일을 일부 읽어 타 열차 정의를 표시합니다. |
-| `Train[trainKey].Enable(time)` / `Train[trainKey].Enable(second)` | √ | ✕ | ✕ | ✕ | 타 열차 정차 지점 표 위에 활성화 시각을 표시합니다. |
-| `Train[trainKey].Stop(decelerate, stopTime, accelerate, speed)` | √ | ✕ | ✕ | ✕ | 읽기 전용 타 열차 정차 지점 표, 경로, 맵 마커를 표시합니다. |
+| `Train[trainKey].Enable(time)` / `Train[trainKey].Enable(second)` | √ | √ | √ | ✕ | 활성화 거리와 시각 또는 초를 편집합니다. 열차당 Enable은 최대 하나입니다. |
+| `Train[trainKey].Stop(decelerate, stopTime, accelerate, speed)` | √ | √ | √ | ✕ | 정차 지점을 편집하거나 추가하면 표, 평면도의 경로 및 마커가 함께 갱신됩니다. |
 
 ## 라이선스 및 타사 소프트웨어 고지
 
