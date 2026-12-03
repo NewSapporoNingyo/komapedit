@@ -186,7 +186,8 @@ All project skills live under `.agents/skills/<name>/SKILL.md`.
 | `komapedit-write-docs` | Documentation ownership, synchronization, bilingual updates, and AGENTS/TODO maintenance |
 | `komapedit-source-backed-editing` | Typed map/list edits plus Scenario direct-save drafts, source spans, insertion/deletion, writeback, and edit ABI |
 | `komapedit-resource-list-source-editing` | Station/Structure/Signal/Sound/Sound3D list loading, replacement, creation, blank-list first rows, insertion order, and glare-row workflows |
-| `komapedit-cli-debug-workflow` | Console sessions and scripts, Debug diagnostic and benchmark selection, CLI and CTest contracts, and fixture use |
+| `komapedit-cli-workflow` | CLI sessions and single commands for Map and Scenario queries, edits, and PNG exports |
+| `komapedit-cli-debug-workflow` | Debug diagnostics and benchmarks, CLI and CTest contracts, and fixture use |
 | `komapedit-3d-preview-workflow` | Canvas3D, scene geometry/cache, models, markers, gizmos, camera/depth, frame statistics/profiling, and packaging |
 | `komapedit-table-feature-workflow` | Typed snapshot table features, caching/find, and table↔plan/scene navigation |
 | `komapedit-station-edit-workflow` | `Station.List`/`Station.Put` identity, drafts, source order, markers, and writeback |

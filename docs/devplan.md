@@ -242,7 +242,7 @@ MinGW 的 Debug、Release 构建和七项 CTest 通过。指定地图的无窗�
 
 ## S12 统一 CLI 与日常地图编辑（已完成）
 
-`kme-cli.exe` 启动并等待同目录的 `komapedit.exe --cli`。主程序在 GUI 初始化前派发，交互会话和单次命令共用静态链接的 CLI11。终端会话显示共享版本信息和 `>>` 提示符。Windows 控制台使用 Unicode，重定向使用 UTF-8，并通过独立的标准流和退出码反馈结果。原 45 个诊断通过 Debug 的 `kme-cli.exe debug` 运行。[命令行操作](user-manual_zhcn.md#命令行)
+`kme-cli.exe` 启动并等待同目录的 `komapedit.exe --cli`。主程序在 GUI 初始化前派发，交互会话和单次命令共用静态链接的 CLI11。终端会话显示共享版本信息和 `>>` 提示符。Windows 控制台使用 Unicode，重定向使用 UTF-8，并通过独立的标准流和退出码反馈结果。原 45 个诊断通过 Debug 的 `kme-cli.exe debug` 运行。[命令行操作](user-manual_zhcn.md#命令行) · [日常 CLI 工作流](../.agents/skills/komapedit-cli-workflow/SKILL.md)
 
 地图和五类资源列表使用 Maploader v15 的类型化工作副本，支持查询、批量编辑、还原与显式保存。Scenario 使用独立草稿和源哈希，保存当前 Route 的路径变更后重开线路。单次编辑通过 `--save` 写盘。[S9 工作副本](#s9)
 

@@ -502,7 +502,9 @@ Scenario 模板提供 `Title`、`Route`、`RouteTitle`、`Vehicle`、`VehicleTit
 
 ## 命令行
 
-在安装目录中打开 PowerShell 或命令提示符，运行 `.\kme-cli.exe` 进入会话。终端在 `>>` 提示符上方显示应用版本和可用的 Git 信息。附加 `--input PATH` 和命令可单次执行。任一级命令都支持 `--help`。路径和值含空格时用双引号包围。Scenario 有多个 Route 候选时，启动时用 `--route-index N` 或在会话中用 `scenario select N`。候选从 `0` 编号。
+在安装目录中打开 PowerShell 或命令提示符，运行 `.\kme-cli.exe`。省略子命令可启动会话，附加子命令可单次执行。终端会话在 `>>` 提示符上方显示应用版本和可用的 Git 信息。两种模式都可用 `--input PATH` 在启动时打开地图或 Scenario，并用 `--unit-distance M` 设置地图采样间隔，默认值为 25 m。任一级命令都支持 `--help`。路径和值含空格时用双引号包围。
+
+Scenario 只有一个 Route 候选时，CLI 会自动尝试加载对应地图。用 `scenario candidate list route` 查看从 `0` 开始的候选编号，启动时用 `--route-index N` 选择，在会话中用 `scenario select N` 选择。
 
 PowerShell 通过 `$LASTEXITCODE` 提供退出码，命令提示符通过 `%ERRORLEVEL%` 提供退出码。在 `.cmd` 脚本中，用 `exit /b %ERRORLEVEL%` 将退出码传给调用方。
 
@@ -526,7 +528,7 @@ PowerShell 通过 `$LASTEXITCODE` 提供退出码，命令提示符通过 `%ERRO
 
 `element kinds` 列出可新增的类型和语句形式。用多个 `--field NAME=VALUE` 指定参数，用 `--target-file PATH` 指定 Include 源文件或列表，用 `--before ID` 在指定资源行前插入。把关联操作写成 UTF-8 文件，每行一条 `element` 或 `resource` 编辑命令，再用 `edit batch FILE` 将它们作为一个事务应用。同时插入 Repeater Begin 和 End 时，两条命令使用同一个 `--pair` 值。遇到里程选址提示时，用报告中的 `--resolution-key`、`--boundary` 及对应表达式或确认选项重试。将 Put 或 Begin 改为零偏移形式时，指定目标方法，原偏移非零时附加 `--confirm-offset-loss`。简式 `Signal.Put` 用 `--field form=full --confirm-signal-full` 转为完整式。已有 `null` 限速可以读取，修改其它参数时保留原值。新限速值采用数字。
 
-会话中的地图和资源编辑在内存应用，Scenario 使用独立草稿。用 `save map` 或 `save scenario` 写盘，用 `revert map` 或 `revert scenario` 恢复保存状态。可在 `open`、`reload`、`scenario select` 或 `exit` 时加 `--discard` 丢弃待保存修改。单次编辑命令默认输出校验报告或草稿，加 `--save` 提交。保存时会校验磁盘源文件哈希。`scenario candidate add` 和 `delete` 保留候选顺序，`set --implicit-weight` 恢复默认权重 `1`。当前 Route 路径的修改保存后会重开地图。保存当前 Route 的变更前，先保存或还原地图修改。
+会话中的地图和资源编辑在内存应用，Scenario 使用独立草稿。用 `save map` 一起保存地图和资源列表，用 `revert map` 恢复两者的保存状态。Scenario 草稿用 `save scenario` 保存，或用 `revert scenario` 还原。可在 `open`、`reload`、`scenario select` 或 `exit` 时加 `--discard` 丢弃待保存修改。单次编辑命令默认输出校验报告或草稿，加 `--save` 提交。保存时会校验磁盘源文件哈希。`scenario candidate add` 和 `delete` 保留候选顺序，`set --implicit-weight` 恢复默认权重 `1`。当前 Route 路径的修改保存后会重开地图。保存当前 Route 的变更前，先保存或还原地图修改。
 
 新增资源行使用列表的类型化字段名。Station 字段依次为 `stationKey`、`stationName`、`arrivalTime`、`depertureTime`、`stoppageTime`、`defaultTime`、`signalFlag`、`alightingTime`、`passengers`、`arrivalSoundKey`、`depertureSoundKey`、`doorReopen`、`stuckInDoor`，可留空的列用 `--field NAME=`。Structure 用 `structureKey` 和 `filePath`。Sound 和 Sound3D 用 `soundKey`、`filePath` 和 `bufferCount`，`--field bufferCount=` 使用默认值。Signal 用 `signalAspectKey`、`mainStructureKeyCount`、`glareStructureKeyCount` 及从 `structureKey1` 起依次填写的主行和辉光行结构键。
 

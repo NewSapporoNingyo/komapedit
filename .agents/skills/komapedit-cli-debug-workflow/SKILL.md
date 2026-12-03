@@ -1,20 +1,11 @@
 ---
 name: komapedit-cli-debug-workflow
-description: Run komapedit console workflows and select CTest, CLI contract, or Debug CLI validation for Map and Scenario loading, source edits, canvas export, tables, rendering, and benchmarks.
+description: Run komapedit Debug CLI diagnostics and benchmarks, and select CLI contract and CTest checks for loading, edits, tables, canvas export, and rendering.
 ---
 
 # Komapedit CLI Debug Workflow
 
-## Run the console launcher
-
-Use `.\build\kme-cli.exe` for Debug or `.\build_release\kme-cli.exe` for Release. The launcher uses the adjacent `komapedit.exe` and its runtime DLLs under `bin\`. Run examples from the repository root. Relative Map and Scenario paths resolve from the shell's working directory.
-
-- Start a session with `kme-cli.exe`. A terminal session prints the version and `>>` prompt on stderr. With redirected input, send UTF-8 commands one per line. The redirected session returns the first failing command's status.
-- Run a single command with `kme-cli.exe --input PATH COMMAND`. Add `--unit-distance M` to set the Map sampling interval in metres. For a Scenario, use `--route-index N` to select a zero-based Route at startup. In a session, use `open`, `reload` and `scenario select N` to manage the active document.
-- Inspect the working copy with `map info`, `source show`, `element list/show`, `resource list/show`, and `scenario show`. The `element`, `resource`, and `edit batch` commands validate typed edits. Session edits apply in memory, and Scenario uses a separate draft. Use `save map` or `save scenario` to write, `revert` to restore, and `--save` on a single edit command to write. Review the [user manual](../../../docs/user-manual.md#command-line) for typed fields, batch syntax, and `--discard`.
-- Use `export plan`, `export profile`, `export radius`, `export scene`, or `export model` to render a PNG from the current working copy. Use the command's `--help` for dimensions, framing, and output options.
-
-PowerShell waits when you invoke the launcher directly. Read `$LASTEXITCODE` immediately after the command. Results use stdout, and diagnostics use stderr. For direct redirection between files and standard streams, use the [user manual's PowerShell example](../../../docs/user-manual.md#command-line).
+For day-to-day Map and Scenario queries, edits, and PNG exports, use the [CLI workflow](../komapedit-cli-workflow/SKILL.md).
 
 ## Choose validation for the change
 
@@ -25,13 +16,11 @@ PowerShell waits when you invoke the launcher directly. Read `$LASTEXITCODE` imm
 
 ## Run a Debug diagnostic
 
-Supply Map, Scenario, or fixture paths as positional arguments to the selected Debug command. `load-map` and `load-scenario` accept `--load-profile preview|edit` and default to `preview`. Set `--unit-distance` on commands that take a sampling interval. Debug Scenario commands with `--scenario-index` use a zero-based Route index. Diagnostics write their report to stdout by default. Add `--headless-output FILE` to write the report to a file.
+Run examples from the repository root and supply Map, Scenario, or fixture paths as positional arguments to the selected Debug command. `load-map` and `load-scenario` accept `--load-profile preview|edit` and default to `preview`. Set `--unit-distance` on commands that take a sampling interval. Debug Scenario commands with `--scenario-index` use a zero-based Route index. Diagnostics write their report to stdout by default. Add `--headless-output FILE` to write the report to a file.
 
 When the local SSER fixture is available, use its Scenario for a read-only smoke test.
 
 ```powershell
-.\build\kme-cli.exe --input .\testmap\SSER\11A.txt --route-index 0 map info
-@('scenario candidate list route', 'map info', 'exit') | .\build\kme-cli.exe --input .\testmap\SSER\11A.txt --route-index 0
 .\build\kme-cli.exe debug load-scenario .\testmap\SSER\11A.txt --scenario-index 0 --headless-output .\build\cli-load-scenario.txt
 $LASTEXITCODE
 Get-Content -Encoding utf8 -LiteralPath .\build\cli-load-scenario.txt

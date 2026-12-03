@@ -1,4 +1,4 @@
 interface:
   display_name: "Komapedit CLI Debug Workflow"
-  short_description: "Run komapedit CLI and targeted Debug validation"
-  default_prompt: "Use $komapedit-cli-debug-workflow to run the CLI and select validation for the changed behavior."
+  short_description: "Run Debug diagnostics, benchmarks, and contracts"
+  default_prompt: "Use $komapedit-cli-debug-workflow to select Debug CLI diagnostics and contract checks for the changed behavior."

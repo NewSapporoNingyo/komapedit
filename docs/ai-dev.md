@@ -24,6 +24,8 @@ For example, when addressing a slowdown, the triggering action, route size, buil
 
 The repository provides four workflows: everyday development, bug fixing, code maintenance, and documentation writing. If your client supports explicit skill invocation, you can use the prompt templates below. In other clients, describe the task in natural language and reference the skill path. The workflow skills bring in specialist skills for source editing, tables, 2D/3D previews, settings, multilingual UI, and validation as needed.
 
+For day-to-day Map and Scenario queries, edits, and PNG exports, use the [CLI workflow](../.agents/skills/komapedit-cli-workflow/SKILL.md).
+
 ### Everyday development
 
 [`komapedit-develop`](../.agents/skills/komapedit-develop/SKILL.md) is suitable for new features or behavior changes.

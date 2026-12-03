@@ -24,6 +24,8 @@
 
 儲存庫提供日常開發、問題修復、程式碼維護和文件編寫四類工作流程。用戶端支援顯式呼叫技能時，可以使用下面的提示詞範本；其他用戶端可用自然語言描述任務，並引用技能路徑。場景技能會依據任務引入原始碼編輯、表格、2D/3D 預覽、設定、多語言 UI 和驗證等專項技能。
 
+日常查詢和編輯地圖或 Scenario，以及匯出 PNG，可使用 [CLI 工作流程](../.agents/skills/komapedit-cli-workflow/SKILL.md)。
+
 ### 日常開發
 
 [`komapedit-develop`](../.agents/skills/komapedit-develop/SKILL.md) 適合功能新增或行為調整。

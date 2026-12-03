@@ -24,6 +24,8 @@
 
 仓库提供日常开发、问题修复、代码维护和文档编写四类工作流。客户端支持显式调用技能时，可以使用下面的提示词模板；其他客户端可用自然语言描述任务，并引用技能路径。场景技能会根据任务引入源码编辑、表格、2D/3D 预览、设置、多语言 UI 和验证等专项技能。
 
+日常查询和编辑地图或 Scenario，以及导出 PNG，可使用 [CLI 工作流](../.agents/skills/komapedit-cli-workflow/SKILL.md)。
+
 ### 日常开发
 
 [`komapedit-develop`](../.agents/skills/komapedit-develop/SKILL.md) 适合功能新增或行为调整。
