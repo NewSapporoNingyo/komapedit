@@ -30,7 +30,7 @@ komapedit는 BVE Trainsim 맵을 보고 편집하는 C++17 Windows 데스크톱 
 
 `get_3rd_party_packages.bat` 상단의 `VCPKG_ROOT`에 로컬 vcpkg 디렉터리를 지정합니다. 빌드 전에는 터미널의 `VCPKG_ROOT` 환경 변수에도 같은 경로를 설정합니다. 명령 프롬프트에서는 `set "VCPKG_ROOT=C:\path\to\vcpkg"`를 사용합니다.
 
-Assimp와 정적 CLI11은 빌드 트리플릿을 사용하며 기본값은 `x64-mingw-dynamic`입니다. MSVC를 사용하는 경우 설치 전에 터미널에서 `VCPKG_DEFAULT_TRIPLET`을 `x64-windows`로 설정하고 빌드할 때도 같은 값을 사용합니다. MinGW에서 DirectXTK를 소스에서 빌드할 때는 Windows SDK의 x64 `fxc.exe`가 있는 디렉터리를 `PATH`에 추가합니다.
+Assimp와 정적 CLI11은 빌드 트리플릿을 사용하며 기본값은 `x64-mingw-dynamic`입니다. MSVC를 사용하는 경우 설치 전에 터미널에서 `VCPKG_DEFAULT_TRIPLET`을 `x64-windows`로 설정하고 빌드할 때도 같은 값을 사용합니다. MinGW에서 DirectXTK를 소스에서 빌드하려면 Windows SDK를 설치합니다. 설치 스크립트는 x64 `fxc.exe`가 있는 디렉터리를 자동으로 `PATH`에 추가합니다. SDK를 기본 위치 외의 곳에 설치한 경우에는 해당 디렉터리를 직접 `PATH`에 추가합니다.
 
 저장소 루트에서 설치 스크립트를 실행합니다.
 

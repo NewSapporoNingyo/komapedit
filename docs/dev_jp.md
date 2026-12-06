@@ -30,7 +30,7 @@ komapedit は、BVE Trainsim マップを表示・編集する、C++17 製の Wi
 
 `get_3rd_party_packages.bat` の先頭にある `VCPKG_ROOT` に、ローカルの vcpkg ディレクトリを設定します。ビルド前に、ターミナルの環境変数 `VCPKG_ROOT` にも同じパスを設定します。コマンドプロンプトでは `set "VCPKG_ROOT=C:\path\to\vcpkg"` を使用します。
 
-Assimp と静的リンク版 CLI11 にはビルド用の triplet を使用し、既定値は `x64-mingw-dynamic` です。MSVC を使う場合は、インストール前にターミナルで `VCPKG_DEFAULT_TRIPLET` を `x64-windows` に設定し、ビルドにも同じ値を使います。MinGW で DirectXTK をソースからビルドする場合は、Windows SDK の x64 `fxc.exe` を含むディレクトリを `PATH` に追加します。
+Assimp と静的リンク版 CLI11 にはビルド用の triplet を使用し、既定値は `x64-mingw-dynamic` です。MSVC を使う場合は、インストール前にターミナルで `VCPKG_DEFAULT_TRIPLET` を `x64-windows` に設定し、ビルドにも同じ値を使います。MinGW で DirectXTK をソースからビルドするには Windows SDK をインストールします。インストーラーは x64 `fxc.exe` があるディレクトリを自動的に `PATH` に追加します。SDK を既定の場所以外にインストールした場合は、そのディレクトリを自分で `PATH` に追加します。
 
 リポジトリのルートからインストーラーを実行します。
 

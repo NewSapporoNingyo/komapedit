@@ -30,7 +30,7 @@ Implemented behavior is defined by the source and user guide. Pending work is li
 
 Set `VCPKG_ROOT` at the top of `get_3rd_party_packages.bat` to your local vcpkg directory. Set the same path in the terminal before building. In Command Prompt, use `set "VCPKG_ROOT=C:\path\to\vcpkg"`.
 
-Assimp and static CLI11 use the build triplet, which defaults to `x64-mingw-dynamic`. For MSVC, set `VCPKG_DEFAULT_TRIPLET` to `x64-windows` in the terminal before running the installer and use the same value for the build. To build DirectXTK from source with MinGW, add the Windows SDK directory containing x64 `fxc.exe` to `PATH`.
+Assimp and static CLI11 use the build triplet, which defaults to `x64-mingw-dynamic`. For MSVC, set `VCPKG_DEFAULT_TRIPLET` to `x64-windows` in the terminal before running the installer and use the same value for the build. To build DirectXTK from source with MinGW, install the Windows SDK; the installer adds its x64 `fxc.exe` directory to `PATH` automatically. With a custom SDK location, add that directory to `PATH` yourself.
 
 Run the installer from the repository root.
 

@@ -30,7 +30,7 @@ komapedit 是使用 C++17 编写的 Windows 桌面应用，用于查看和编辑
 
 在 `get_3rd_party_packages.bat` 顶部将 `VCPKG_ROOT` 填为本机 vcpkg 根目录。构建前也在终端中将 `VCPKG_ROOT` 设为相同路径。在命令提示符中可运行 `set "VCPKG_ROOT=C:\path\to\vcpkg"`。
 
-Assimp 与静态 CLI11 使用构建 triplet，默认为 `x64-mingw-dynamic`。使用 MSVC 时，运行安装脚本前在终端将 `VCPKG_DEFAULT_TRIPLET` 设为 `x64-windows`，构建时沿用该值。使用 MinGW 从源码构建 DirectXTK 时，将 Windows SDK 中 x64 `fxc.exe` 所在目录加入 `PATH`。
+Assimp 与静态 CLI11 使用构建 triplet，默认为 `x64-mingw-dynamic`。使用 MSVC 时，运行安装脚本前在终端将 `VCPKG_DEFAULT_TRIPLET` 设为 `x64-windows`，构建时沿用该值。使用 MinGW 从源码构建 DirectXTK 时需安装 Windows SDK；安装脚本会自动把其中 x64 `fxc.exe` 所在目录加入 `PATH`。SDK 安装在自定义位置时，自行将该目录加入 `PATH`。
 
 在仓库根目录运行安装脚本。
 
