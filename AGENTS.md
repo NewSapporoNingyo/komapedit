@@ -16,7 +16,7 @@ Use the documents by ownership:
 
 - `README.md` / `docs/README_zhcn.md`: user-visible behavior, setup, usage, supported syntax, and limitations.
 - `TODO.md`: unfinished work only; `docs/TODO_done.md`: completed-work archive.
-- `docs/dev.md` / `docs/dev_zhcn.md`: human development setup, architecture, source map, and validation details.
+- The five developer guides cover human development setup, architecture, the source map, and validation. Use `docs/dev.md` as the baseline. Update the corresponding content in `docs/dev_zhcn.md`, `docs/dev_zhtr.md`, `docs/dev_jp.md`, and `docs/dev_ko.md` in the same change.
 - `docs/ai-dev.md` / `docs/ai-dev_zhcn.md`: guidance for people operating AI coding tools.
 - `.agents/skills/*`: repeatable AI execution workflows.
 - `.agents/memories/*`: durable lessons and historical task evidence.
@@ -183,7 +183,7 @@ All project skills live under `.agents/skills/<name>/SKILL.md`.
 | `komapedit-bve-format-compliance` | Mandatory official-syntax verification for BVE map/list/scenario/train reading, editing, creation, serialization, and writeback |
 | `komapedit-fix` | Evidence-led diagnosis and minimal repair of a concrete defect |
 | `komapedit-slop-fix` | Sustainability audit and evidence-backed cleanup without behavior drift |
-| `komapedit-write-docs` | Documentation ownership, synchronization, bilingual updates, and AGENTS/TODO maintenance |
+| `komapedit-write-docs` | Documentation ownership, five-language developer guide synchronization, and AGENTS/TODO maintenance |
 | `komapedit-source-backed-editing` | Typed map/list edits plus Scenario direct-save drafts, source spans, insertion/deletion, writeback, and edit ABI |
 | `komapedit-resource-list-source-editing` | Station/Structure/Signal/Sound/Sound3D list loading, replacement, creation, blank-list first rows, insertion order, and glare-row workflows |
 | `komapedit-cli-workflow` | CLI sessions and single commands for Map and Scenario queries, edits, and PNG exports |

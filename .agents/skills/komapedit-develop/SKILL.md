@@ -50,6 +50,6 @@ Read every triggered skill before changing files.
 
 ## Finish the change
 
-1. Update documentation according to ownership: user behavior in the paired `README.md`/`docs/README_zhcn.md`, unfinished status in `TODO.md`, completed work in `docs/TODO_done.md`, human development facts in the paired `docs/dev*.md`, AI-operator guidance in the paired `docs/ai-dev*.md`, and reusable AI workflows in `.agents/skills`.
+1. Follow document ownership in `AGENTS.md` and its five-language rule for developer guide changes.
 2. Run `git diff --check` and review the final diff for unrelated churn, encoding damage, generated files, and accidental ABI changes.
 3. Report the outcome first, then changed behavior, validation performed, remaining manual checks, and an English commit-title suggestion when useful.

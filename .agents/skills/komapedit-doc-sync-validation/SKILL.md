@@ -1,6 +1,6 @@
 ---
 name: komapedit-doc-sync-validation
-description: Validate a komapedit documentation synchronization after content is written. Use for documentation-only diffs, paired English/Simplified-Chinese README, developer-guide, or AI-guide updates, skill/index synchronization, syntax/status table parity, UTF-8 and line-ending checks, ignored local documentation, cross-links, or a request to change only necessary documentation.
+description: Validate komapedit documentation after editing. Use for documentation-only diffs, five-language developer guide synchronization, README or AI guide parity, skill indexes, syntax and status tables, UTF-8 and line endings, ignored local documents, or links.
 ---
 
 # Komapedit Documentation Sync Validation
@@ -16,7 +16,7 @@ Use `komapedit-write-docs` to choose content ownership and establish facts. Use 
 ## Check content
 
 1. Map every changed behavior statement to current source, tests, or build scripts.
-2. Compare paired English/Chinese sections for meaning, supported-status wording, row count, column count, and links.
+2. Compare changed sections in `docs/dev.md` with each of the four translations listed in `AGENTS.md`. Check meaning, supported-status wording, command examples, and table row and column counts. Apply the same checks to the corresponding editions of other documents in scope.
 3. Confirm `TODO.md` contains unfinished work only and completed items are archived in `docs/TODO_done.md`.
 4. Confirm `AGENTS.md` indexes detailed skills/memories instead of duplicating their volatile details.
 5. When skills changed, confirm each `SKILL.md` has valid frontmatter, referenced paths and sibling skill names exist, and matching `agents/openai.yaml` metadata is not contradicted by the workflow text.
