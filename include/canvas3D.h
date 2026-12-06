@@ -17,10 +17,12 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 struct ID3D11Device;
 struct MapModel;
+struct Matrix;
 
 struct Canvas3DTrackPoint {
     double distance = 0.0;
@@ -38,6 +40,15 @@ struct Canvas3DTrackPath {
     ImVec4 color = ImVec4(0.7f, 0.7f, 0.7f, 1.0f);
     bool visible = true;
 };
+
+struct Canvas3DOtherTrackPreview {
+    Canvas3DTrackPath path;
+    std::vector<std::pair<std::string, double>> moved_markers;
+    std::vector<std::pair<std::string, std::string>> marker_labels;
+};
+
+Canvas3DTrackPath make_canvas3d_other_track_path(const std::string& key, const Matrix& points,
+                                                ImVec4 color, bool visible);
 
 struct Canvas3DTrackVisibility {
     std::string key;
@@ -455,6 +466,7 @@ enum class Canvas3DSceneEditKind {
     Signal,
     Repeater,
     Sound3D,
+    OtherTrackChange,
 };
 
 struct Canvas3DPlacementEditTarget {
@@ -468,6 +480,8 @@ struct Canvas3DPlacementEditTarget {
     double distance = 0.0;
     bool placement_distance_gizmo = false;
     bool placement_rotation_gizmo = false;
+    bool other_track_x = false;
+    bool other_track_y = false;
     bool has_repeater_end_distance = false;
     double repeater_end_distance = 0.0;
     double x = 0.0;
@@ -596,6 +610,8 @@ public:
     bool set_scene_placement_edit_target(const Canvas3DPlacementEditTarget& target,
                                          bool show_gizmo);
     bool update_scene_placement_instance(const Canvas3DPlacementEditTarget& target);
+    bool set_scene_other_track_preview(std::vector<Canvas3DOtherTrackPreview> tracks,
+                                       std::string& error);
     bool set_scene_repeater_edit_target(const Canvas3DPlacementEditTarget& target,
                                         bool show_gizmo);
     bool update_scene_repeater_segment(const Canvas3DPlacementEditTarget& target);

@@ -446,6 +446,11 @@ Map 表达式通过 `as_number()` 转换操作数。数字编辑字段用 `parse
 - 线形编辑器将画布手势写入按稳定编辑 ID 保存的类型化草稿。后台线程保留最新候选，复用受影响边界之前的采样几何，并按当前模型、草稿和采样参数发布结果。
 - maploader 与 EXE 使用同一 C++ 模块计算正式自轨道与草稿几何。应用将草稿合并到现有编辑账本，执行源码定位、重解析及视图刷新。
 
+#### `src/main_window/other_track_edit.cpp` 与 `src/shared/other_track_geometry.cpp`
+
+- App 将平面图、纵断面和 3D 手势绑定到相同的他轨道编辑 ID 与类型化位置字段。EXE 和 maploader 共用事件展开与几何采样。草稿线程发布受影响轨道的最新几何，3D 场景更新这些轨道的可见块。
+- 松开鼠标时向地图编辑队列提交一次事务。`debug other-track-edit` 通过临时源码夹具验证三种画布的编辑字段、共用预览几何、取消、连续手势、编辑历史和保存重开。
+
 #### `src/canvas2d/canvas2d_view_state.h` 与 `src/canvas2d/canvas2d_view_state.cpp`
 
 - `App` 持有的 `View2D` 保存视图中心、比例、旋转、fit 与拖动状态，并提供 world/screen 转换、屏幕增量平移和自适应范围。

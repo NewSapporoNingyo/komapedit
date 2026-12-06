@@ -535,7 +535,8 @@ void Canvas3D::Impl::draw_scene_track_chunk(SceneTrackChunkGpu& track,
                             const Mat4& view_proj,
                             std::vector<SceneInstanceData>& track_instance,
                             std::string& error,
-                            const SceneFogSample* fog) {
+                            const SceneFogSample* fog,
+                            bool hide_draft_tracks) {
     if (!track.vertex_buffer || !track.index_buffer || track.index_count == 0) return;
 
     track_instance[0] = make_chunk_instance_data(track.origin, render_origin);
@@ -543,7 +544,8 @@ void Canvas3D::Impl::draw_scene_track_chunk(SceneTrackChunkGpu& track,
         return;
     }
     draw_scene_mesh(track.vertex_buffer, track.index_buffer, track.instance_buffer,
-                    track.parts, track.materials, 1, view_proj,
+                    hide_draft_tracks ? track.parts_with_draft : track.parts,
+                    track.materials, 1, view_proj,
                     track_rasterizer_state, false, fog);
     ++scene_stats_value.drawn_track_chunk_count;
 }
@@ -881,8 +883,16 @@ bool Canvas3D::Impl::render_scene_preview_target(const SceneViewProjection& fram
     for (size_t i = 0; i < scene_chunks.size() && i < scene_track_chunks.size(); ++i) {
         KME_SCENE_PROFILE(Tracks);
         if (!scene_chunk_visible(scene_chunks[i], visible_min, visible_max)) continue;
+        const bool draft = !scene_draft_tracks.empty();
+        if (draft && !scene_draft_track_chunk_ready[i]) {
+            scene_draft_track_chunk_ready[i] = build_scene_track_chunk(
+                i, scene_draft_track_paths, scene_draft_tracks_ordered, scene_draft_track_chunks[i], error);
+        }
+        const bool draw_draft = draft && scene_draft_track_chunk_ready[i].value_or(false);
         draw_scene_track_chunk(scene_track_chunks[i], render_origin, view_proj,
-                               track_instance, error, fog_ptr);
+                               track_instance, error, fog_ptr, draw_draft);
+        if (draw_draft) draw_scene_track_chunk(scene_draft_track_chunks[i], render_origin, view_proj,
+                                              track_instance, error, fog_ptr);
     }
     draw_scene_mileage_highlight(render_origin, view_proj, error);
     ScenePickTarget picked_target;

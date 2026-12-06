@@ -13,6 +13,7 @@
 #include "repeater_linkage.h"
 #include "toolbar_icons.h"
 #include "../canvas2d/canvas2d_background.h"
+#include "../shared/other_track_geometry.h"
 
 #include "imgui.h"
 
@@ -309,6 +310,17 @@ struct OtherTrack {
     double range_min = 0.0;
     double range_max = 0.0;
     ImVec4 color = ImVec4(0.2f, 0.7f, 1.0f, 1.0f);
+    std::vector<size_t> change_rows;
+    double source_min = 0.0;
+    double source_max = 0.0;
+};
+
+struct OtherTrackControl {
+    double distance = 0.0;
+    size_t track_index = 0;
+    size_t parameter_count = 0;
+    other_track_geometry::Arguments arguments;
+    other_track_geometry::PositionFields position;
 };
 
 struct Station {
@@ -644,6 +656,8 @@ struct TableUiCache {
 };
 
 const std::string& table_cell(const TableRow& row, const std::string& key);
+std::string format_other_track_change_label(const TableRow& row, std::string_view parameters,
+                                            bool scene_board);
 std::vector<TableRow> hydrate_creator_message_rows(const KvMapSnapshot& snapshot);
 double table_cell_number(const TableRow& row, const std::string& key);
 repeater_linkage::Linkage link_repeater_rows(
@@ -672,6 +686,7 @@ struct MapModel {
     std::vector<TableRow> curve_rows;
     std::vector<TableRow> gradient_rows;
     std::vector<TableRow> other_track_changes;
+    std::vector<OtherTrackControl> other_track_controls;
     std::vector<SpeedLimit> speedlimits;
     std::vector<TableRow> speed_limit_rows;
     std::vector<double> controlpoints;
@@ -848,6 +863,45 @@ using PlanCurveParameterMarker = PlanMarker;
 
 struct OtherTrackChangeMarker : PlanMarker {
     size_t track_index = 0;
+    double elevation = 0.0;
+};
+
+enum class OtherTrackDragSurface { Plan, Profile, Scene };
+
+using OtherTrackDragFields = std::array<std::optional<double>, 3>;
+
+struct OtherTrackDraft {
+    OtherTrackDragFields fields;
+    std::uint64_t revision = 0;
+    std::string plan_label;
+    std::string scene_label;
+};
+
+struct OtherTrackDrag {
+    OtherTrackDragSurface surface;
+    size_t row_index;
+    std::string edit_id;
+    OtherTrackDragFields start;
+    std::optional<OtherTrackDraft> previous;
+    ImVec2 mouse;
+    double distance_per_pixel = 0.0;
+    double height_per_pixel = 0.0;
+    size_t segment = 0;
+    std::pair<double, double> plan_pointer_origin{};
+};
+
+struct OtherTrackPreview {
+    Matrix points;
+    double first = 0.0;
+    double last = 0.0;
+    std::vector<std::pair<std::string, double>> moved_markers;
+    std::vector<std::pair<std::string, std::string>> marker_labels;
+};
+
+struct OtherTrackPreviewResult {
+    std::uint64_t source_revision = 0;
+    std::uint64_t draft_revision = 0;
+    std::map<size_t, OtherTrackPreview> tracks;
 };
 
 using PlanStructureMarker = PlanMarker;
@@ -1020,6 +1074,7 @@ struct PlanData {
 };
 
 struct ProfileOther {
+    size_t track_index = 0;
     std::string key;
     std::vector<double> x;
     std::vector<double> y;
@@ -1044,6 +1099,7 @@ struct ProfileData {
     std::vector<LabelPoint> gradient_labels;
     std::vector<LabelPoint> radius_labels;
     std::vector<OwnTrackEditMarker> gradient_edit_markers;
+    std::vector<OtherTrackChangeMarker> other_track_changes;
     double ymin = -5.0;
     double ymax = 5.0;
 };
@@ -1339,6 +1395,7 @@ struct MapElementPreviewSnapshot {
     std::string row_kind;
     TableRow row;
     size_t row_index = 0;
+    std::optional<OtherTrackControl> other_track_control;
 };
 
 struct RepeaterInspectorDraft {
@@ -2022,6 +2079,7 @@ public:
     static bool debug_section_inspector_lifecycle(std::ostream& out);
     static bool debug_curve_interpolate_contract(double unit_distance, std::ostream& out);
     static bool debug_plan_alignment_contract(double unit_distance, std::ostream& out);
+    static bool debug_other_track_drag_contract(double unit_distance, std::ostream& out);
     static bool debug_csv_write_failure_contract();
     static bool debug_background_texture_contract(
         ID3D11Device* device, const std::string& image_path, std::ostream& out, bool test_pointer_drag);
@@ -2330,6 +2388,18 @@ private:
     enum class GridMode { Fixed, Movable, None };
     enum class Mode { Pan, Measure, Edit, NewAtMileage };
     std::unique_ptr<canvas2d::AlignmentEditor> plan_alignment_;
+    std::map<std::string, OtherTrackDraft> other_track_drafts_;
+    std::optional<OtherTrackDrag> other_track_drag_;
+    std::optional<std::string> other_track_edit_completion_;
+    std::string other_track_selection_;
+    std::uint64_t other_track_draft_revision_ = 0;
+    std::uint64_t scene_other_track_preview_revision_ = 0;
+    std::uint64_t scene_other_track_preview_source_ = 0;
+    OtherTrackPreviewResult other_track_preview_;
+    std::shared_ptr<const Matrix> other_track_preview_own_;
+    std::uint64_t other_track_preview_source_ = 0;
+    std::future<OtherTrackPreviewResult> other_track_preview_future_;
+    std::thread other_track_preview_worker_;
     GridMode grid_mode_ = GridMode::Fixed;
     Mode mode_ = Mode::Pan;
     Mode previous_navigation_mode_ = Mode::Pan;
@@ -2679,6 +2749,7 @@ private:
                                       bool applying_plan_alignment = false,
                                       EditCompletion completed = {},
                                       bool confirm_replacement = false);
+    MapEditLedger projected_map_edit_ledger(const std::string& origin) const;
     static MapEditRefresh map_edit_refresh(const MapEditStep& step);
     static PreparedMapEdit prepare_map_edit(KvEditReplay* replay, const MapEditLedger& ledger,
                                            const MapEditRefresh& refresh, const std::string& path);
@@ -2886,6 +2957,24 @@ private:
     void render_mode_grid_controls();
     bool plan_alignment_actions_available() const;
     bool apply_plan_alignment_drafts();
+    OtherTrackDragFields other_track_values(size_t row_index) const;
+    std::optional<double> other_track_draft_field(size_t row_index,
+                                                 std::string_view key) const;
+    bool begin_other_track_drag(size_t row_index, OtherTrackDragSurface surface,
+                                ImVec2 mouse = {});
+    void update_other_track_drag(double distance_delta, double x_delta, double y_delta);
+    bool update_other_track_mouse_drag(double distance_delta, double x_delta, double y_delta);
+    void finish_other_track_drag();
+    void cancel_other_track_drag();
+    void clear_other_track_drafts();
+    void select_other_track_change(size_t row_index);
+    bool apply_other_track_draft(const std::string& edit_id);
+    void poll_other_track_preview();
+    void sync_scene_other_track_preview();
+    const OtherTrackPreview* other_track_preview(size_t track_index) const;
+    std::pair<double, double> other_track_display_range(size_t track_index) const;
+    TrackPoint position_other_track_marker(const OtherTrackChangeMarker& marker) const;
+    const std::string& other_track_marker_label(const OtherTrackChangeMarker& marker) const;
     void render_station_jump_combo();
     void render_distance_jump_control();
     void render_console();

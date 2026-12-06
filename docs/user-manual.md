@@ -197,6 +197,14 @@ Scroll up or down over a shaded curve, including `Legacy.Curve`, to change its s
 
 The Plan and Profile follow the draft as you edit. Release the drag or finish scrolling to submit an edit. After validation, the working copy, Curve Radius chart, tables, and 3D scene update. Use **Save** to write the working copy.
 
+#### Other-Track Change Points
+
+Enable global **Edit Mode**, choose the pencil in the 2D toolbar, and show the track in **Other Tracks**. Enable **Other Tracks (Profile)** in the **2D View** menu to drag its change points in the Profile chart. The Plan edits mileage and lateral position. The Profile edits mileage and height. Both use 1 m steps from the start of the drag.
+
+Select a 3D change-point board in **Select** mode to show its translation handles. X adjusts lateral position and Y adjusts height in 0.001 m steps. Z moves the statement in 1 m mileage steps. `Position` provides both position fields. X and Y interpolation provide their respective fields when the statement has an explicit position argument. Empty interpolation, cant, and gauge statements provide mileage editing.
+
+The views share a track preview during the gesture. Press **Esc** to restore the starting draft or release the mouse to validate and apply the change to the working copy. Right-click overlapping 2D markers and choose the source statement under **Properties/Edit**. Use **Save** to write the validated changes to the source file.
+
 #### Markers, Navigation, and Editing
 
 - Use `Auxiliary Info` to choose which markers to show.

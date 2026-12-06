@@ -58,8 +58,9 @@ This file archives completed items moved from [`TODO.md`](../TODO.md). Keep new 
 - [x] Edit or delete every official 0/1/2-argument `Curve.Interpolate` statement through the existing typed Curve path while preserving its method, argument count, expressions, comments, encoding, and line endings. Its source-associated 2D endpoint and 3D board expose the shared Properties/Edit and Delete actions.
 
 - [x] Create official 0/1/2-argument `Curve.Interpolate` statements through the independent Track Geometry wizard template, reusing optional-argument dependencies, typed insertion, source preservation, and the shared edit/delete/Apply/Revert/Save lifecycle.
-- [x] Edit or delete supported existing other-track change statements from their edit-mode 2D/3D markers. Track key, method, and argument count remain read-only; insertion, dragging, gizmos, and method conversion are not supported.
+- [x] Edit or delete supported existing other-track change statements from their edit-mode 2D/3D markers. The Inspector edits mileage and the existing arguments.
 - [x] Rename an other-track `trackKey` from the Other Tracks table across every same-key `Track[...]` statement in the root map and Includes, with whole-map duplicate protection and no cascading changes to dependent map elements; the change-point Inspector field remains read-only.
+- [x] [S14](devplan.md#s14) Add other-track change-point dragging to the 2D plan and profile and the 3D translation gizmo. The views share the edit ID and draft geometry, and each completed gesture submits one background edit. Verified dragging in all three views, undo and redo, and saving and reopening GSR 121M.
 
 ### 2D Plan View and Charts
 
@@ -282,8 +283,9 @@ This file archives completed items moved from [`TODO.md`](../TODO.md). Keep new 
 - [x] 通过现有类型化 Curve 路径编辑或删除官方 0/1/2 参数 `Curve.Interpolate` 语句，并保持原方法、参数个数、表达式、注释、编码和换行。带稳定源码关联的 2D 端点与 3D 标牌使用共享的“属性/编辑”和“删除”操作。
 
 - [x] 通过“轨道几何”中的独立向导模板新建官方 0/1/2 参数 `Curve.Interpolate` 语句，复用可选参数联动、类型化插入、源码保留，以及共享编辑/删除/Apply/Revert/Save 生命周期。
-- [x] 从编辑模式下的 2D/3D 标记编辑或删除受支持的既有他轨道变化语句；track key、方法和参数个数只读，暂不支持新建、拖动、gizmo 或方法转换
+- [x] 从编辑模式下的 2D/3D 标记编辑或删除受支持的既有他轨道变化语句。属性窗口可编辑里程和已有参数。
 - [x] 从“其他轨道”表统一重命名根地图及 Include 中同键的全部 `Track[...]` 语句；执行全地图重名保护且不级联修改依赖地图元素，他轨道变化点检查器中的 track key 保持只读
+- [x] [S14](devplan.md#s14) 在 2D 平面图、纵断面和 3D 平移操纵器中拖动他轨道变化点。各视图共用编辑 ID 和草稿几何，每次完成的拖动提交一次后台编辑。GSR 121M 已验证三个视图的拖动、撤销与重做及保存重开。
 
 ### 2D 平面图与图表显示
 

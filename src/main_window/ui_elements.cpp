@@ -1273,6 +1273,7 @@ void App::render() {
     touch_input::new_frame();
     poll_loader();
     poll_map_edit_queue();
+    poll_other_track_preview();
     handle_shortcuts();
     hot_edit_input_active_ = false;
     render_menu();
@@ -1335,7 +1336,11 @@ void App::render() {
         schedule_hot_edit("plan:" + completed->first, [this] { apply_plan_alignment_drafts(); },
                           completed->second);
     }
-    const bool gesture_active = plan_alignment_->dragging() || inspector_.scene_rotation_draft.has_value() ||
+    if (auto completed = std::exchange(other_track_edit_completion_, std::nullopt)) {
+        apply_other_track_draft(*completed);
+    }
+    const bool gesture_active = plan_alignment_->dragging() || other_track_drag_.has_value() ||
+        inspector_.scene_rotation_draft.has_value() ||
         inspector_.scene_translation_draft.has_value();
     if (hot_edit_gesture_active_ && !gesture_active) wake_main_window();
     hot_edit_gesture_active_ = gesture_active;

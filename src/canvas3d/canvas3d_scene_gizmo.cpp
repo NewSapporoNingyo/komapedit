@@ -755,7 +755,8 @@ std::optional<Canvas3DPlacementDragUpdate> Canvas3D::Impl::handle_scene_structur
                 scene_structure_edit.drag_result_target = Canvas3DSceneDragTarget::PutBetweenDistance;
                 scene_structure_edit.drag_value_field = &Canvas3DPlacementEditTarget::distance;
             } else if (scene_structure_edit.current.placement_distance_gizmo ||
-                       (scene_structure_edit.kind == Canvas3DSceneEditKind::Sound3D &&
+                       ((scene_structure_edit.kind == Canvas3DSceneEditKind::Sound3D ||
+                         scene_structure_edit.kind == Canvas3DSceneEditKind::OtherTrackChange) &&
                         scene_structure_edit.dragging_axis == Canvas3DSceneDragAxis::Z)) {
                 scene_structure_edit.drag_result_target = Canvas3DSceneDragTarget::PlacementDistance;
                 scene_structure_edit.drag_value_field = &Canvas3DPlacementEditTarget::distance;
@@ -783,6 +784,7 @@ std::optional<Canvas3DPlacementDragUpdate> Canvas3D::Impl::handle_scene_structur
     }
     const bool released = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
     const bool cancelled = ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
+        ImGui::GetIO().AppFocusLost ||
         !ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) ||
         (!released && !ImGui::IsMouseDown(ImGuiMouseButton_Left));
 
@@ -813,9 +815,11 @@ std::optional<Canvas3DPlacementDragUpdate> Canvas3D::Impl::handle_scene_structur
 
     const auto target = scene_structure_edit.drag_result_target;
     const bool distance_drag = target != Canvas3DSceneDragTarget::Placement;
-    const double candidate = distance_drag
-        ? std::round(scene_structure_edit.drag_start_value + delta)
-        : truncate_gui_thousandths(scene_structure_edit.drag_start_value + delta);
+    const double start = scene_structure_edit.drag_start_value;
+    const double step = distance_drag ? 1.0 : 0.001;
+    const bool other_track = scene_structure_edit.kind == Canvas3DSceneEditKind::OtherTrackChange;
+    const double candidate = other_track ? start + std::round(delta / step) * step
+        : distance_drag ? std::round(start + delta) : truncate_gui_thousandths(start + delta);
     double& current_value = scene_structure_edit.current.*scene_structure_edit.drag_value_field;
     const auto phase = started ? Canvas3DSceneDragPhase::Begin :
         cancelled ? Canvas3DSceneDragPhase::Cancel :
@@ -826,7 +830,9 @@ std::optional<Canvas3DPlacementDragUpdate> Canvas3D::Impl::handle_scene_structur
         const double previous_value = current_value;
         current_value = value;
         bool wrote = false;
-        if (target == Canvas3DSceneDragTarget::PutBetweenDistance) {
+        if (other_track) {
+            wrote = true;
+        } else if (target == Canvas3DSceneDragTarget::PutBetweenDistance) {
             const std::uint64_t sequence = queue_scene_put_between_preview(
                 scene_structure_edit.current);
             wrote = sequence != 0;

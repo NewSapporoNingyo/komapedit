@@ -244,6 +244,12 @@ void App::render_map_element_field_inputs(
         inspector.row_kind == "structure.put" || repeater_inspector;
     const bool section_inspector = inspector.row_kind == "section.begin" ||
         inspector.row_kind == "section.speedLimit";
+    const bool other_track_draft = &inspector == &inspector_ &&
+        inspector.row_kind == "otherTrack.change" && other_track_drafts_.count(inspector.edit_id);
+    size_t draft_row = inspector.model_row_index;
+    if (other_track_draft && inspector.model_row_source_revision != plan_data_source_revision_) {
+        find_row_index_by_edit_id(model_.other_track_changes, inspector.edit_id, draft_row);
+    }
     for (size_t field_index = 0; field_index < inspector.fields.size(); ++field_index) {
         MapElementEditFieldState& field = inspector.fields[field_index];
         if (repeater_inspector && is_repeater_structure_key_field(field)) {
@@ -265,6 +271,18 @@ void App::render_map_element_field_inputs(
         if (changed) ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.28f, 0.23f, 0.08f, 1.0f));
         const float input_width =
             std::max(160.0f, ImGui::GetContentRegionAvail().x * 0.55f);
+        if (other_track_draft && draft_row < model_.other_track_changes.size() &&
+            model_.other_track_changes[draft_row].edit_id == inspector.edit_id) {
+            auto preview = field;
+            if (const auto value = other_track_draft_field(draft_row, field.key)) {
+                set_edit_field_buffer(preview, format_double(*value, 9));
+            }
+            ImGui::BeginDisabled();
+            render_map_element_field_control(preview, input_width, inspector.row_kind);
+            ImGui::EndDisabled();
+            if (changed) ImGui::PopStyleColor();
+            continue;
+        }
         ImGui::BeginDisabled(field.read_only || field.disabled);
         const std::string previous_value = edit_field_buffer_text(field);
         const bool input_changed = render_map_element_field_control(

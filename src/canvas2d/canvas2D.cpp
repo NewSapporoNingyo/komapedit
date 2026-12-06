@@ -404,11 +404,7 @@ PlanData App::build_plan_data() const {
     if (edit_mode_enabled_) {
         for (const OtherTrackChangeMarker& source : other_track_change_marker_cache_) {
             if (source.d < dmin_ || source.d > dmax_) continue;
-            OtherTrackChangeMarker marker = source;
-            const ImVec2 point = project_xy(marker.d, marker.x, marker.y);
-            marker.x = point.x;
-            marker.y = point.y;
-            out.other_track_change_markers.push_back(std::move(marker));
+            out.other_track_change_markers.push_back(source);
         }
     }
     auto append_repeater_marker = [&](const PlanRepeaterMarker& source, size_t row_index) {
@@ -678,6 +674,7 @@ ProfileData App::build_profile_data() const {
             if (!t.visible || t.points.empty()) continue;
             const Matrix& points = projection ? projection->other_tracks[index] : t.points;
             ProfileOther po;
+            po.track_index = index;
             po.key = t.key;
             po.color = t.color;
             double rmin = std::max(dmin_, t.range_min);
@@ -689,6 +686,11 @@ ProfileData App::build_profile_data() const {
                 po.y.push_back(points.at(r, 3) - model_.height_origin);
             }
             if (!po.x.empty()) out.other.push_back(std::move(po));
+        }
+        if (edit_mode_enabled_) {
+            for (const auto& marker : other_track_change_marker_cache_) {
+                if (marker.d >= dmin_ && marker.d <= dmax_) out.other_track_changes.push_back(marker);
+            }
         }
     }
 
@@ -821,6 +823,9 @@ void App::set_2d_mode(Mode mode) {
         previous_navigation_mode_ = mode_;
     }
     if (mode_ == Mode::Edit) plan_alignment_->cancel_drag();
+    if (other_track_drag_ && other_track_drag_->surface != OtherTrackDragSurface::Scene) {
+        cancel_other_track_drag();
+    }
     if (is_2d_mileage_mode()) clear_measure();
     mode_ = mode;
     wake_main_window();
@@ -1041,19 +1046,92 @@ void App::render_plan_canvas(ImVec2 size, bool offscreen) {
     const bool background_mouse = io.MouseSource == ImGuiMouseSource_Mouse &&
         touch.active_count == 0 && !touch.tap;
     const bool background_input = process_background_drag(
-        origin, avail, background_handle_scale, hovered && !plan_alignment_->dragging(),
+        origin, avail, background_handle_scale,
+        hovered && !plan_alignment_->dragging() && !other_track_drag_,
         background_mouse);
+    const float marker_canvas_margin = std::max(12.0f, 12.0f * marker_size_scale);
+    const auto other_track_hit = [&](const PlanScreenTransform& transform, bool enabled)
+        -> std::optional<MarkerHit> {
+        if (!enabled || !edit_actions_available()) return std::nullopt;
+        std::optional<MarkerHit> best;
+        bool selected = false;
+        for (const auto& marker : data.other_track_change_markers) {
+            if (!model_.other_tracks[marker.track_index].visible) continue;
+            const auto point = position_other_track_marker(marker);
+            const auto [first, last] = other_track_display_range(marker.track_index);
+            if (point.d < std::max(dmin_, first) || point.d > std::min(dmax_, last)) continue;
+            const auto [x, y] = transform.model_to_plan(point.x, point.y);
+            const auto hit = canvas2d::marker_screen_distance_squared(
+                transform, x, y, mouse, origin, avail, marker_canvas_margin);
+            if (!hit || *hit > static_cast<double>(marker_canvas_margin) * marker_canvas_margin) continue;
+            const bool is_selected = marker.edit_id == other_track_selection_;
+            if (!best || (is_selected && !selected) ||
+                (is_selected == selected && *hit < best->dist_sq)) {
+                best = MarkerHit{marker.row_index, *hit};
+                selected = is_selected;
+            }
+        }
+        return best;
+    };
     bool alignment_input = false;
     if (alignment_mode) {
         const auto input_transform = make_plan_transform(plan_view_, -data.origin_angle, origin, avail);
-        const auto* input_overlay = plan_alignment_->overlay(
-            data, plan_data_cache_.generation, input_transform);
-        alignment_input = plan_alignment_->process_mouse(
-            data, input_overlay, plan_alignment_->geometry(model_.own), input_transform, mouse,
-            dmin_, dmax_, marker_size_scale,
-            hovered && !background_input && !picking_background_station && !touch.tap && touch.active_count == 0 &&
-                plan_alignment_actions_available(),
-            show_plan_curves, plan_marker_selection_);
+        const bool can_start = hovered && !background_input && !picking_background_station &&
+            !touch.tap && touch.active_count == 0 && plan_alignment_actions_available();
+        const auto project_pointer = [&](size_t& segment) {
+            const Matrix& own = model_.own;
+            const auto [mx, my] = input_transform.screen_to_plan(mouse);
+            struct Projection { double squared, distance, x; };
+            const auto project_segment = [&](size_t index) {
+                const auto [ax, ay] = input_transform.model_to_plan(own.at(index, 1), own.at(index, 2));
+                const auto [bx, by] = input_transform.model_to_plan(own.at(index + 1, 1), own.at(index + 1, 2));
+                const double dx = bx - ax, dy = by - ay;
+                const double length_squared = dx * dx + dy * dy;
+                const double offset_x = mx - ax, offset_y = my - ay;
+                const double t = length_squared == 0.0 ? 0.0 : std::clamp(
+                    (dx * offset_x + dy * offset_y) / length_squared, 0.0, 1.0);
+                const double px = offset_x - t * dx, py = offset_y - t * dy;
+                return Projection{px * px + py * py,
+                    own.at(index, 0) + t * (own.at(index + 1, 0) - own.at(index, 0)),
+                    length_squared == 0.0 ? 0.0 : (dx * py - dy * px) / std::sqrt(length_squared)};
+            };
+            auto best = project_segment(segment);
+            const auto walk = [&](int direction) {
+                while (direction < 0 ? segment > 0 : segment + 2 < own.rows) {
+                    const size_t next = direction < 0 ? segment - 1 : segment + 1;
+                    const auto candidate = project_segment(next);
+                    if (candidate.squared >= best.squared) break;
+                    best = candidate;
+                    segment = next;
+                }
+            };
+            walk(-1);
+            walk(1);
+            return std::make_pair(best.distance, best.x);
+        };
+        if (!other_track_drag_ && !plan_alignment_->dragging() && can_start && !io.KeyCtrl &&
+            !offscreen && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            if (const auto hit = other_track_hit(input_transform, true);
+                hit && begin_other_track_drag(hit->row_index, OtherTrackDragSurface::Plan, mouse)) {
+                auto& gesture = *other_track_drag_;
+                const size_t row = matrix_lower_bound_distance(model_.own, *gesture.start[0]);
+                gesture.segment = row == 0 ? 0 : std::min(row - 1, model_.own.rows - 2);
+                gesture.plan_pointer_origin = project_pointer(gesture.segment);
+            }
+        }
+        if (other_track_drag_ && other_track_drag_->surface == OtherTrackDragSurface::Plan) {
+            const auto [distance, lateral] = project_pointer(other_track_drag_->segment);
+            const auto [initial_distance, initial_lateral] = other_track_drag_->plan_pointer_origin;
+            alignment_input = update_other_track_mouse_drag(
+                distance - initial_distance, lateral - initial_lateral, 0.0);
+        } else if (!other_track_drag_) {
+            const auto* input_overlay = plan_alignment_->overlay(
+                data, plan_data_cache_.generation, input_transform);
+            alignment_input = plan_alignment_->process_mouse(
+                data, input_overlay, plan_alignment_->geometry(model_.own), input_transform, mouse,
+                dmin_, dmax_, marker_size_scale, can_start,
+                show_plan_curves, plan_marker_selection_);
+        }
         if (plan_data_cache_.alignment_marker_revision != plan_alignment_->marker_revision()) {
             current_plan_data();
         }
@@ -1097,12 +1175,12 @@ void App::render_plan_canvas(ImVec2 size, bool offscreen) {
 
     bool dense_repeater_marker_lod = dense_repeater_overview_lod(data.visible_repeater_count, plan_view_.scale);
     bool overview_marker_lod = dense_repeater_marker_lod;
-    const float marker_canvas_margin = std::max(12.0f, 12.0f * marker_size_scale);
     const double marker_hover_radius = static_cast<double>(marker_canvas_margin);
     const double marker_hover_radius_sq = marker_hover_radius * marker_hover_radius;
     const bool marker_hits_enabled =
         hovered && mode_ != Mode::Measure &&
-        !background_input && !picking_background_station && !plan_alignment_->dragging();
+        !background_input && !picking_background_station &&
+        !plan_alignment_->dragging() && !other_track_drag_;
     auto nearest_marker_hit = [&](const auto& markers,
                                   const PlanScreenTransform& hit_transform,
                                   bool suppressed = false) -> std::optional<MarkerHit> {
@@ -1174,25 +1252,8 @@ void App::render_plan_canvas(ImVec2 size, bool offscreen) {
         nearest_marker_hit(data.curve_center_markers, hit_transform);
     std::optional<MarkerHit> hovered_curve_function_hit =
         nearest_marker_hit(data.curve_function_markers, hit_transform);
-    const auto visible_other_track = [&](const OtherTrackChangeMarker& marker) -> const OtherTrack* {
-        const OtherTrack& track = model_.other_tracks[marker.track_index];
-        if (!track.visible || marker.d < std::max(dmin_, track.range_min) ||
-            marker.d > std::min(dmax_, track.range_max)) return nullptr;
-        return &track;
-    };
-    std::optional<MarkerHit> hovered_other_track_change_hit;
-    if (marker_hits_enabled && edit_actions_available()) {
-        double best = marker_hover_radius_sq;
-        for (const OtherTrackChangeMarker& marker : data.other_track_change_markers) {
-            if (!visible_other_track(marker)) continue;
-            const auto distance = canvas2d::marker_screen_distance_squared(
-                hit_transform, marker.x, marker.y, mouse, origin, avail, marker_canvas_margin);
-            if (distance && *distance <= best) {
-                best = *distance;
-                hovered_other_track_change_hit = MarkerHit{marker.row_index, *distance};
-            }
-        }
-    }
+    const auto hovered_other_track_change_hit = other_track_hit(hit_transform, marker_hits_enabled);
+    if (alignment_mode && hovered_other_track_change_hit && !io.KeyCtrl) set_move_cursor();
     debug_plan_stage("hit_test");
     auto select_nearest_touch_marker = [&]() {
         std::optional<PlanMarkerSelection> best;
@@ -1479,31 +1540,37 @@ void App::render_plan_canvas(ImVec2 size, bool offscreen) {
     for (size_t index = 0; index < model_.other_tracks.size(); ++index) {
         const auto& t = model_.other_tracks[index];
         if (!t.visible || t.points.empty()) continue;
-        const Matrix& points = projection ? projection->other_tracks[index] : t.points;
-        double rmin = std::max(dmin_, t.range_min);
-        double rmax = std::min(dmax_, t.range_max);
+        const auto* preview = other_track_preview(index);
+        const Matrix& points = preview ? preview->points :
+            projection ? projection->other_tracks[index] : t.points;
+        const auto [first, last] = other_track_display_range(index);
+        double rmin = std::max(dmin_, first);
+        double rmax = std::min(dmax_, last);
         draw_matrix_plan_polyline(draw, points, rmin, rmax, transform, origin, avail, color_u32(t.color), line_widths.other_track_px);
     }
     if (edit_actions_available()) {
         for (const OtherTrackChangeMarker& marker : data.other_track_change_markers) {
-            const OtherTrack* track = visible_other_track(marker);
-            if (!track) continue;
-            const ImVec2 point = transform.plan_to_screen(marker.x, marker.y);
+            const auto& track = model_.other_tracks[marker.track_index];
+            if (!track.visible) continue;
+            const auto preview = position_other_track_marker(marker);
+            const auto [first, last] = other_track_display_range(marker.track_index);
+            if (preview.d < std::max(dmin_, first) || preview.d > std::min(dmax_, last)) continue;
+            const ImVec2 point = transform.model_to_screen(preview.x, preview.y);
             if (!point_near_canvas(point, origin, avail)) continue;
             const bool hovered_marker = hovered_other_track_change_hit &&
                 hovered_other_track_change_hit->row_index == marker.row_index;
             const bool active = marker_emphasized(
                 PlanMarkerKind::OtherTrackChange, marker.row_index,
                 hovered_marker);
-            const ImU32 color = color_u32(track->color);
+            const ImU32 color = color_u32(track.color);
             draw_selected_marker_ring(point, PlanMarkerKind::OtherTrackChange,
                                       marker.row_index, color);
             const float radius = 5.0f * marker_size_scale *
                 (active ? 1.28f : 1.0f);
             draw_map_marker_icon(
                 draw, MapMarkerVisualKind::OtherTrackChange, point,
-                (radius + 1.5f) / 0.64f, 0.0f, &track->color);
-            if (active) draw_plan_small_text(draw, point, color, marker.label);
+                (radius + 1.5f) / 0.64f, 0.0f, &track.color);
+            if (active) draw_plan_small_text(draw, point, color, other_track_marker_label(marker));
         }
     }
     debug_plan_stage("tracks");

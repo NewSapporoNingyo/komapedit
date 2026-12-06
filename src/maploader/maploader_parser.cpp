@@ -9,6 +9,7 @@
  */
 
 #include "maploader_internal.h"
+#include "other_track_geometry.h"
 
 #include <tuple>
 
@@ -1727,70 +1728,43 @@ private:
     void dispatch_track(const Value& track_key, const std::vector<std::string>& labels,
                         const std::string& fn, const std::vector<Value>& a,
                         size_t explicit_argument_count) {
-        auto add_change = [&](const std::string& method) {
-            OtherTrackChange row;
-            row.distance = ctx_.distance;
-            row.track_key = track_key;
-            row.method = method;
-            row.parameters.assign(a.begin(), a.begin() + explicit_argument_count);
-            row.file_path = ctx_.current_file_path;
-            row.order = ctx_.next_parse_order();
-            attach_active_edit_ref(ctx_, row);
-            ctx_.other_track_changes.push_back(std::move(row));
-        };
-        if (labels.size() == 1 && fn == "position") {
-            add_change("Track.Position");
-            track_position(track_key, a);
-            return;
-        }
-        if (labels.size() == 1 && fn == "cant") {
-            add_change("Track.Cant");
-            put_other(ctx_, track_key, "cant", arg_or_null(a), "i");
-            return;
-        }
-        if (labels.size() == 1 && fn == "gauge") {
-            add_change("Track.Gauge");
-            put_other(ctx_, track_key, "gauge", arg_or_null(a));
-            return;
-        }
-        if (labels.size() >= 2 && (labels[1] == "x" || labels[1] == "y") && fn == "interpolate") {
-            add_change(labels[1] == "x" ? "Track.X.Interpolate" : "Track.Y.Interpolate");
-            put_track_position(track_key, labels[1], a[0], arg_or_null(a, 1));
-            return;
-        }
-        if (labels.size() >= 2 && labels[1] == "cant") {
-            const std::string suffix =
+        OtherTrackChange row;
+        row.distance = ctx_.distance;
+        row.track_key = track_key;
+        if (labels.size() == 1) {
+            row.method = fn == "position" ? "Track.Position" :
+                         fn == "cant" ? "Track.Cant" : "Track.Gauge";
+        } else if (labels[1] == "x" || labels[1] == "y") {
+            row.method = labels[1] == "x" ? "Track.X.Interpolate" : "Track.Y.Interpolate";
+        } else {
+            const char* suffix =
                 fn == "setgauge" ? "SetGauge" :
                 fn == "setcenter" ? "SetCenter" :
                 fn == "setfunction" ? "SetFunction" :
                 fn == "begintransition" ? "BeginTransition" :
                 fn == "begin" ? "Begin" :
                 fn == "end" ? "End" : "Interpolate";
-            add_change("Track.Cant." + suffix);
-            if (fn == "setgauge") put_other(ctx_, track_key, "gauge", arg_or_null(a));
-            else if (fn == "setcenter") put_other(ctx_, track_key, "center", arg_or_null(a));
-            else if (fn == "setfunction") put_other(ctx_, track_key, "interpolate_func", Value::str(as_number(arg_or_null(a)) == 0.0 ? "sin" : "line"));
-            else if (fn == "begintransition") put_other(ctx_, track_key, "cant", Value::null(), "bt");
-            else if (fn == "begin") put_other(ctx_, track_key, "cant", arg_or_null(a), "i");
-            else if (fn == "end") put_other(ctx_, track_key, "cant", Value::num(0.0), "i");
-            else if (fn == "interpolate") put_other(ctx_, track_key, "cant", arg_or_null(a), "i");
+            row.method = std::string("Track.Cant.") + suffix;
         }
-    }
+        row.parameters.assign(a.begin(), a.begin() + explicit_argument_count);
+        row.file_path = ctx_.current_file_path;
+        row.order = ctx_.next_parse_order();
+        attach_active_edit_ref(ctx_, row);
 
-    void put_track_position(const Value& track_key, const std::string& axis,
-                            const Value& position, const Value& radius) {
-        put_other(ctx_, track_key, axis + ".position", position);
-        put_other(ctx_, track_key, axis + ".radius", radius);
-    }
-
-    void track_position(const Value& track_key, const std::vector<Value>& a) {
-        const Value zero = Value::num(0.0);
-        const auto or_zero = [&](size_t index) -> const Value& {
-            const Value& value = arg_or_null(a, index);
-            return value.is_null() ? zero : value;
-        };
-        put_track_position(track_key, "x", or_zero(0), or_zero(2));
-        put_track_position(track_key, "y", or_zero(1), or_zero(3));
+        other_track_geometry::Arguments arguments;
+        for (size_t i = 0; i < explicit_argument_count; ++i) {
+            if (!a[i].is_null()) arguments[i] = a[i].number;
+        }
+        for (const auto& event : other_track_geometry::statement_events(
+                 row.method, arguments, row.distance)) {
+            const auto number = event.value.number;
+            Value value = number ? Value::num(*number) : Value::null();
+            if (event.key == "interpolate_func") {
+                value = Value::str(*number == 0.0 ? "sin" : "line");
+            }
+            put_other(ctx_, track_key, std::string(event.key), value, std::string(event.flag));
+        }
+        ctx_.other_track_changes.push_back(std::move(row));
     }
 
     void dispatch_speedlimit(const std::string& fn, const std::vector<Value>& a) {

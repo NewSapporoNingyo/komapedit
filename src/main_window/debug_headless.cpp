@@ -2911,6 +2911,7 @@ int App::run_debug_headless_other_track_edit(
              << "committed_new=\"" << updated_text << "\"\n";
     }
 
+    check("drag_contract", debug_other_track_drag_contract(options.unit_distance, *out));
     *out << "logical_row_count=" << load.model.other_track_changes.size() << "\n"
          << "result=" << (failed_cases == 0 ? "PASS" : "FAIL") << "\n";
     out->flush();

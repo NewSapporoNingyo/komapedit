@@ -373,13 +373,15 @@ std::vector<PlanContextMenuEntry> App::collect_plan_context_entries(
     };
     if (edit_actions_available()) {
         for (const OtherTrackChangeMarker& marker : other_track_change_marker_cache_) {
-            if (marker.track_index >= model_.other_tracks.size()) continue;
             const OtherTrack& track = model_.other_tracks[marker.track_index];
-            if (!track.visible || marker.d < std::max(dmin_, track.range_min) ||
-                marker.d > std::min(dmax_, track.range_max)) {
+            if (!track.visible) continue;
+            const auto display = position_other_track_marker(marker);
+            const auto [first, last] = other_track_display_range(marker.track_index);
+            if (display.d < std::max(dmin_, first) ||
+                display.d > std::min(dmax_, last)) {
                 continue;
             }
-            const auto point = hit_transform.model_to_plan(marker.x, marker.y);
+            const auto point = hit_transform.model_to_plan(display.x, display.y);
             add_candidate(PlanMarkerKind::OtherTrackChange, marker.row_index,
                           point.first, point.second, marker.edit_id, "otherTrack.change");
         }

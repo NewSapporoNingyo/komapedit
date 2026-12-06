@@ -117,6 +117,12 @@ struct SceneMarkerGpuLocation {
     size_t vertex_count = 0;
     size_t range_count = 0;
     bool valid = false;
+    float lateral_offset = 0.0f;
+};
+
+struct SceneDraftMarkerBaseline {
+    Canvas3DTrackPoint point;
+    std::string label;
 };
 
 struct SceneMarkerChunkGpu {
@@ -125,6 +131,7 @@ struct SceneMarkerChunkGpu {
     ID3D11Buffer* pick_index_buffer = nullptr;
     std::vector<unsigned int> source_indices;
     std::vector<SceneMarkerIndexRange> ranges;
+    std::vector<size_t> marker_indices;
     DVec3 origin;
     double d_min = 0.0;
     double d_max = 0.0;
@@ -293,6 +300,8 @@ struct SceneTrackChunkGpu {
     UINT index_count = 0;
     std::vector<MeshPart> parts;
     std::vector<GpuMaterial> materials;
+    std::vector<size_t> path_indices;
+    std::vector<MeshPart> parts_with_draft;
 };
 
 struct SceneMileagePickPoint {

@@ -38,6 +38,7 @@ bool Canvas3D::Impl::same_placement_edit_target(const Canvas3DPlacementEditTarge
         a.distance == b.distance &&
         a.placement_distance_gizmo == b.placement_distance_gizmo &&
         a.placement_rotation_gizmo == b.placement_rotation_gizmo &&
+        a.other_track_x == b.other_track_x && a.other_track_y == b.other_track_y &&
         a.has_repeater_end_distance == b.has_repeater_end_distance &&
         a.repeater_end_distance == b.repeater_end_distance &&
         a.x == b.x && a.y == b.y && a.z == b.z &&
@@ -376,9 +377,14 @@ bool Canvas3D::Impl::update_scene_sound3d_marker(const std::string& edit_id,
     const size_t marker_index = index_it->second;
     Canvas3DTrackPoint track_point;
     if (!sample_own_track(distance, track_point)) return false;
+    return replace_scene_marker_position(marker_index, scene_sound3d_source_point(track_point, x, y));
+}
+
+bool Canvas3D::Impl::replace_scene_marker_position(size_t marker_index, const Canvas3DTrackPoint& point,
+                                                    const std::string* label) {
     Canvas3DSceneMarker replacement = scene_data.markers[marker_index];
-    if (replacement.kind != MapMarkerVisualKind::MapSound3D) return false;
-    replacement.track_point = scene_sound3d_source_point(track_point, x, y);
+    replacement.track_point = point;
+    if (label) replacement.label = *label;
 
     if (marker_index >= scene_marker_locations.size()) {
         scene_data.markers[marker_index] = std::move(replacement);
@@ -410,24 +416,25 @@ bool Canvas3D::Impl::update_scene_sound3d_marker(const std::string& edit_id,
     std::vector<unsigned int> indices;
     std::vector<SceneMarkerIndexRange> ranges;
     const SceneMarkerGeometrySpan span = append_scene_marker_geometry(
-        replacement, marker_index, chunk.origin, 0.0f,
+        replacement, marker_index, chunk.origin, location.lateral_offset,
         *scene_marker_font, *baked, scene_marker_font_size,
         vertices, indices, ranges);
-    if (span.vertex_count != location.vertex_count ||
-        span.range_count != location.range_count ||
-        vertices.empty()) {
-        return false;
-    }
-    for (size_t range_index = 0; range_index < ranges.size(); ++range_index) {
-        const SceneMarkerIndexRange& previous =
-            chunk.ranges[location.range_index + range_index];
-        const SceneMarkerIndexRange& updated = ranges[range_index];
-        if (previous.kind != updated.kind ||
-            previous.marker_index != updated.marker_index ||
-            previous.label != updated.label ||
-            previous.count != updated.count) {
+    const bool fits = span.vertex_count == location.vertex_count &&
+        span.range_count == location.range_count && !vertices.empty() &&
+        std::equal(ranges.begin(), ranges.end(), chunk.ranges.begin() + location.range_index,
+            [](const auto& previous, const auto& updated) {
+                return std::tie(previous.kind, previous.marker_index, previous.label, previous.count) ==
+                    std::tie(updated.kind, updated.marker_index, updated.label, updated.count);
+            });
+    if (!fits) {
+        std::string error;
+        std::swap(scene_data.markers[marker_index], replacement);
+        if (!build_scene_marker_chunk(location.chunk_index, *scene_marker_font, *baked,
+                                      scene_marker_font_size, error)) {
+            std::swap(scene_data.markers[marker_index], replacement);
             return false;
         }
+        return rebuild_scene_marker_visible_indices(error, location.chunk_index);
     }
     const size_t byte_first = location.vertex_first * sizeof(SceneMarkerVertex);
     const size_t byte_end =
@@ -450,6 +457,75 @@ bool Canvas3D::Impl::update_scene_sound3d_marker(const std::string& edit_id,
         destination.up = source.up;
     }
     scene_data.markers[marker_index] = std::move(replacement);
+    return true;
+}
+
+bool Canvas3D::Impl::set_scene_other_track_preview(std::vector<Canvas3DOtherTrackPreview> inputs,
+                                                  std::string& error) {
+    error.clear();
+    if (!scene_active) return true;
+
+    std::map<size_t, Canvas3DTrackPath> tracks;
+    std::unordered_map<std::string, double> moved;
+    std::unordered_map<std::string, std::string> labels;
+    for (auto& input : inputs) {
+        const auto it = std::find_if(scene_data.tracks.begin(), scene_data.tracks.end(),
+            [&](const auto& track) { return track.key == input.path.key; });
+        if (it == scene_data.tracks.end()) continue;
+        tracks.emplace(static_cast<size_t>(it - scene_data.tracks.begin()), std::move(input.path));
+        for (const auto& entry : input.moved_markers) moved.emplace(entry);
+        for (auto& [id, label] : input.marker_labels) labels.emplace(std::move(id), std::move(label));
+    }
+
+    std::unordered_map<std::string_view, const Canvas3DTrackPath*> by_key;
+    for (const auto& [index, path] : tracks) by_key.emplace(path.key, &path);
+    const auto same_point = [](const Canvas3DTrackPoint& a, const Canvas3DTrackPoint& b) {
+        return std::tie(a.distance, a.x, a.y, a.z, a.theta, a.cant_angle) ==
+            std::tie(b.distance, b.x, b.y, b.z, b.theta, b.cant_angle);
+    };
+    std::vector<std::pair<std::string, SceneDraftMarkerBaseline>> updates;
+    std::unordered_map<std::string, SceneDraftMarkerBaseline> baselines;
+    for (const auto& [id, marker_index] : scene_other_track_marker_indices) {
+        const auto& marker = scene_data.markers[marker_index];
+        const auto original = scene_draft_marker_baselines.find(id);
+        const auto path = by_key.find(marker.track_key);
+        if (path == by_key.end()) {
+            if (original != scene_draft_marker_baselines.end()) updates.emplace_back(id, original->second);
+            continue;
+        }
+        auto baseline = original == scene_draft_marker_baselines.end()
+            ? SceneDraftMarkerBaseline{marker.track_point, marker.label} : original->second;
+        const auto distance = moved.find(id);
+        if (const auto point = scene_sample_track_path_points(
+                *path->second, distance == moved.end() ? baseline.point.distance : distance->second)) {
+            const auto text = labels.find(id);
+            const auto& label = text == labels.end() ? baseline.label : text->second;
+            if (!same_point(marker.track_point, *point) || marker.label != label) {
+                updates.emplace_back(id, SceneDraftMarkerBaseline{*point, label});
+            }
+            baselines.emplace(id, std::move(baseline));
+        }
+    }
+    for (const auto& [id, update] : updates) {
+        if (!replace_scene_marker_position(scene_other_track_marker_indices.at(id), update.point, &update.label)) {
+            error = "failed to update other-track preview marker";
+            return false;
+        }
+    }
+    scene_draft_marker_baselines = std::move(baselines);
+
+    const bool same_tracks = tracks.size() == scene_draft_tracks.size() &&
+        std::equal(tracks.begin(), tracks.end(), scene_draft_tracks.begin(),
+                   [](const auto& a, const auto& b) { return a.first == b.first; });
+    scene_draft_tracks = std::move(tracks);
+    scene_draft_track_paths.clear();
+    scene_draft_tracks_ordered.clear();
+    for (const auto& [index, path] : scene_draft_tracks) {
+        scene_draft_track_paths.emplace_back(index, &path);
+        scene_draft_tracks_ordered.push_back(scene_track_sampling::has_ordered_finite_distances(path));
+    }
+    if (!same_tracks) update_scene_draft_track_parts();
+    reset_scene_draft_track_chunks();
     return true;
 }
 
@@ -645,7 +721,7 @@ void Canvas3D::Impl::clear_scene_placement_edit_target() {
             }
         }
         release_unused_put_between_preview_base_models();
-    } else {
+    } else if (kind != Canvas3DSceneEditKind::OtherTrackChange) {
         write_scene_placement_instance(edit_id, std::move(baseline));
     }
 }
@@ -667,13 +743,34 @@ bool Canvas3D::Impl::set_scene_placement_edit_target(const Canvas3DPlacementEdit
     if (target.kind != Canvas3DSceneEditKind::Structure &&
         target.kind != Canvas3DSceneEditKind::StructurePutBetween &&
         target.kind != Canvas3DSceneEditKind::Signal &&
-        target.kind != Canvas3DSceneEditKind::Sound3D) {
+        target.kind != Canvas3DSceneEditKind::Sound3D &&
+        target.kind != Canvas3DSceneEditKind::OtherTrackChange) {
         return false;
     }
     if (scene_structure_edit.active &&
         (scene_structure_edit.kind != target.kind ||
          scene_structure_edit.edit_id != target.edit_id)) {
         clear_scene_placement_edit_target();
+    }
+    if (target.kind == Canvas3DSceneEditKind::OtherTrackChange) {
+        const auto marker = scene_other_track_marker_indices.find(target.edit_id);
+        SceneGizmoHandle gizmo;
+        Canvas3DTrackPoint own;
+        if (marker == scene_other_track_marker_indices.end() ||
+            !track_distance_gizmo_frame({}, target.distance, gizmo) ||
+            !sample_own_track(target.distance, own)) return false;
+        const auto& point = scene_data.markers[marker->second].track_point;
+        gizmo.origin = {point.x, point.y, point.z};
+        gizmo.axes[0] = {std::cos(own.theta), 0.0, std::sin(own.theta)};
+        gizmo.axes[1] = {0.0, 1.0, 0.0};
+        gizmo.enabled = {{target.other_track_x, target.other_track_y, true}};
+        scene_structure_edit.active = true;
+        scene_structure_edit.kind = target.kind;
+        scene_structure_edit.edit_id = target.edit_id;
+        scene_structure_edit.current = target;
+        scene_structure_edit.show_gizmo = show_gizmo;
+        scene_structure_edit.placement_gizmo = gizmo;
+        return true;
     }
     if (target.kind == Canvas3DSceneEditKind::Sound3D) {
         if (!scene_structure_edit.active) {

@@ -529,16 +529,17 @@ void populate_canvas3d_scene_markers(
         }
     }
 
+    std::unordered_map<std::string_view, const Canvas3DTrackPath*> other_paths;
+    for (const auto& path : scene.tracks) other_paths.emplace(path.key, &path);
     for (size_t row_index = 0; row_index < model.other_track_changes.size();
          ++row_index) {
         const TableRow& row = model.other_track_changes[row_index];
         if (row.edit_id.empty()) continue;
-        const std::string track_key = table_cell(row, "trackKey");
-        const std::string normalized_key = normalize_track_lookup_key(track_key);
-        const Canvas3DTrackPath* path =
-            placement_tracks.find_other(scene, normalized_key);
-        if (!path || path->points.empty()) continue;
-        const double distance = table_cell_number(row, "distance");
+        const auto& control = model.other_track_controls[row_index];
+        const auto found = other_paths.find(model.other_tracks[control.track_index].key);
+        if (found == other_paths.end() || found->second->points.empty()) continue;
+        const auto* path = found->second;
+        const double distance = control.distance;
         if (!std::isfinite(distance) ||
             distance < path->points.front().distance ||
             distance > path->points.back().distance) continue;
@@ -548,29 +549,7 @@ void populate_canvas3d_scene_markers(
         Canvas3DSceneMarker marker;
         marker.kind = MapMarkerVisualKind::OtherTrackChange;
         marker.track_point = *point;
-        const std::string& method = table_cell(row, "method");
-        const std::string& parameters = table_cell(row, "parameters");
-        const size_t method_offset = method.compare(0, 6, "Track.") == 0 ? 6 : 0;
-        std::string label;
-        label.reserve(track_key.size() + method.size() + parameters.size() + 2);
-        label.append(track_key);
-        label.push_back('\n');
-        label.append(method, method_offset, std::string::npos);
-        label.push_back('\n');
-        bool comma_pending = false;
-        for (const char character : parameters) {
-            if (character == ',') {
-                comma_pending = true;
-                continue;
-            }
-            if (comma_pending) {
-                if (std::isspace(static_cast<unsigned char>(character))) continue;
-                label.push_back(' ');
-                comma_pending = false;
-            }
-            label.push_back(character);
-        }
-        marker.label = std::move(label);
+        marker.label = format_other_track_change_label(row, table_cell(row, "parameters"), true);
         marker.row_kind = "otherTrack.change";
         marker.row_index = row_index;
         marker.edit_id = row.edit_id;
@@ -1014,6 +993,20 @@ bool populate_canvas3d_scene_dynamic_content(Canvas3DScene& scene,
 }
 
 } // namespace canvas3d_detail
+
+Canvas3DTrackPath make_canvas3d_other_track_path(const std::string& key, const Matrix& points,
+                                                ImVec4 color, bool visible) {
+    Canvas3DTrackPath path;
+    path.key = key;
+    path.color = color;
+    path.visible = visible;
+    path.points.reserve(points.rows);
+    const SceneTrackBufferView buffer{points.data.data(), points.rows, points.cols};
+    for (size_t row = 0; row < points.rows; ++row) {
+        path.points.push_back(scene_track_row_point(buffer, row, false));
+    }
+    return path;
+}
 
 Canvas3DSceneBuildResult build_canvas3d_scene_preview(const Canvas3DSceneBuildOptions& options) {
     Canvas3DSceneBuildResult result;

@@ -154,6 +154,10 @@ struct Canvas3D::Impl {
                                      double distance,
                                      double x,
                                      double y);
+    bool replace_scene_marker_position(size_t marker_index, const Canvas3DTrackPoint& point,
+                                       const std::string* label = nullptr);
+    void reset_scene_draft_track_chunks();
+    void update_scene_draft_track_parts();
 
     std::optional<std::pair<size_t, size_t>> scene_repeater_chunk_range(
         const Canvas3DRepeaterSegment& repeater) const;
@@ -419,7 +423,8 @@ struct Canvas3D::Impl {
                                 const canvas3d_detail::Mat4& view_proj,
                                 std::vector<canvas3d_detail::SceneInstanceData>& track_instance,
                                 std::string& error,
-                                const canvas3d_detail::SceneFogSample* fog = nullptr);
+                                const canvas3d_detail::SceneFogSample* fog = nullptr,
+                                bool hide_draft_tracks = false);
 
     bool bind_scene_marker_chunk(const canvas3d_detail::SceneMarkerChunkGpu& chunk,
                                  ID3D11Buffer* index_buffer,
@@ -497,6 +502,12 @@ struct Canvas3D::Impl {
                             std::string& error);
 
     bool build_scene_track_chunks(std::string& error);
+    bool build_scene_track_chunk(size_t index,
+        const std::vector<std::pair<size_t, const Canvas3DTrackPath*>>& tracks,
+        const std::vector<bool>& ordered, canvas3d_detail::SceneTrackChunkGpu& target,
+        std::string& error);
+    bool set_scene_other_track_preview(std::vector<Canvas3DOtherTrackPreview> tracks,
+                                       std::string& error);
 
     static unsigned int append_scene_marker_vertex(
         std::vector<canvas3d_detail::SceneMarkerVertex>& vertices,
@@ -642,8 +653,11 @@ struct Canvas3D::Impl {
 
     void rebuild_scene_mileage_pick_cache();
 
-    bool rebuild_scene_marker_visible_indices(std::string& error);
+    bool rebuild_scene_marker_visible_indices(std::string& error,
+                                               std::optional<size_t> only_chunk = std::nullopt);
 
+    bool build_scene_marker_chunk(size_t chunk_index, ImFont& font, ImFontBaked& baked,
+                                  float font_size, std::string& error);
     bool build_scene_marker_chunks(std::string& error);
 
     bool set_scene_marker_visibility(
@@ -992,6 +1006,11 @@ struct Canvas3D::Impl {
     canvas3d_detail::SceneStructureEditState scene_structure_edit;
     float scene_edit_component_scale = 1.0f;
     std::vector<canvas3d_detail::SceneTrackChunkGpu> scene_track_chunks;
+    std::vector<canvas3d_detail::SceneTrackChunkGpu> scene_draft_track_chunks;
+    std::vector<std::optional<bool>> scene_draft_track_chunk_ready;
+    std::map<size_t, Canvas3DTrackPath> scene_draft_tracks;
+    std::vector<std::pair<size_t, const Canvas3DTrackPath*>> scene_draft_track_paths;
+    std::vector<bool> scene_draft_tracks_ordered;
     std::vector<canvas3d_detail::SceneMileagePickPoint> scene_mileage_pick_points;
     ID3D11Buffer* scene_mileage_highlight_vertex_buffer = nullptr;
     ID3D11Buffer* scene_mileage_highlight_index_buffer = nullptr;
@@ -1006,6 +1025,8 @@ struct Canvas3D::Impl {
     std::vector<canvas3d_detail::SceneMarkerChunkGpu> scene_marker_chunks;
     std::vector<canvas3d_detail::SceneMarkerGpuLocation> scene_marker_locations;
     std::unordered_map<std::string, size_t> scene_sound3d_marker_indices;
+    std::unordered_map<std::string, size_t> scene_other_track_marker_indices;
+    std::unordered_map<std::string, canvas3d_detail::SceneDraftMarkerBaseline> scene_draft_marker_baselines;
     std::array<std::vector<size_t>, canvas3d_detail::k_scene_marker_list_kind_count> scene_marker_target_indices;
     Canvas3DSceneMarkerVisibility scene_marker_visibility;
     bool scene_marker_indices_dirty = false;

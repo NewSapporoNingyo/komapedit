@@ -244,6 +244,7 @@ void App::process_pending_edit_ui_operation() {
 
 void App::clear_pending_edit_state() {
     plan_alignment_->clear_drafts();
+    clear_other_track_drafts();
     clear_scene_placement_edit_target();
     pending_edit_ui_operation_ = PendingEditUiOperationState{};
     pending_edit_changes_.clear();
@@ -333,7 +334,7 @@ std::string App::current_document_entry_path() const {
 
 bool App::has_unsaved_edit_state() const {
     return has_pending_edits() || has_unapplied_editable_list_drafts() ||
-        has_scenario_unsaved_changes() || plan_alignment_->dirty() ||
+        has_scenario_unsaved_changes() || plan_alignment_->dirty() || !other_track_drafts_.empty() ||
         map_edit_queue_busy() || inspector_.pending_z_rebase || !failed_map_edit_origins_.empty();
 }
 
@@ -439,6 +440,7 @@ void App::apply_edit_mode_enabled(bool enabled) {
             set_2d_mode(previous_navigation_mode_);
         }
         plan_alignment_->clear_drafts();
+        clear_other_track_drafts();
         clear_scene_placement_edit_target();
         inspector_.open = false;
         pending_inspector_request_.reset();
@@ -565,7 +567,9 @@ bool App::snapshot_local_preview_row(const std::string& edit_id, const std::stri
     if (!rows) return false;
     size_t row_index = 0;
     if (!find_row_index_by_edit_id(*rows, edit_id, row_index)) return false;
-    original_edit_rows_[edit_id] = MapElementPreviewSnapshot{row_kind, (*rows)[row_index], row_index};
+    MapElementPreviewSnapshot original{row_kind, (*rows)[row_index], row_index, std::nullopt};
+    if (row_kind == "otherTrack.change") original.other_track_control = model_.other_track_controls[row_index];
+    original_edit_rows_.emplace(edit_id, std::move(original));
     return true;
 }
 
@@ -1693,8 +1697,12 @@ bool App::publish_map_edit(ActiveMapEdit& edit, PreparedMapEdit& result) {
             if (previous == previous_tracks.end()) continue;
             track.visible = previous->second->visible;
             track.color = previous->second->color;
-            track.range_min = previous->second->range_min;
-            track.range_max = previous->second->range_max;
+            if (previous->second->source_min != previous->second->range_min) {
+                track.range_min = previous->second->range_min;
+            }
+            if (previous->second->source_max != previous->second->range_max) {
+                track.range_max = previous->second->range_max;
+            }
         }
         if (refresh.full) {
             std::swap(model_, refreshed);
@@ -1707,6 +1715,7 @@ bool App::publish_map_edit(ActiveMapEdit& edit, PreparedMapEdit& result) {
             model_.curve_rows = std::move(refreshed.curve_rows);
             model_.gradient_rows = std::move(refreshed.gradient_rows);
             model_.other_track_changes = std::move(refreshed.other_track_changes);
+            model_.other_track_controls = std::move(refreshed.other_track_controls);
             model_.distance_origin = refreshed.distance_origin;
             model_.height_origin = refreshed.height_origin;
             model_.origin_angle = refreshed.origin_angle;
@@ -1832,6 +1841,10 @@ bool App::check_save_drafts() {
     }
     if (plan_alignment_->dirty()) {
         set_program_status(live_map_edits_ ? "status.edit.resolve_before_save" : "status.edit.apply_plan_before_save");
+        return false;
+    }
+    if (!other_track_drafts_.empty()) {
+        set_program_status("status.edit.resolve_before_save");
         return false;
     }
     if (has_unapplied_editable_list_drafts()) {
@@ -1988,6 +2001,7 @@ void App::discard_edit_drafts() {
     text_preview_.placement = TextPreviewPlacementState{};
     discard_all_editable_list_drafts();
     plan_alignment_->clear_drafts();
+    clear_other_track_drafts();
     failed_map_edit_origins_.clear();
     failed_inspector_drafts_.clear();
     lighting_edit_ = {};

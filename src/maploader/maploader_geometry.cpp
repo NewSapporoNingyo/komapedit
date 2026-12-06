@@ -10,12 +10,12 @@
 
 #include "maploader_internal.h"
 #include "own_track_geometry.h"
+#include "other_track_geometry.h"
 #include "repeater_linkage.h"
 #include "track_event_cursor.h"
 
 namespace kme::maploader::detail {
 
-using own_track_geometry::CantProcessor;
 using own_track_geometry::TrackPointer;
 
 
@@ -155,22 +155,6 @@ void generate_curveradius(MapContext& ctx) {
     ctx.curveradius_buffer.push({max_cp, 0.0});
 }
 
-double relative_position(double L, double radius, double ya, double yb, double l_intermediate) {
-    if (L == 0.0) return yb;
-    if (radius != 0.0) {
-        double sintheta = std::sqrt(L * L + (yb - ya) * (yb - ya)) / (2.0 * radius);
-        if (std::fabs(sintheta) <= 1.0) {
-            double tau = std::atan((yb - ya) / L);
-            double theta = 2.0 * std::asin(sintheta);
-            double phiA = theta / 2.0 - tau;
-            double x0 = radius * std::sin(phiA);
-            double y0 = ya + radius * std::cos(phiA);
-            return y0 - radius * std::cos(std::asin((l_intermediate - x0) / radius));
-        }
-    }
-    return (yb - ya) / L * l_intermediate + ya;
-}
-
 struct OtherTrackBuildResult {
     std::string key;
     Matrix buffer;
@@ -181,132 +165,25 @@ struct OtherTrackBuildResult {
 Matrix build_othertrack_buffer(const MapContext& ctx, const Matrix& owntrack_buffer,
                                const std::string& trackkey, bool& has_buffer) {
     const auto& data = ctx.othertrack.at(trackkey);
-    has_buffer = false;
-    if (data.empty() || owntrack_buffer.rows == 0) return {};
+    has_buffer = !data.empty() && owntrack_buffer.rows != 0;
+    if (!has_buffer) return {};
 
-    TrackPointer x_position_p(data, "x.position");
-    TrackPointer x_radius_p(data, "x.radius");
-    TrackPointer y_position_p(data, "y.position");
-    TrackPointer y_radius_p(data, "y.radius");
-    TrackPointer func_p(data, "interpolate_func");
-    TrackPointer center_p(data, "center");
-    TrackPointer gauge_p(data, "gauge");
-    TrackPointer cant_p(data, "cant");
-
-    double x_position_last = 0.0, x_position_next = 0.0;
-    double x_radius_last = 0.0, x_radius_next = 0.0;
-    double y_position_last = 0.0, y_position_next = 0.0;
-    double y_radius_last = 0.0, y_radius_next = 0.0;
-    double center_last = 0.0, center_next = 0.0;
-    double gauge_last = 0.0, gauge_next = 0.0;
-    double cant_initial = 0.0;
-    std::string func_last = "line";
-    std::string func_next = "line";
-
-    auto init_numeric = [](const TrackPointer<OtherTrackEvent>& p, double& last, double& next) {
-        if (p.next() < 0) return;
-        const auto& e = p.event(p.next());
-        double v = e.value.is_continue() ? 0.0 : as_number(e.value);
-        last = v;
-        next = v;
-    };
-    init_numeric(x_position_p, x_position_last, x_position_next);
-    init_numeric(x_radius_p, x_radius_last, x_radius_next);
-    init_numeric(y_position_p, y_position_last, y_position_next);
-    init_numeric(y_radius_p, y_radius_last, y_radius_next);
-    init_numeric(center_p, center_last, center_next);
-    init_numeric(gauge_p, gauge_last, gauge_next);
-    if (cant_p.next() >= 0) {
-        const auto& e = cant_p.event(cant_p.next());
-        cant_initial = e.value.is_continue() ? 0.0 : as_number(e.value);
+    std::vector<other_track_geometry::Event> events;
+    events.reserve(data.size());
+    for (const OtherTrackEvent& event : data) {
+        std::optional<double> number;
+        if (!event.value.is_continue()) {
+            number = event.key == "interpolate_func"
+                ? (event.value.text == "sin" ? 0.0 : 1.0)
+                : as_number(event.value);
+        }
+        events.push_back({event.distance, event.key, {number}, event.flag});
     }
-    if (func_p.next() >= 0) {
-        const auto& e = func_p.event(func_p.next());
-        func_last = func_next = e.value.is_continue() ? "line" : as_text(e.value);
-    }
-
-    CantProcessor cant_gen(cant_p, cant_initial);
     Matrix result;
-    result.clear(8);
-    result.reserve_rows(owntrack_buffer.rows);
-
-    auto advance_over = [](TrackPointer<OtherTrackEvent>& p, double& last, double& next, double dist) {
-        while (p.over_nextpoint(dist)) {
-            p.seeknext();
-            last = next;
-            if (p.next() >= 0) {
-                const auto& e = p.event(p.next());
-                next = e.value.is_continue() ? last : as_number(e.value);
-            }
-        }
-    };
-    auto advance_on = [](TrackPointer<OtherTrackEvent>& p, double& last, double& next, double dist) {
-        while (p.on_nextpoint(dist)) {
-            p.seeknext();
-            last = next;
-            if (p.next() >= 0) {
-                const auto& e = p.event(p.next());
-                next = e.value.is_continue() ? last : as_number(e.value);
-            }
-        }
-    };
-
-    // Child tracks keep their first defined value before the first explicit point.
-    // The initial values above already hold that first point, so emit the full own-track range.
-    for (size_t r = 0; r < owntrack_buffer.rows; ++r) {
-        const double* element = &owntrack_buffer.data[r * owntrack_buffer.cols];
-        double dist = element[0];
-
-        advance_over(x_position_p, x_position_last, x_position_next, dist);
-        advance_over(x_radius_p, x_radius_last, x_radius_next, dist);
-        advance_over(y_position_p, y_position_last, y_position_next, dist);
-        advance_over(y_radius_p, y_radius_last, y_radius_next, dist);
-
-        while (func_p.on_nextpoint(dist)) {
-            func_p.seeknext();
-            func_last = func_next;
-            if (func_p.next() >= 0) {
-                const auto& e = func_p.event(func_p.next());
-                func_next = e.value.is_continue() ? func_last : as_text(e.value);
-            }
-        }
-        advance_on(center_p, center_last, center_next, dist);
-        advance_on(gauge_p, gauge_last, gauge_next, dist);
-
-        double out_x = 0.0, out_y = 0.0;
-        double sin_theta = std::sin(element[4]);
-        double cos_theta = std::cos(element[4]);
-        if (x_position_p.last() >= 0 && x_position_p.next() >= 0) {
-            double x_distance_last = x_position_p.event(x_position_p.last()).distance;
-            double x_distance_next = x_position_p.event(x_position_p.next()).distance;
-            double rel = relative_position(x_distance_next - x_distance_last,
-                                           x_radius_last, x_position_last,
-                                           x_position_next, dist - x_distance_last);
-            out_x = element[1] - sin_theta * rel;
-            out_y = element[2] + cos_theta * rel;
-        } else {
-            double rel = x_position_last;
-            out_x = element[1] - sin_theta * rel;
-            out_y = element[2] + cos_theta * rel;
-        }
-
-        double out_z = 0.0;
-        if (y_position_p.last() >= 0 && y_position_p.next() >= 0) {
-            double y_distance_last = y_position_p.event(y_position_p.last()).distance;
-            double y_distance_next = y_position_p.event(y_position_p.next()).distance;
-            double rel = relative_position(y_distance_next - y_distance_last,
-                                           y_radius_last, y_position_last,
-                                           y_position_next, dist - y_distance_last);
-            out_z = rel + element[3];
-        } else {
-            out_z = y_position_last + element[3];
-        }
-
-        double cant = cant_gen.process(dist, func_last == "sin");
-        result.push({dist, out_x, out_y, out_z, func_last == "sin" ? 0.0 : 1.0,
-                     cant, center_last, gauge_last});
-    }
-    has_buffer = true;
+    result.data = other_track_geometry::sample(events, owntrack_buffer.data.data(),
+                                                owntrack_buffer.rows, owntrack_buffer.cols);
+    result.rows = owntrack_buffer.rows;
+    result.cols = other_track_geometry::columns;
     return result;
 }
 

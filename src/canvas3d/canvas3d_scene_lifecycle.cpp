@@ -96,6 +96,10 @@ bool Canvas3D::Impl::load_scene(Canvas3DScene scene, std::string& error, bool pr
     stop_scene_put_between_preview_worker();
     stop_scene_loader();
     if (preserve_loaded_models) {
+        scene_draft_tracks.clear();
+        scene_draft_track_paths.clear();
+        scene_draft_tracks_ordered.clear();
+        scene_draft_marker_baselines.clear();
         release_scene_track_chunks();
         release_scene_marker_chunks();
         scene_chunks.clear();
@@ -600,6 +604,10 @@ void Canvas3D::Impl::release_scene_resources() {
     scene_models.clear();
     scene_put_between_preview_base_model_keys.clear();
     release_scene_texture_cache();
+    scene_draft_tracks.clear();
+    scene_draft_track_paths.clear();
+    scene_draft_tracks_ordered.clear();
+    scene_draft_marker_baselines.clear();
     release_scene_track_chunks();
     release_scene_marker_chunks();
     scene_chunks.clear();

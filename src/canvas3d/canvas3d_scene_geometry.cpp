@@ -220,6 +220,8 @@ void Canvas3D::Impl::release_track_chunk(SceneTrackChunkGpu& chunk) {
     }
     chunk.materials.clear();
     chunk.parts.clear();
+    chunk.path_indices.clear();
+    chunk.parts_with_draft.clear();
     release_com(chunk.vertex_buffer);
     release_com(chunk.index_buffer);
     release_com(chunk.instance_buffer);
@@ -230,6 +232,24 @@ void Canvas3D::Impl::release_track_chunk(SceneTrackChunkGpu& chunk) {
 void Canvas3D::Impl::release_scene_track_chunks() {
     for (SceneTrackChunkGpu& chunk : scene_track_chunks) release_track_chunk(chunk);
     scene_track_chunks.clear();
+    reset_scene_draft_track_chunks();
+}
+
+void Canvas3D::Impl::reset_scene_draft_track_chunks() {
+    for (auto& chunk : scene_draft_track_chunks) release_track_chunk(chunk);
+    const auto count = scene_draft_tracks.empty() ? 0 : scene_chunks.size();
+    scene_draft_track_chunks.resize(count);
+    scene_draft_track_chunk_ready.assign(count, std::nullopt);
+}
+
+void Canvas3D::Impl::update_scene_draft_track_parts() {
+    for (auto& chunk : scene_track_chunks) {
+        chunk.parts_with_draft.clear();
+        if (scene_draft_tracks.empty()) continue;
+        for (size_t p = 0; p < chunk.parts.size(); ++p) {
+            if (!scene_draft_tracks.count(chunk.path_indices[p])) chunk.parts_with_draft.push_back(chunk.parts[p]);
+        }
+    }
 }
 
 bool Canvas3D::Impl::build_scene_chunks(std::string& error) {
@@ -416,52 +436,60 @@ bool Canvas3D::Impl::upload_track_chunk(SceneTrackChunkGpu& chunk,
 bool Canvas3D::Impl::build_scene_track_chunks(std::string& error) {
     scene_track_chunks.clear();
     scene_track_chunks.resize(scene_chunks.size());
+    reset_scene_draft_track_chunks();
+    std::vector<std::pair<size_t, const Canvas3DTrackPath*>> tracks;
+    tracks.reserve(scene_data.tracks.size());
     std::vector<bool> ordered_tracks;
     ordered_tracks.reserve(scene_data.tracks.size());
-    for (const Canvas3DTrackPath& track : scene_data.tracks) {
+    for (size_t index = 0; index < scene_data.tracks.size(); ++index) {
+        const auto& track = scene_data.tracks[index];
+        tracks.emplace_back(index, &track);
         ordered_tracks.push_back(scene_track_sampling::has_ordered_finite_distances(track));
     }
     for (size_t chunk_index = 0; chunk_index < scene_chunks.size(); ++chunk_index) {
-        const SceneChunk& scene_chunk = scene_chunks[chunk_index];
-        SceneTrackChunkGpu& gpu_chunk = scene_track_chunks[chunk_index];
-        gpu_chunk.d_min = scene_chunk.d_min;
-        gpu_chunk.d_max = scene_chunk.d_max;
-        gpu_chunk.origin = scene_chunk.origin;
-        std::vector<GpuVertex> vertices;
-        std::vector<unsigned int> indices;
-
-        for (size_t track_index = 0; track_index < scene_data.tracks.size(); ++track_index) {
-            const Canvas3DTrackPath& track = scene_data.tracks[track_index];
-            if (!track.visible || track.points.size() < 2) continue;
-            size_t part_start = indices.size();
-            UINT material_index = static_cast<UINT>(gpu_chunk.materials.size());
-            GpuMaterial material;
-            material.diffuse[0] = clamp_color_component(track.color.x);
-            material.diffuse[1] = clamp_color_component(track.color.y);
-            material.diffuse[2] = clamp_color_component(track.color.z);
-            material.diffuse[3] = k_scene_track_marker_alpha;
-            gpu_chunk.materials.push_back(material);
-
-            const auto range = scene_track_sampling::chunk_segment_range(
-                track, scene_chunk.d_min, scene_chunk.d_max, ordered_tracks[track_index]);
-            for (size_t i = range.first; i < range.end; ++i) {
-                const Canvas3DTrackPoint& a = track.points[i - 1];
-                const Canvas3DTrackPoint& b = track.points[i];
-                if (b.distance < scene_chunk.d_min || a.distance > scene_chunk.d_max) continue;
-                append_track_segment(vertices, indices, gpu_chunk.origin, a, b);
-            }
-
-            size_t part_count = indices.size() - part_start;
-            if (part_count > 0) {
-                gpu_chunk.parts.push_back({static_cast<UINT>(part_start), static_cast<UINT>(part_count), material_index});
-            } else {
-                gpu_chunk.materials.pop_back();
-            }
-        }
-
-        if (!upload_track_chunk(gpu_chunk, vertices, indices, error)) return false;
+        auto& chunk = scene_track_chunks[chunk_index];
+        if (!build_scene_track_chunk(chunk_index, tracks, ordered_tracks, chunk, error)) return false;
     }
+    update_scene_draft_track_parts();
     return true;
+}
+
+bool Canvas3D::Impl::build_scene_track_chunk(size_t index,
+        const std::vector<std::pair<size_t, const Canvas3DTrackPath*>>& tracks,
+        const std::vector<bool>& ordered, SceneTrackChunkGpu& chunk, std::string& error) {
+    const SceneChunk& scene_chunk = scene_chunks[index];
+    chunk.d_min = scene_chunk.d_min;
+    chunk.d_max = scene_chunk.d_max;
+    chunk.origin = scene_chunk.origin;
+    std::vector<GpuVertex> vertices;
+    std::vector<unsigned int> indices;
+    for (size_t path = 0; path < tracks.size(); ++path) {
+        const auto& [track_index, track] = tracks[path];
+        if (!scene_data.tracks[track_index].visible || track->points.size() < 2) continue;
+        const size_t part_start = indices.size();
+        const auto range = scene_track_sampling::chunk_segment_range(
+            *track, scene_chunk.d_min, scene_chunk.d_max, ordered[path]);
+        for (size_t i = range.first; i < range.end; ++i) {
+            const auto& a = track->points[i - 1];
+            const auto& b = track->points[i];
+            if (b.distance < scene_chunk.d_min || a.distance > scene_chunk.d_max) continue;
+            append_track_segment(vertices, indices, chunk.origin, a, b);
+        }
+        const size_t part_count = indices.size() - part_start;
+        if (part_count == 0) continue;
+        const UINT material_index = static_cast<UINT>(chunk.materials.size());
+        GpuMaterial material;
+        material.diffuse[0] = clamp_color_component(track->color.x);
+        material.diffuse[1] = clamp_color_component(track->color.y);
+        material.diffuse[2] = clamp_color_component(track->color.z);
+        material.diffuse[3] = k_scene_track_marker_alpha;
+        chunk.materials.push_back(material);
+        chunk.parts.push_back({static_cast<UINT>(part_start), static_cast<UINT>(part_count), material_index});
+        chunk.path_indices.push_back(track_index);
+    }
+    if (upload_track_chunk(chunk, vertices, indices, error)) return true;
+    release_track_chunk(chunk);
+    return false;
 }
 
 bool Canvas3D::Impl::make_track_placement_frame(const std::string& track_key,

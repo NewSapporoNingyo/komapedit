@@ -75,7 +75,9 @@ target_compile_definitions(kme_text_decoder PRIVATE
     WIN32_LEAN_AND_MEAN
 )
 
-add_library(kme_own_track_geometry STATIC src/shared/own_track_geometry.cpp)
+add_library(kme_own_track_geometry STATIC
+    src/shared/own_track_geometry.cpp
+    src/shared/other_track_geometry.cpp)
 target_compile_features(kme_own_track_geometry PRIVATE cxx_std_17)
 target_include_directories(kme_own_track_geometry PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/shared)
 set_target_properties(kme_own_track_geometry PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -327,6 +329,7 @@ add_executable(komapedit
     src/main_window/map_snapshot_hydration.cpp
     src/main_window/map_load_pipeline.cpp
     src/main_window/edit_ledger.cpp
+    src/main_window/other_track_edit.cpp
     src/main_window/map_edit_queue.cpp
     src/main_window/distance_resolution_workflow.cpp
     src/main_window/element_inspector_data.cpp
@@ -388,6 +391,7 @@ if(KOMAPEDIT_DEBUG_BUILD)
         src/main_window/cli_debug.cpp
         src/main_window/canvas_export_validation.cpp
         src/main_window/plan_alignment_validation.cpp
+        src/main_window/other_track_edit_validation.cpp
         src/main_window/headless_entrypoints.cpp
         src/main_window/creator_message_validation.cpp
         src/main_window/headless_pretrain.cpp

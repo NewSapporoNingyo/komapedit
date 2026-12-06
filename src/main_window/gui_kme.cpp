@@ -140,6 +140,7 @@ App::App(ID3D11Device* device, UserSettings settings, float dpi_scale, bool view
 
 App::~App() {
     if (map_edit_worker_.joinable()) map_edit_worker_.join();
+    if (other_track_preview_worker_.joinable()) other_track_preview_worker_.join();
     plan_alignment_.reset();
     stop_loader();
     discard_pending_load_result();

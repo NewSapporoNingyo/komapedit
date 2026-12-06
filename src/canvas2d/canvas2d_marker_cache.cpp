@@ -428,17 +428,9 @@ void App::rebuild_marker_overlay_cache() {
     for (size_t row_index = 0; row_index < model_.other_track_changes.size(); ++row_index) {
         const TableRow& row = model_.other_track_changes[row_index];
         if (row.edit_id.empty()) continue;
-        const std::string normalized_key =
-            normalize_track_lookup_key(table_cell(row, "trackKey"));
-        const auto source_it = track_sources.find(normalized_key);
-        if (source_it == track_sources.end() ||
-            source_it->second.track_index >= model_.other_tracks.size()) {
-            continue;
-        }
-        const size_t track_index = source_it->second.track_index;
-        const OtherTrack& track = model_.other_tracks[track_index];
-        const double distance = table_cell_number(row, "distance");
-        if (distance < track.range_min || distance > track.range_max) continue;
+        const auto& control = model_.other_track_controls[row_index];
+        const OtherTrack& track = model_.other_tracks[control.track_index];
+        const double distance = control.distance;
         const std::optional<TrackPoint> point =
             sample_matrix_track_point(track.points, distance, false);
         if (!point) continue;
@@ -446,14 +438,11 @@ void App::rebuild_marker_overlay_cache() {
         marker.d = distance;
         marker.x = point->x;
         marker.y = point->y;
-        const std::string method = table_cell(row, "method");
-        const std::string method_suffix =
-            method.compare(0, 6, "Track.") == 0 ? method.substr(6) : method;
-        marker.label = "Track[" + table_cell(row, "trackKey") + "]." +
-            method_suffix + "(" + table_cell(row, "parameters") + ")";
+        marker.elevation = point->z;
+        marker.label = format_other_track_change_label(row, table_cell(row, "parameters"), false);
         marker.edit_id = row.edit_id;
         marker.row_index = row_index;
-        marker.track_index = track_index;
+        marker.track_index = control.track_index;
         other_track_change_marker_cache_.push_back(std::move(marker));
     }
 

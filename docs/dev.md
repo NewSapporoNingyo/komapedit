@@ -446,6 +446,11 @@ The production GUI enables the background edit queue after constructing `App`. I
 - The alignment editor routes canvas gestures to typed drafts keyed by stable edit ID. A worker keeps the latest candidate, reuses sampled geometry before the affected boundary, and publishes results for the current model, draft, and sampling parameters.
 - The same C++ sampler generates formal own-track geometry in maploader and draft geometry in the EXE. Apply merges the draft into the normal edit ledger for source placement, reparse, and view refresh.
 
+#### `src/main_window/other_track_edit.cpp` and `src/shared/other_track_geometry.cpp`
+
+- The App binds Plan, Profile, and 3D gestures to the same other-track edit ID and typed position fields. The EXE and maploader share event expansion and geometry sampling. The draft worker publishes the latest geometry for affected tracks and the 3D scene updates their visible chunks.
+- Releasing a gesture submits one transaction to the map-edit queue. `debug other-track-edit` exercises the three surfaces' edited fields, shared preview geometry, cancellation, sequential gestures, history, and save/reload on a temporary source fixture.
+
 #### `src/canvas2d/canvas2d_view_state.h` and `src/canvas2d/canvas2d_view_state.cpp`
 
 - The `App`-owned `View2D` stores the view center, scale, rotation, fit, and drag state, and provides world/screen conversion, panning by screen delta, and fitting to bounds.

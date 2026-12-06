@@ -121,6 +121,7 @@ void Canvas3D::Impl::release_scene_marker_chunks() {
     scene_marker_indices_dirty = false;
     scene_marker_locations.clear();
     scene_sound3d_marker_indices.clear();
+    scene_other_track_marker_indices.clear();
     for (std::vector<size_t>& target_indices : scene_marker_target_indices) {
         target_indices.clear();
     }
@@ -936,7 +937,8 @@ void Canvas3D::Impl::rebuild_scene_mileage_pick_cache() {
     }
 }
 
-bool Canvas3D::Impl::rebuild_scene_marker_visible_indices(std::string& error) {
+bool Canvas3D::Impl::rebuild_scene_marker_visible_indices(std::string& error,
+                                                         std::optional<size_t> only_chunk) {
     error.clear();
     const auto map_index_buffer = [&](ID3D11Buffer* buffer, D3D11_MAPPED_SUBRESOURCE& mapped) {
 #ifndef NDEBUG
@@ -959,7 +961,11 @@ bool Canvas3D::Impl::rebuild_scene_marker_visible_indices(std::string& error) {
     for (const Canvas3DTrackPath& path : scene_data.tracks) {
         track_visible[normalize_track_lookup_key(path.key)] = path.visible;
     }
-    for (SceneMarkerChunkGpu& chunk : scene_marker_chunks) {
+    if (scene_marker_indices_dirty) only_chunk.reset();
+    const size_t first = only_chunk.value_or(0);
+    const size_t last = only_chunk ? first + 1 : scene_marker_chunks.size();
+    for (size_t i = first; i < last; ++i) {
+        auto& chunk = scene_marker_chunks[i];
         chunk.visible_index_count = 0;
         chunk.visible_pick_index_count = 0;
         if (!chunk.index_buffer || !chunk.pick_index_buffer ||
@@ -1017,6 +1023,87 @@ bool Canvas3D::Impl::rebuild_scene_marker_visible_indices(std::string& error) {
     return true;
 }
 
+bool Canvas3D::Impl::build_scene_marker_chunk(size_t chunk_index, ImFont& font, ImFontBaked& baked,
+                                               float font_size, std::string& error) {
+    const SceneChunk& scene_chunk = scene_chunks[chunk_index];
+    auto& current = scene_marker_chunks[chunk_index];
+    SceneMarkerChunkGpu gpu_chunk;
+    gpu_chunk.origin = scene_chunk.origin;
+    gpu_chunk.d_min = scene_chunk.d_min;
+    gpu_chunk.d_max = scene_chunk.d_max;
+    std::vector<SceneMarkerVertex> vertices;
+    std::vector<unsigned int>& indices = gpu_chunk.source_indices;
+    std::vector<SceneMarkerGeometrySpan> spans;
+    spans.reserve(current.marker_indices.size());
+    for (const size_t marker_index : current.marker_indices) {
+        const auto& marker = scene_data.markers[marker_index];
+        const auto& location = scene_marker_locations[marker_index];
+        spans.push_back(append_scene_marker_geometry(marker, marker_index, gpu_chunk.origin,
+            location.lateral_offset, font, baked, font_size, vertices, indices, gpu_chunk.ranges));
+    }
+
+    if (!vertices.empty() && !indices.empty()) {
+        if (vertices.size() >
+                static_cast<size_t>(
+                    std::numeric_limits<UINT>::max() /
+                    sizeof(SceneMarkerVertex)) ||
+            indices.size() >
+                static_cast<size_t>(
+                    std::numeric_limits<UINT>::max() /
+                    sizeof(unsigned int))) {
+            error = "scene marker chunk is too large for a Direct3D 11 buffer";
+            release_marker_chunk(gpu_chunk);
+            return false;
+        }
+
+        D3D11_BUFFER_DESC vb_desc = {};
+        vb_desc.ByteWidth = static_cast<UINT>(
+            vertices.size() * sizeof(SceneMarkerVertex));
+        vb_desc.Usage = D3D11_USAGE_DEFAULT;
+        vb_desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+        D3D11_SUBRESOURCE_DATA vb_data = {};
+        vb_data.pSysMem = vertices.data();
+        HRESULT hr = device->CreateBuffer(
+            &vb_desc, &vb_data, &gpu_chunk.vertex_buffer);
+        if (FAILED(hr)) {
+            error = hresult_text("CreateBuffer(scene marker vertex)", hr);
+            release_marker_chunk(gpu_chunk);
+            return false;
+        }
+
+        D3D11_BUFFER_DESC ib_desc = {};
+        ib_desc.ByteWidth = static_cast<UINT>(
+            indices.size() * sizeof(unsigned int));
+        ib_desc.Usage = D3D11_USAGE_DYNAMIC;
+        ib_desc.BindFlags = D3D11_BIND_INDEX_BUFFER;
+        ib_desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        hr = device->CreateBuffer(
+            &ib_desc, nullptr, &gpu_chunk.index_buffer);
+        if (FAILED(hr)) {
+            error = hresult_text("CreateBuffer(scene marker index)", hr);
+            release_marker_chunk(gpu_chunk);
+            return false;
+        }
+        hr = device->CreateBuffer(
+            &ib_desc, nullptr, &gpu_chunk.pick_index_buffer);
+        if (FAILED(hr)) {
+            error = hresult_text("CreateBuffer(scene marker pick index)", hr);
+            release_marker_chunk(gpu_chunk);
+            return false;
+        }
+    }
+    for (size_t i = 0; i < spans.size(); ++i) {
+        const auto& span = spans[i];
+        auto& location = scene_marker_locations[current.marker_indices[i]];
+        location = {chunk_index, span.range_first, span.vertex_first, span.vertex_count,
+                    span.range_count, true, location.lateral_offset};
+    }
+    release_marker_chunk(current);
+    gpu_chunk.marker_indices = std::move(current.marker_indices);
+    current = std::move(gpu_chunk);
+    return true;
+}
+
 bool Canvas3D::Impl::build_scene_marker_chunks(std::string& error) {
     kme::timing::GuiTiming::Stage edit_timing(kme::timing::GuiStage::SceneMarkerGpu);
     error.clear();
@@ -1034,6 +1121,9 @@ bool Canvas3D::Impl::build_scene_marker_chunks(std::string& error) {
         if (marker.kind == MapMarkerVisualKind::MapSound3D &&
             !marker.edit_id.empty()) {
             scene_sound3d_marker_indices[marker.edit_id] = marker_index;
+        }
+        if (marker.kind == MapMarkerVisualKind::OtherTrackChange) {
+            scene_other_track_marker_indices[marker.edit_id] = marker_index;
         }
         if (!scene_marker_list_kind_is_navigable(marker.list_kind) || !marker.row_index) {
             continue;
@@ -1063,8 +1153,6 @@ bool Canvas3D::Impl::build_scene_marker_chunks(std::string& error) {
 
     // Use the complete semantic marker set so visibility-only updates keep
     // their dynamic-index-buffer fast path and do not move nearby signs.
-    std::vector<float> marker_lateral_offsets(
-        scene_data.markers.size(), 0.0f);
     for (size_t group_begin = 0;
          group_begin < scene_data.markers.size();) {
         size_t group_end = group_begin + 1;
@@ -1097,95 +1185,18 @@ bool Canvas3D::Impl::build_scene_marker_chunks(std::string& error) {
         const float first_offset =
             -0.5f * static_cast<float>(group_size - 1) * step;
         for (size_t i = 0; i < group_size; ++i) {
-            marker_lateral_offsets[offset_markers[i]] =
+            scene_marker_locations[offset_markers[i]].lateral_offset =
                 first_offset + static_cast<float>(i) * step;
         }
         group_begin = group_end;
     }
 
-    std::vector<std::vector<size_t>> marker_indices(scene_chunks.size());
-    for (size_t marker_index = 0;
-         marker_index < scene_data.markers.size();
-         ++marker_index) {
-        const double distance =
-            scene_data.markers[marker_index].track_point.distance;
-        marker_indices[scene_chunk_index_for_distance(distance)].push_back(marker_index);
+    for (size_t marker_index = 0; marker_index < scene_data.markers.size(); ++marker_index) {
+        const double distance = scene_data.markers[marker_index].track_point.distance;
+        scene_marker_chunks[scene_chunk_index_for_distance(distance)].marker_indices.push_back(marker_index);
     }
-
-    for (size_t chunk_index = 0;
-         chunk_index < scene_chunks.size();
-         ++chunk_index) {
-        const SceneChunk& scene_chunk = scene_chunks[chunk_index];
-        SceneMarkerChunkGpu& gpu_chunk =
-            scene_marker_chunks[chunk_index];
-        gpu_chunk.origin = scene_chunk.origin;
-        gpu_chunk.d_min = scene_chunk.d_min;
-        gpu_chunk.d_max = scene_chunk.d_max;
-        std::vector<SceneMarkerVertex> vertices;
-        std::vector<unsigned int>& indices = gpu_chunk.source_indices;
-
-        for (const size_t marker_index : marker_indices[chunk_index]) {
-            const Canvas3DSceneMarker& marker =
-                scene_data.markers[marker_index];
-            const SceneMarkerGeometrySpan span = append_scene_marker_geometry(
-                marker, marker_index, gpu_chunk.origin,
-                marker_lateral_offsets[marker_index], *font, *baked, font_size,
-                vertices, indices, gpu_chunk.ranges);
-            scene_marker_locations[marker_index] = {
-                chunk_index,
-                span.range_first,
-                span.vertex_first,
-                span.vertex_count,
-                span.range_count,
-                true};
-        }
-
-        if (vertices.empty() || indices.empty()) continue;
-        if (vertices.size() >
-                static_cast<size_t>(
-                    std::numeric_limits<UINT>::max() /
-                    sizeof(SceneMarkerVertex)) ||
-            indices.size() >
-                static_cast<size_t>(
-                    std::numeric_limits<UINT>::max() /
-                    sizeof(unsigned int))) {
-            error = "scene marker chunk is too large for a Direct3D 11 buffer";
-            release_scene_marker_chunks();
-            return false;
-        }
-
-        D3D11_BUFFER_DESC vb_desc = {};
-        vb_desc.ByteWidth = static_cast<UINT>(
-            vertices.size() * sizeof(SceneMarkerVertex));
-        vb_desc.Usage = D3D11_USAGE_DEFAULT;
-        vb_desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
-        D3D11_SUBRESOURCE_DATA vb_data = {};
-        vb_data.pSysMem = vertices.data();
-        HRESULT hr = device->CreateBuffer(
-            &vb_desc, &vb_data, &gpu_chunk.vertex_buffer);
-        if (FAILED(hr)) {
-            error = hresult_text("CreateBuffer(scene marker vertex)", hr);
-            release_scene_marker_chunks();
-            return false;
-        }
-
-        D3D11_BUFFER_DESC ib_desc = {};
-        ib_desc.ByteWidth = static_cast<UINT>(
-            indices.size() * sizeof(unsigned int));
-        ib_desc.Usage = D3D11_USAGE_DYNAMIC;
-        ib_desc.BindFlags = D3D11_BIND_INDEX_BUFFER;
-        ib_desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        hr = device->CreateBuffer(
-            &ib_desc, nullptr, &gpu_chunk.index_buffer);
-        if (FAILED(hr)) {
-            error = hresult_text("CreateBuffer(scene marker index)", hr);
-            release_scene_marker_chunks();
-            return false;
-        }
-        hr = device->CreateBuffer(
-            &ib_desc, nullptr, &gpu_chunk.pick_index_buffer);
-        if (FAILED(hr)) {
-            error = hresult_text("CreateBuffer(scene marker pick index)", hr);
+    for (size_t chunk_index = 0; chunk_index < scene_marker_chunks.size(); ++chunk_index) {
+        if (!build_scene_marker_chunk(chunk_index, *font, *baked, font_size, error)) {
             release_scene_marker_chunks();
             return false;
         }

@@ -1796,6 +1796,7 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
         next.reviewed_z_offset = failed->second.reviewed_z_offset;
     }
     inspector_ = std::move(next);
+    if (request.row_kind == "otherTrack.change") select_other_track_change(model_row_index);
     inspector_.expected_source_hash =
         inspector_expected_source_hash(model_, pending_edit_changes_, inspector_);
     if (inspector_.expected_source_hash.empty() && target_info) {
@@ -1849,9 +1850,39 @@ void App::clear_scene_placement_edit_target() {
         inspector_.scene_translation_draft.reset();
     }
     if (scene_preview_canvas_) scene_preview_canvas_->clear_scene_placement_edit_target();
+    if (other_track_drag_ && other_track_drag_->surface == OtherTrackDragSurface::Scene) {
+        cancel_other_track_drag();
+    }
 }
 
 bool App::sync_scene_placement_edit_from_inspector() {
+    if (scene_preview_started_ && scene_preview_canvas_ &&
+        (!inspector_.open || inspector_.row_kind == "otherTrack.change") && !other_track_selection_.empty()) {
+        size_t index = plan_marker_selection_.row_index;
+        const bool selected = plan_marker_selection_.kind == PlanMarkerKind::OtherTrackChange &&
+            index < model_.other_track_changes.size() &&
+            model_.other_track_changes[index].edit_id == other_track_selection_;
+        const bool available = plan_alignment_actions_available() &&
+            scene_preview_canvas_->scene_interaction_mode() == Canvas3DSceneInteractionMode::Select &&
+            (selected || find_row_index_by_edit_id(model_.other_track_changes, other_track_selection_, index)) &&
+            model_.other_tracks[model_.other_track_controls[index].track_index].visible &&
+            !row_is_pending_delete(other_track_selection_);
+        if (available) {
+            if (!selected) select_other_track_change(index);
+            const auto values = other_track_values(index);
+            Canvas3DPlacementEditTarget target;
+            target.kind = Canvas3DSceneEditKind::OtherTrackChange;
+            target.edit_id = other_track_selection_;
+            target.distance = *values[0];
+            target.other_track_x = values[1].has_value();
+            target.other_track_y = values[2].has_value();
+            target.x = values[1].value_or(0.0);
+            target.y = values[2].value_or(0.0);
+            if (scene_preview_canvas_->set_scene_placement_edit_target(target, true)) return true;
+        }
+        clear_scene_placement_edit_target();
+        return false;
+    }
     const bool structure_target = inspector_.row_kind == "structure.put";
     const bool structure_between_target = inspector_.row_kind == "structure.between";
     const bool signal_target = inspector_.row_kind == "signal.put";
@@ -1989,6 +2020,26 @@ bool App::sync_scene_placement_edit_from_inspector() {
 }
 
 void App::apply_scene_placement_drag_update(const Canvas3DPlacementDragUpdate& update) {
+    if (update.kind == Canvas3DSceneEditKind::OtherTrackChange) {
+        if (update.phase == Canvas3DSceneDragPhase::Begin) {
+            size_t row;
+            if (find_row_index_by_edit_id(model_.other_track_changes, update.edit_id, row)) {
+                begin_other_track_drag(row, OtherTrackDragSurface::Scene);
+            }
+        } else if (other_track_drag_ && other_track_drag_->surface == OtherTrackDragSurface::Scene &&
+                   other_track_drag_->edit_id == update.edit_id) {
+            if (update.phase == Canvas3DSceneDragPhase::Cancel) {
+                cancel_other_track_drag();
+            } else {
+                const auto& start = other_track_drag_->start;
+                update_other_track_drag(update.distance - *start[0],
+                    update.axis == Canvas3DSceneDragAxis::X ? update.x - *start[1] : 0.0,
+                    update.axis == Canvas3DSceneDragAxis::Y ? update.y - *start[2] : 0.0);
+                if (update.phase == Canvas3DSceneDragPhase::Finish) finish_other_track_drag();
+            }
+        }
+        return;
+    }
     const bool matching_kind =
         (update.kind == Canvas3DSceneEditKind::Structure && inspector_.row_kind == "structure.put") ||
         (update.kind == Canvas3DSceneEditKind::StructurePutBetween &&

@@ -105,6 +105,7 @@ double App::rebuild_scene_preview(bool preserve_loaded_models, bool preserve_cam
         return 0.0;
     }
     restore_scene_rotation_draft();
+    scene_other_track_preview_source_ = std::numeric_limits<std::uint64_t>::max();
     if (!has_model_ || model_.own.empty()) {
         scene_preview_canvas_->clear_scene();
         scene_preview_dirty_ = true;
@@ -315,6 +316,28 @@ Canvas3DSceneUiText App::scene_preview_ui_text() const {
     return text;
 }
 
+void App::sync_scene_other_track_preview() {
+    if (!scene_preview_started_) return;
+    const auto& preview = other_track_preview_;
+    if (scene_other_track_preview_source_ == plan_data_source_revision_ &&
+        scene_other_track_preview_revision_ == preview.draft_revision) return;
+    scene_other_track_preview_source_ = plan_data_source_revision_;
+    scene_other_track_preview_revision_ = preview.draft_revision;
+    std::vector<Canvas3DOtherTrackPreview> tracks;
+    if (preview.source_revision == plan_data_source_revision_ && !other_track_drafts_.empty()) {
+        tracks.reserve(preview.tracks.size());
+        for (const auto& [index, draft] : preview.tracks) {
+            const auto& track = model_.other_tracks[index];
+            tracks.push_back({make_canvas3d_other_track_path(
+                track.key, draft.points, track.color, track.visible), draft.moved_markers, draft.marker_labels});
+        }
+    }
+    std::string error;
+    if (!scene_preview_canvas_->set_scene_other_track_preview(std::move(tracks), error)) {
+        KME_ADD_LOG("[error]3D other-track preview: " + error);
+    }
+}
+
 void App::render_scene_preview_window() {
     scene_preview_canvas_->process_scene_loading();
     auto drain_scene_preview_logs = [this]() {
@@ -325,7 +348,10 @@ void App::render_scene_preview_window() {
     drain_scene_preview_logs();
     finish_pending_scene_preview_load_timing();
     if (!window_visibility_.show_scene_preview_window) {
-        if (inspector_.scene_rotation_draft || inspector_.scene_translation_draft) clear_scene_placement_edit_target();
+        if (inspector_.scene_rotation_draft || inspector_.scene_translation_draft ||
+            (other_track_drag_ && other_track_drag_->surface == OtherTrackDragSurface::Scene)) {
+            clear_scene_placement_edit_target();
+        }
         edit_timing_wait_scene_frame_ = false;
         return;
     }
@@ -386,6 +412,7 @@ void App::render_scene_preview_window() {
             const bool preserve_camera = scene_preview_preserve_camera_on_rebuild_;
             rebuild_scene_preview(preserve_loaded_models, preserve_camera);
         }
+        sync_scene_other_track_preview();
         const auto gizmo_mode = sync_scene_placement_edit_from_inspector()
             ? scene_preview_canvas_->scene_placement_gizmo_mode() : std::nullopt;
         const auto render_gizmo_button = [&](toolbar_icons::Icon icon, const char* label,
@@ -511,7 +538,10 @@ void App::render_scene_preview_window() {
         drain_scene_preview_logs();
     } else {
         // No scene frame can render while collapsed; do not time the user's wait.
-        if (inspector_.scene_rotation_draft || inspector_.scene_translation_draft) clear_scene_placement_edit_target();
+        if (inspector_.scene_rotation_draft || inspector_.scene_translation_draft ||
+            (other_track_drag_ && other_track_drag_->surface == OtherTrackDragSurface::Scene)) {
+            clear_scene_placement_edit_target();
+        }
         edit_timing_wait_scene_frame_ = false;
     }
     focus_scene_preview_next_ = false;

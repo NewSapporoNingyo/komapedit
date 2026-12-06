@@ -7,6 +7,9 @@
 #include "maploader.h"
 #include "../canvas2d/canvas2d_alignment.h"
 
+#include <iomanip>
+#include <locale>
+#include <sstream>
 #include <tuple>
 
 namespace {
@@ -143,11 +146,7 @@ void App::stage_inspector_hot_edit(bool immediate) {
     schedule_hot_edit("inspector:" + inspector_.edit_id, [this] { apply_inspector_changes(); }, immediate);
 }
 
-bool App::apply_edit_ledger_to_preview(const MapEditLedger& changes,
-        std::optional<MapElementInspectorRequest> inspector, bool deleting,
-        std::string origin, bool alignment, EditCompletion completed, bool confirm_replacement) {
-    if (!edit_actions_available()) return false;
-    QueuedMapEdit edit;
+MapEditLedger App::projected_map_edit_ledger(const std::string& origin) const {
     MapEditLedger previous = pending_edit_changes_;
     if (live_map_edits_ && !origin.empty()) {
         if (active_map_edit_ && active_map_edit_->generation == edit_document_generation_ &&
@@ -158,6 +157,15 @@ bool App::apply_edit_ledger_to_preview(const MapEditLedger& changes,
             if (queued.origin == origin) rebase_edit_step(previous, queued.step);
         }
     }
+    return previous;
+}
+
+bool App::apply_edit_ledger_to_preview(const MapEditLedger& changes,
+        std::optional<MapElementInspectorRequest> inspector, bool deleting,
+        std::string origin, bool alignment, EditCompletion completed, bool confirm_replacement) {
+    if (!edit_actions_available()) return false;
+    QueuedMapEdit edit;
+    const auto previous = projected_map_edit_ledger(origin);
     edit.step = edit_step(previous, changes);
     edit.inspector = std::move(inspector);
     edit.origin = std::move(origin);
@@ -194,6 +202,86 @@ bool App::apply_edit_ledger_to_preview(const MapEditLedger& changes,
     active.refresh = map_edit_refresh(active.intent.step);
     auto result = prepare_map_edit(map_edit_replay_.get(), active.ledger, active.refresh, file_path_);
     return consume_map_edit(std::move(active), std::move(result));
+}
+
+bool App::apply_other_track_draft(const std::string& edit_id) {
+    if (!edit_actions_available()) return false;
+    const auto draft = other_track_drafts_.find(edit_id);
+    if (draft == other_track_drafts_.end()) return false;
+    size_t index;
+    if (!find_row_index_by_edit_id(model_.other_track_changes, edit_id, index)) return false;
+    static const std::string kind = "otherTrack.change";
+    auto candidate = projected_map_edit_ledger(edit_id);
+    auto [entry, inserted] = candidate.try_emplace(edit_id);
+    auto& change = entry->second;
+    if (inserted) {
+        std::string error;
+        const auto target = resolve_inspector_target_metadata(handle_, edit_id, kind, &error);
+        if (!target) {
+            KME_ADD_LOG("[error]Other-track edit target unavailable: " + error);
+            set_program_status("status.edit.resolve_before_save");
+            return false;
+        }
+        change.change_id = "change-" + edit_id;
+        change.edit_id = edit_id;
+        change.row_kind = kind;
+        change.expected_source_hash = expected_source_hash_for_edit_target(
+            model_, pending_edit_changes_, edit_id, target->expected_source_hash, target->source.file_path);
+    }
+    const auto original = original_edit_rows_.find(edit_id);
+    const auto& control = model_.other_track_controls[index];
+    const auto& baseline = original == original_edit_rows_.end()
+        ? control : *original->second.other_track_control;
+    const auto write = [&](const std::string& key, double value, std::optional<double> applied) {
+        if (change.operation == "update" && value == applied) {
+            change.field_changes.erase(key);
+        } else {
+            std::ostringstream number;
+            number.imbue(std::locale::classic());
+            number << std::setprecision(std::numeric_limits<double>::digits10) << value;
+            std::string text = number.str();
+            double restored;
+            if (!parse_gui_edit_number(text, &restored) || restored != value) {
+                number.str(std::string{});
+                number << std::setprecision(std::numeric_limits<double>::max_digits10) << value;
+                text = number.str();
+            }
+            change.field_changes[key] = std::move(text);
+        }
+    };
+    const auto& fields = draft->second.fields;
+    if (fields[0]) {
+        const auto previous = change.field_changes.find("distance");
+        const auto previous_value = previous == change.field_changes.end()
+            ? std::string{} : previous->second;
+        write("distance", *fields[0], baseline.distance);
+        const auto next = change.field_changes.find("distance");
+        if ((next == change.field_changes.end() ? std::string{} : next->second) != previous_value) {
+            change.distance_resolution_key.clear();
+            change.distance_boundary_token.clear();
+            change.distance_expression.clear();
+            change.confirm_environment_mismatch = false;
+        }
+    }
+    if (fields[1]) {
+        const size_t parameter = *control.position.x;
+        write("parameter" + std::to_string(parameter), *fields[1], baseline.arguments[parameter]);
+    }
+    if (fields[2]) {
+        const size_t parameter = *control.position.y;
+        write("parameter" + std::to_string(parameter), *fields[2], baseline.arguments[parameter]);
+    }
+    if (change.operation == "update" && change.field_changes.empty()) candidate.erase(entry);
+    const auto selected = inspector_.open && inspector_.edit_id == edit_id
+        ? std::make_optional(MapElementInspectorRequest{edit_id, kind}) : std::nullopt;
+    return apply_edit_ledger_to_preview(candidate, selected, false, edit_id, false,
+        [this, edit_id, revision = draft->second.revision](bool ok) {
+            const auto current = other_track_drafts_.find(edit_id);
+            if (ok && current != other_track_drafts_.end() && current->second.revision == revision) {
+                other_track_drafts_.erase(current);
+                ++other_track_draft_revision_;
+            }
+        });
 }
 
 void App::reject_map_edit(const QueuedMapEdit& edit) {

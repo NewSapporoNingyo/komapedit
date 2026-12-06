@@ -241,6 +241,11 @@ void Canvas3D::clear_scene_placement_edit_target() {
     impl_->clear_scene_placement_edit_target();
 }
 
+bool Canvas3D::set_scene_other_track_preview(std::vector<Canvas3DOtherTrackPreview> tracks,
+                                          std::string& error) {
+    return impl_->set_scene_other_track_preview(std::move(tracks), error);
+}
+
 std::optional<Canvas3DPlacementGizmoMode> Canvas3D::scene_placement_gizmo_mode() const {
     return impl_->scene_placement_gizmo_mode();
 }

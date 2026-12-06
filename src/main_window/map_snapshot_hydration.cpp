@@ -875,6 +875,8 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
     }
 
     model.other_tracks.reserve(static_cast<size_t>(snapshot.other_track_count));
+    std::unordered_map<std::string, size_t> other_track_indices;
+    other_track_indices.reserve(model.other_tracks.capacity());
     for (std::uint64_t i = 0; i < snapshot.other_track_count; ++i) {
         const KvOtherTrackRow& input = snapshot.other_tracks[i];
         OtherTrack track;
@@ -887,6 +889,9 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
             track.range_min = track.points.at(0, 0);
             track.range_max = track.points.at(track.points.rows - 1, 0);
         }
+        track.source_min = track.range_min;
+        track.source_max = track.range_max;
+        other_track_indices.emplace(track.key, model.other_tracks.size());
         model.other_tracks.push_back(std::move(track));
     }
     // Derived events and typed rows share a statement order within each Include execution.
@@ -963,6 +968,7 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
     }
     model.other_track_changes.reserve(
         static_cast<size_t>(snapshot.other_track_change_count));
+    model.other_track_controls.reserve(model.other_track_changes.capacity());
     for (std::uint64_t i = 0; i < snapshot.other_track_change_count; ++i) {
         const KvOtherTrackChangeRow& input = snapshot.other_track_changes[i];
         TableRow row;
@@ -970,10 +976,18 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
         row.cells["trackKey"] = map_snapshot_track_key_text(snapshot, input.track_key);
         row.cells["method"] = map_snapshot_string(snapshot, input.method);
         row.cells["parameterCount"] = std::to_string(input.parameters.count);
+        OtherTrackControl control;
+        control.distance = input.distance;
+        control.track_index = other_track_indices.at(ascii_lower(row.cells.at("trackKey")));
+        control.parameter_count = static_cast<size_t>(input.parameters.count);
+        control.position = other_track_geometry::position_fields(row.cells.at("method"), control.parameter_count);
         std::string parameters;
         const auto* values = snapshot_span(snapshot.values, snapshot.value_count,
             input.parameters, "typed snapshot has an invalid track parameter span");
         for (std::uint64_t parameter = 0; parameter < input.parameters.count; ++parameter) {
+            if (values[parameter].kind == KV_VALUE_NUMBER) {
+                control.arguments[parameter] = values[parameter].number_value;
+            }
             auto value = map_snapshot_value_text(snapshot, values[parameter]);
             if (parameter != 0) parameters += ", ";
             parameters += value;
@@ -983,6 +997,8 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
         row.cells["filePath"] = map_snapshot_string(snapshot, input.file_path);
         row.cells["order"] = std::to_string(input.order);
         apply_map_row_metadata(row, snapshot, input.metadata);
+        model.other_tracks[control.track_index].change_rows.push_back(model.other_track_changes.size());
+        model.other_track_controls.push_back(control);
         model.other_track_changes.push_back(std::move(row));
     }
     annotate_own_track_transition_links(model);
