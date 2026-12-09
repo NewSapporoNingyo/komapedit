@@ -116,9 +116,9 @@ void App::finish_edit_timing() noexcept {
         const std::string label = "gui." + operation + " id=" + id +
             " changes=" + std::to_string(edit_timing_change_count_) +
             " scene=" + (scene_preview_started_ ? "on" : "off");
-        KME_ADD_LOG("[info]edit begin: id=" + id + " operation=" + operation +
+        KME_ADD_LOG(LogSeverity::Info, "edit begin: id=" + id + " operation=" + operation +
                     " scene=" + (edit_timing_started_with_scene_ ? "on" : "off"));
-        KME_ADD_LOG("[info]" + last_edit_timing_.format(
+        KME_ADD_LOG(LogSeverity::Info, last_edit_timing_.format(
             label, last_edit_seconds_, edit_timing_outcome_));
         set_program_status(edit_timing_outcome_ == "scene_refresh_failed"
             ? program_status_key_ : edit_timing_status_key_, format_double(last_edit_seconds_, 3));
@@ -367,7 +367,7 @@ bool App::apply_plan_alignment_drafts() {
         const auto* target = plan_alignment_->target(id);
         if (!target || (draft.radius && !target->radius) ||
             (draft.gradient && !target->gradient) || row_is_pending_delete(id)) {
-            KME_ADD_LOG("[error]2D alignment target is unavailable: " + id);
+            KME_ADD_LOG(LogSeverity::Error, "2D alignment target is unavailable: " + id);
             set_program_status("status.edit.distance_resolution_blocked");
             return false;
         }
@@ -378,7 +378,7 @@ bool App::apply_plan_alignment_drafts() {
             const std::string kind(target->row_kind);
             const auto metadata = resolve_inspector_target_metadata(handle_, id, kind, &error);
             if (!metadata) {
-                KME_ADD_LOG("[error]2D alignment target " + id + ": " + error);
+                KME_ADD_LOG(LogSeverity::Error, "2D alignment target " + id + ": " + error);
                 set_program_status("status.edit.distance_resolution_blocked");
                 return false;
             }
@@ -451,12 +451,12 @@ void App::apply_edit_mode_enabled(bool enabled) {
         discard_all_editable_list_drafts();
         edit_memory_matches_pending_ledger_ = pending_edit_changes_.empty();
         set_program_status("status.edit.mode_disabled");
-        KME_ADD_LOG("[info]edit mode disabled");
+        KME_ADD_LOG(LogSeverity::Info, "edit mode disabled");
         return;
     }
 
     set_program_status("status.edit.mode_enabled");
-    KME_ADD_LOG("[info]edit mode enabled");
+    KME_ADD_LOG(LogSeverity::Info, "edit mode enabled");
     if (has_model_ && !file_path_.empty() && !edit_registry_loaded_ && !load_state_.running) {
         begin_edit_metadata_load();
     }
@@ -512,7 +512,7 @@ bool App::apply_other_train_enable_draft(const std::string& edit_id) {
         std::string error;
         const auto metadata = resolve_inspector_target_metadata(handle_, edit_id, change.row_kind, &error);
         if (!metadata) {
-            KME_ADD_LOG("[error]Train.Enable edit target unavailable: " + error);
+            KME_ADD_LOG(LogSeverity::Error, "Train.Enable edit target unavailable: " + error);
             set_program_status("status.edit.resolve_before_save");
             return false;
         }
@@ -755,9 +755,7 @@ void App::refresh_local_preview_after_edits(
     if (has("speedlimit")) rebuild_speed_limit_runtime_cache(model_);
     const bool alignment_changed = has("curve") || has("gradient") || has("otherTrack.change");
     if ((has("include") || alignment_changed) && scene_preview_started_ && scene_preview_canvas_) {
-        scene_preview_dirty_ = true;
-        scene_preview_preserve_models_on_rebuild_ = true;
-        scene_preview_preserve_camera_on_rebuild_ = true;
+        invalidate_scene_preview_preserving_view();
     }
     Canvas3DSceneMapRefreshOptions map_refresh;
     map_refresh.route_stations = has("station.put") || has("station.list");
@@ -786,11 +784,9 @@ void App::refresh_local_preview_after_edits(
         std::string error;
         GuiTiming::Stage scene_timing(kme::timing::GuiStage::SceneMapContent);
         if (!scene_preview_canvas_->refresh_scene_map_content(model_, map_refresh, error)) {
-            KME_ADD_LOG("[warn]3D scene marker refresh failed, scheduling full rebuild: " +
+            KME_ADD_LOG(LogSeverity::Warning, "3D scene marker refresh failed, scheduling full rebuild: " +
                     (error.empty() ? std::string("unknown error") : error));
-            scene_preview_dirty_ = true;
-            scene_preview_preserve_models_on_rebuild_ = true;
-            scene_preview_preserve_camera_on_rebuild_ = true;
+            invalidate_scene_preview_preserving_view();
         }
     }
     timing.next(kme::timing::GuiStage::RefreshTablesMarkers);
@@ -825,11 +821,9 @@ void App::refresh_local_preview_after_edits(
         GuiTiming::Stage scene_timing(kme::timing::GuiStage::SceneDynamicContent);
         std::string error;
         if (!scene_preview_canvas_->refresh_scene_dynamic_content(model_, station_jump_index_, error)) {
-            KME_ADD_LOG("[warn]3D scene dynamic refresh failed, scheduling full rebuild: " +
+            KME_ADD_LOG(LogSeverity::Warning, "3D scene dynamic refresh failed, scheduling full rebuild: " +
                     (error.empty() ? std::string("unknown error") : error));
-            scene_preview_dirty_ = true;
-            scene_preview_preserve_models_on_rebuild_ = true;
-            scene_preview_preserve_camera_on_rebuild_ = true;
+            invalidate_scene_preview_preserving_view();
         }
     }
 }
@@ -938,7 +932,7 @@ bool App::delete_element_target(const MapElementDeleteRequest& request) {
         change.expected_source_hash = delete_expected_source_hash(
             model_, pending_edit_changes_, handle_, target_request, &metadata_error);
         if (!metadata_error.empty()) {
-            KME_ADD_LOG("[warn]delete target metadata fallback: " + metadata_error);
+            KME_ADD_LOG(LogSeverity::Warning, "delete target metadata fallback: " + metadata_error);
         }
         return change;
     };
@@ -968,7 +962,7 @@ bool App::delete_element_target(const MapElementDeleteRequest& request) {
             primary = &rows[selected_index];
         } else if (ascii_lower(table_cell(*primary, "method")).find("begintransition") !=
                    std::string::npos) {
-            KME_ADD_LOG("[warn]unpaired BeginTransition cannot be deleted");
+            KME_ADD_LOG(LogSeverity::Warning, "unpaired BeginTransition cannot be deleted");
             return false;
         }
         related_delete_ids.insert(primary->edit_id);
@@ -983,19 +977,19 @@ bool App::delete_element_target(const MapElementDeleteRequest& request) {
             repeater_delete_chain_for_edit_id(model_, request.edit_id);
         if (!chain || chain->begin_source_indices.empty() ||
             chain->selected_begin_index >= chain->begin_source_indices.size()) {
-            KME_ADD_LOG("[warn]Repeater delete target is not a linked Begin statement: " +
+            KME_ADD_LOG(LogSeverity::Warning, "Repeater delete target is not a linked Begin statement: " +
                     request.edit_id);
             return false;
         }
         if (chain->begin_source_indices.size() == 1 &&
             request.repeater_mode != RepeaterDeleteMode::EntireChain) {
-            KME_ADD_LOG("[warn]Repeater change-point delete requires multiple Begins");
+            KME_ADD_LOG(LogSeverity::Warning, "Repeater change-point delete requires multiple Begins");
             return false;
         }
         if (chain->selected_begin_index == 0 &&
             (request.repeater_mode == RepeaterDeleteMode::TrimToChangePoint ||
              request.repeater_mode == RepeaterDeleteMode::StartFromChangePoint)) {
-            KME_ADD_LOG("[warn]Repeater delete mode is unavailable for the first Begin");
+            KME_ADD_LOG(LogSeverity::Warning, "Repeater delete mode is unavailable for the first Begin");
             return false;
         }
 
@@ -1004,7 +998,7 @@ bool App::delete_element_target(const MapElementDeleteRequest& request) {
         for (size_t source_index : chain->begin_source_indices) {
             if (source_index >= model_.repeaters.size() ||
                 model_.repeaters[source_index].edit_id.empty()) {
-                KME_ADD_LOG("[warn]Repeater chain is missing editable Begin metadata");
+                KME_ADD_LOG(LogSeverity::Warning, "Repeater chain is missing editable Begin metadata");
                 return false;
             }
             const std::string& edit_id = model_.repeaters[source_index].edit_id;
@@ -1015,7 +1009,7 @@ bool App::delete_element_target(const MapElementDeleteRequest& request) {
         if (chain->end_source_index) {
             if (*chain->end_source_index >= model_.repeaters.size() ||
                 model_.repeaters[*chain->end_source_index].edit_id.empty()) {
-                KME_ADD_LOG("[warn]Repeater chain is missing editable End metadata");
+                KME_ADD_LOG(LogSeverity::Warning, "Repeater chain is missing editable End metadata");
                 return false;
             }
             end_edit_id = model_.repeaters[*chain->end_source_index].edit_id;
@@ -1065,7 +1059,7 @@ bool App::delete_element_target(const MapElementDeleteRequest& request) {
                     change.expected_source_hash = delete_expected_source_hash(
                         model_, pending_edit_changes_, handle_, target_request, &metadata_error);
                     if (!metadata_error.empty()) {
-                        KME_ADD_LOG("[warn]Repeater trim metadata fallback: " + metadata_error);
+                        KME_ADD_LOG(LogSeverity::Warning, "Repeater trim metadata fallback: " + metadata_error);
                     }
                     candidate[change.edit_id] = std::move(change);
                 }
@@ -1386,7 +1380,7 @@ bool App::parse_and_log_edit_report(const KvEditReportSnapshot& report,
     if (resolution_requests) resolution_requests->clear();
     if (report.version != KV_EDIT_REPORT_SNAPSHOT_VERSION ||
         report.structure_size < sizeof(KvEditReportSnapshot)) {
-        KME_ADD_LOG("[error]edit report version or size mismatch");
+        KME_ADD_LOG(LogSeverity::Error, "edit report version or size mismatch");
         return false;
     }
     // A recoverable request from another group cannot make a blocked batch
@@ -1403,7 +1397,7 @@ bool App::parse_and_log_edit_report(const KvEditReportSnapshot& report,
     }
     if (report.warnings) {
         for (std::uint64_t i = 0; i < report.warning_count; ++i) {
-            KME_ADD_LOG("[warn]" + edit_report_string(report, report.warnings[i]));
+            KME_ADD_LOG(LogSeverity::Warning, edit_report_string(report, report.warnings[i]));
         }
     }
     bool repeater_key_conflict = false;
@@ -1418,16 +1412,17 @@ bool App::parse_and_log_edit_report(const KvEditReportSnapshot& report,
                     kme::edit_diagnostics::repeater_overlap, 0) == 0;
             other_track_key_conflict = other_track_key_conflict ||
                 message.rfind(kme::edit_diagnostics::other_track_collision, 0) == 0;
-            const std::pair<std::string_view, const char*> list_header_errors[] = {
-                {"resource-list-header-mismatch:station", "status.edit.not_station_list_file"},
-                {"resource-list-header-mismatch:structure", "status.edit.not_structure_list_file"},
-                {"resource-list-header-mismatch:signal", "status.edit.not_signal_aspect_list_file"},
-                {"resource-list-header-mismatch:sound", "status.edit.not_sound_list_file"},
-            };
-            for (const auto& [reason, status] : list_header_errors) {
-                if (message.find(reason) != std::string::npos) invalid_resource_list = status;
+            constexpr std::string_view list_prefix = kme::edit_diagnostics::resource_list_header_mismatch;
+            const size_t list_error = message.find(list_prefix);
+            if (list_error != std::string::npos) {
+                const auto detail = std::string_view(message).substr(list_error + list_prefix.size());
+                const auto kind = detail.substr(0, detail.find(':'));
+                if (kind == "station") invalid_resource_list = "status.edit.not_station_list_file";
+                else if (kind == "structure") invalid_resource_list = "status.edit.not_structure_list_file";
+                else if (kind == "signal") invalid_resource_list = "status.edit.not_signal_aspect_list_file";
+                else if (kind == "sound") invalid_resource_list = "status.edit.not_sound_list_file";
             }
-            KME_ADD_LOG("[error]" + message);
+            KME_ADD_LOG(LogSeverity::Error, message);
         }
     }
     if (report.blocking_error_count != 0) {
@@ -1454,7 +1449,7 @@ bool App::parse_and_log_edit_report(const KvEditReportSnapshot& report,
     if (ok) {
         std::string committed_state_error;
         if (!apply_committed_edit_state(model_, report, committed_state_error)) {
-            KME_ADD_LOG("[error]saved edit metadata refresh failed; Reload is required: " +
+            KME_ADD_LOG(LogSeverity::Error, "saved edit metadata refresh failed; Reload is required: " +
                     committed_state_error);
             clear_pending_edit_state();
             edit_registry_loaded_ = false;
@@ -1576,7 +1571,7 @@ App::PreparedMapEdit App::prepare_map_edit(KvEditReplay* replay,
                 GuiTiming::Stage project(refresh.full ? kme::timing::GuiStage::SnapshotFullRefresh :
                                                        kme::timing::GuiStage::SnapshotPartialRefresh);
                 result.model = hydrate_map_snapshot(snapshot, path, 0.0);
-                normalize_station_preview_rows(*result.model);
+                if (refresh.full) normalize_station_preview_rows(*result.model);
             } else {
                 if (refresh.repeater_links) result.repeater_rows = hydrate_repeater_rows(snapshot);
                 if (signal) result.signal_aspects = hydrate_signal_aspect_rows(snapshot);
@@ -1623,7 +1618,7 @@ bool App::publish_map_edit(ActiveMapEdit& edit, PreparedMapEdit& result) {
             inspector_rows_for_kind(model_, item.after->row_kind) &&
             !snapshot_local_preview_row(item.id, item.after->row_kind)) {
             original_edit_rows_ = originals;
-            KME_ADD_LOG("[error]failed to capture local edit baseline: " + item.id);
+            KME_ADD_LOG(LogSeverity::Error, "failed to capture local edit baseline: " + item.id);
             return false;
         }
     }
@@ -1674,7 +1669,7 @@ bool App::publish_map_edit(ActiveMapEdit& edit, PreparedMapEdit& result) {
         if (!updated) {
             for (auto& backup : row_backups) *backup.first = std::move(backup.second);
             original_edit_rows_ = originals;
-            KME_ADD_LOG("[error]failed to project validated edit: " + item.id);
+            KME_ADD_LOG(LogSeverity::Error, "failed to project validated edit: " + item.id);
             return false;
         }
     }
@@ -1710,6 +1705,8 @@ bool App::publish_map_edit(ActiveMapEdit& edit, PreparedMapEdit& result) {
             model_.own = std::move(refreshed.own);
             model_.curve = std::move(refreshed.curve);
             model_.other_tracks = std::move(refreshed.other_tracks);
+            model_.station_positions = std::move(refreshed.station_positions);
+            model_.stations = std::move(refreshed.stations);
             model_.controlpoints = std::move(refreshed.controlpoints);
             model_.own_events = std::move(refreshed.own_events);
             model_.curve_rows = std::move(refreshed.curve_rows);
@@ -1848,7 +1845,7 @@ bool App::check_save_drafts() {
         return false;
     }
     if (has_unapplied_editable_list_drafts()) {
-        KME_ADD_LOG("[warning]Save blocked by unapplied editable-list drafts");
+        KME_ADD_LOG(LogSeverity::Warning, "Save blocked by unapplied editable-list drafts");
         set_program_status(live_map_edits_ ? "status.edit.resolve_before_save" : "status.edit.apply_list_before_save");
         return false;
     }
@@ -1883,7 +1880,7 @@ bool App::commit_pending_map_edits(bool refresh_inspector) {
     KvEditReportSnapshot report{};
     if (!kv_edit_commit_typed(handle_, &report, sizeof(report))) {
         const char* err = kv_get_last_error();
-        KME_ADD_LOG(std::string("[error]edit save failed: ") + (err ? err : "unknown error"));
+        KME_ADD_LOG(LogSeverity::Error, std::string("edit save failed: ") + (err ? err : "unknown error"));
         return false;
     }
 
@@ -1900,7 +1897,7 @@ bool App::publish_map_commit(const KvEditReportSnapshot& report, bool refresh_in
     }
     if (committed_file_count <= 0) {
         edit_memory_matches_pending_ledger_ = false;
-        KME_ADD_LOG("[error]edit save returned no committed source files; "
+        KME_ADD_LOG(LogSeverity::Error, "edit save returned no committed source files; "
                 "the pending ledger was retained");
         return false;
     }
@@ -1967,15 +1964,15 @@ bool App::save_pending_document_changes(bool refresh_inspector, bool map_saved) 
             scenario_route_warning_persistent_ = true;
         }
         update_scenario_route_warning();
-        KME_ADD_LOG("[info]Scenario saved: " + scenario_source_path_);
+        KME_ADD_LOG(LogSeverity::Info, "Scenario saved: " + scenario_source_path_);
         set_program_status(scenario_route_changed_
                                ? "status.scenario_route_changed"
                                : "status.scenario_saved");
         edit_timing_outcome_ = "success";
     } catch (const std::exception& e) {
-        KME_ADD_LOG(std::string("[error]Scenario save failed: ") + e.what());
+        KME_ADD_LOG(LogSeverity::Error, std::string("Scenario save failed: ") + e.what());
         if (map_saved) {
-            KME_ADD_LOG("[error]Map was saved, Scenario was not saved; Scenario draft retained.");
+            KME_ADD_LOG(LogSeverity::Error, "Map was saved, Scenario was not saved; Scenario draft retained.");
             set_program_status("status.scenario_save_failed_after_map");
         } else {
             set_program_status("status.scenario_save_failed");

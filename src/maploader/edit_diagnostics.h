@@ -11,5 +11,6 @@ namespace kme::edit_diagnostics {
 inline constexpr char source_changed[] = "source file changed externally: ";
 inline constexpr char repeater_overlap[] = "Repeater key overlaps another Repeater interval";
 inline constexpr char other_track_collision[] = "Other-track key already exists in map";
+inline constexpr char resource_list_header_mismatch[] = "resource-list-header-mismatch:";
 
 } // namespace kme::edit_diagnostics

@@ -163,10 +163,12 @@ inline std::string trim_ascii(const std::string& text) {
     return text.substr(first, last - first);
 }
 
+inline constexpr unsigned char ascii_lower(unsigned char ch) noexcept {
+    return ch >= 'A' && ch <= 'Z' ? static_cast<unsigned char>(ch + ('a' - 'A')) : ch;
+}
+
 inline std::string ascii_lower(std::string text) {
-    for (char& ch : text) {
-        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-    }
+    for (char& ch : text) ch = static_cast<char>(ascii_lower(static_cast<unsigned char>(ch)));
     return text;
 }
 
@@ -497,6 +499,7 @@ struct TableRow {
     std::string edit_id;
     EditSourceInfo source;
     std::vector<std::string> resource_comments;
+    std::vector<std::string> repeater_keys;
 };
 
 struct TableColumnDef {
@@ -1677,6 +1680,9 @@ struct ScenarioPreview {
 };
 
 struct KvScenarioSnapshot;
+struct KvStringRef;
+std::optional<std::string_view> snapshot_string_view(
+    const char* data, std::uint64_t size, KvStringRef reference);
 ScenarioPreview hydrate_scenario_snapshot(const KvScenarioSnapshot& snapshot);
 
 bool map_element_inspector_field_forced_read_only(
@@ -1794,7 +1800,6 @@ struct EditableListDraftRow {
     std::string target_edit_id;
     std::string local_draft_id;
     std::string target_source_file;
-    std::string target_expected_source_hash;
     int target_line = 0;
     int target_column = 0;
     std::vector<std::string> original_values;
@@ -3081,6 +3086,7 @@ private:
     void start_scene_preview();
     void stop_scene_preview();
     double rebuild_scene_preview(bool preserve_loaded_models = false, bool preserve_camera = false);
+    void invalidate_scene_preview_preserving_view();
     void finish_pending_scene_preview_load_timing();
     void reload_scene_preview_models();
     void sync_scene_preview_track_visibility();
@@ -3211,6 +3217,11 @@ private:
     bool debug_background_drag_contract(const std::filesystem::path& directory, std::ostream& out);
 #endif
     void apply_background_alignment();
+    std::string choose_windows_file(
+        std::initializer_list<std::pair<std::wstring_view, const wchar_t*>> filters,
+        const std::string& initial_directory = {}, const wchar_t* title = nullptr,
+        unsigned long filter_index = 0, const wchar_t* save_extension = nullptr,
+        std::string* export_error = nullptr);
     std::string open_map_dialog();
     std::string open_map_dialog(const std::string& initial_directory,
                                 const char* title_key = "dialog.select_scenario_file");
@@ -3232,7 +3243,6 @@ enum class Canvas3DSceneEditKind;
 extern App* g_app;
 void wake_main_window();
 
-unsigned char ascii_lower(unsigned char ch) noexcept;
 bool load_application_fonts(ImFontAtlas& fonts, float dpi_scale);
 LogSeverity classify_log_severity(std::string_view text) noexcept;
 ImVec4 main_bar_background_color();
@@ -3242,6 +3252,7 @@ std::string format_elapsed_seconds_value(double elapsed_seconds);
 const std::string& edit_field_buffer_text(const MapElementEditFieldState& field);
 void set_edit_field_buffer(MapElementEditFieldState& field, const std::string& value);
 bool parse_gui_edit_number(const std::string& text, double* parsed_value = nullptr);
+std::optional<double> parse_complete_finite_number(const std::string& text);
 MapElementNumericChoiceSet map_element_numeric_choices(
     MapElementNumericConstraint constraint);
 int gui_numeric_choice_option_index(double value, MapElementNumericConstraint constraint);
@@ -3273,8 +3284,8 @@ ListAssetSourcePathResult make_list_asset_source_path(
 std::string list_asset_picker_initial_directory(const std::string& resolved_file,
                                                 const std::string& list_file);
 bool create_utf8_bve_file_exclusive(const std::filesystem::path& path,
-                                    std::string_view header,
-                                    std::string& error);
+                                    std::string_view content,
+                                    std::string& error, bool validate_scenario = false);
 bool create_utf8_bve_map_file_exclusive(const std::filesystem::path& path,
                                         std::string& error);
 // Builds the official BveTs Scenario 2.00 file body for a new file from the
@@ -3369,8 +3380,7 @@ const EditSourceFileInfo* find_model_source_file(const MapModel& model,
                                                  const std::string& path);
 MapElementKeySource map_element_key_source_for_field(
     std::string_view row_kind, std::string_view field_key) noexcept;
-std::vector<std::string> repeater_structure_keys(const TableRow& row);
-void set_repeater_structure_keys(TableRow& row, const std::vector<std::string>& keys);
+void set_repeater_structure_keys(TableRow& row, std::vector<std::string> keys);
 void replace_repeater_structure_key_fields(
     MapElementInspectorState& inspector,
     const std::vector<std::string>& structure_keys);

@@ -140,18 +140,11 @@ Canvas3DRepeaterSegment Canvas3D::Impl::repeater_segment_from_target(
     return desired;
 }
 
-bool Canvas3D::Impl::replace_scene_placement_instance(const std::string& edit_id,
-                                      Canvas3DModelInstance desired,
-                                      const std::string& render_model_path) {
+std::optional<Canvas3D::Impl::PreparedScenePlacement> Canvas3D::Impl::prepare_scene_placement(
+    const std::string& edit_id, Canvas3DModelInstance desired, const std::string& render_model_path) {
     auto location_it = scene_placement_locations.find(edit_id);
-    if (location_it == scene_placement_locations.end() || scene_chunks.empty()) return false;
-    ScenePlacementInstanceLocation location = location_it->second;
-    if (location.source_index >= scene_data.instances.size() ||
-        location.chunk_index >= scene_chunks.size() ||
-        location.chunk_instance_index >= scene_chunks[location.chunk_index].instances.size()) {
-        return false;
-    }
-
+    if (location_it == scene_placement_locations.end()) return std::nullopt;
+    auto& location = location_it->second;
     SceneInstance replacement;
     replacement.model_path = render_model_path;
     replacement.distance = desired.distance;
@@ -159,9 +152,23 @@ bool Canvas3D::Impl::replace_scene_placement_instance(const std::string& edit_id
     std::copy(desired.world, desired.world + 16, replacement.world);
 
     const size_t destination_chunk_index = scene_chunk_index_for_distance(desired.distance);
+    if (destination_chunk_index != location.chunk_index) {
+        auto& destination = scene_chunks[destination_chunk_index].instances;
+        destination.reserve(destination.size() + 1);
+    }
+    const bool update_focus = scene_focus_highlight_object_index == desired.object_index;
+    std::string focus_path;
+    if (update_focus) focus_path = render_model_path.empty() ? desired.model_path : render_model_path;
+    return PreparedScenePlacement{location, destination_chunk_index, std::move(desired),
+                                  std::move(replacement), update_focus, std::move(focus_path)};
+}
+
+void Canvas3D::Impl::publish_scene_placement(PreparedScenePlacement&& prepared) {
+    auto& location = prepared.location;
+    const size_t destination_chunk_index = prepared.destination_chunk;
     if (destination_chunk_index == location.chunk_index) {
         scene_chunks[location.chunk_index].instances[location.chunk_instance_index] =
-            std::move(replacement);
+            std::move(prepared.instance);
     } else {
         SceneChunk& old_chunk = scene_chunks[location.chunk_index];
         const size_t last_index = old_chunk.instances.size() - 1;
@@ -182,17 +189,14 @@ bool Canvas3D::Impl::replace_scene_placement_instance(const std::string& edit_id
         SceneChunk& destination = scene_chunks[destination_chunk_index];
         location.chunk_index = destination_chunk_index;
         location.chunk_instance_index = destination.instances.size();
-        destination.instances.push_back(std::move(replacement));
-        scene_placement_locations[edit_id] = location;
+        destination.instances.push_back(std::move(prepared.instance));
     }
 
-    scene_data.instances[location.source_index] = desired;
-    if (scene_focus_highlight_object_index == desired.object_index) {
-        scene_focus_highlight_model_path = render_model_path.empty()
-            ? desired.model_path : render_model_path;
-        std::copy(desired.world, desired.world + 16, scene_focus_highlight_world);
+    if (prepared.update_focus) {
+        scene_focus_highlight_model_path = std::move(prepared.focus_path);
+        std::copy(prepared.desired.world, prepared.desired.world + 16, scene_focus_highlight_world);
     }
-    return true;
+    scene_data.instances[location.source_index] = std::move(prepared.desired);
 }
 
 bool Canvas3D::Impl::write_scene_placement_instance(const std::string& edit_id,
@@ -213,10 +217,9 @@ bool Canvas3D::Impl::write_scene_placement_instance(const std::string& edit_id,
                 frame.model_forward, frame.origin);
     const std::string render_model_path =
         scene_model_key_for_instance(desired, scene_geometry_generation);
-    if (!replace_scene_placement_instance(
-            edit_id, std::move(desired), render_model_path)) {
-        return false;
-    }
+    auto prepared = prepare_scene_placement(edit_id, std::move(desired), render_model_path);
+    if (!prepared) return false;
+    publish_scene_placement(std::move(*prepared));
     if (editing) {
         scene_structure_edit.rotation_gizmo.origin = frame.origin;
         scene_structure_edit.rotation_gizmo.axes = rotation_axes;
@@ -245,12 +248,11 @@ bool Canvas3D::Impl::put_between_edit_frame(double distance, DVec3& origin,
     return true;
 }
 
-bool Canvas3D::Impl::write_scene_put_between_instance(const std::string& edit_id,
-                                      Canvas3DModelInstance desired,
-                                      const std::string& render_model_path) {
-    DVec3 origin;
-    std::array<DVec3, 3> axes{};
-    if (!put_between_edit_frame(desired.distance, origin, axes)) return false;
+std::optional<Canvas3D::Impl::PreparedScenePlacement>
+Canvas3D::Impl::prepare_scene_put_between_placement(
+    const std::string& edit_id, Canvas3DModelInstance desired, const std::string& render_model_path,
+    DVec3& origin, std::array<DVec3, 3>& axes) {
+    if (!put_between_edit_frame(desired.distance, origin, axes)) return std::nullopt;
     std::fill(std::begin(desired.world), std::end(desired.world), 0.0);
     desired.world[0] = 1.0;
     desired.world[5] = 1.0;
@@ -259,10 +261,18 @@ bool Canvas3D::Impl::write_scene_put_between_instance(const std::string& edit_id
     desired.world[12] = origin.x;
     desired.world[13] = origin.y;
     desired.world[14] = origin.z;
-    if (!replace_scene_placement_instance(
-            edit_id, std::move(desired), render_model_path)) {
-        return false;
-    }
+    return prepare_scene_placement(edit_id, std::move(desired), render_model_path);
+}
+
+bool Canvas3D::Impl::write_scene_put_between_instance(const std::string& edit_id,
+                                      Canvas3DModelInstance desired,
+                                      const std::string& render_model_path) {
+    DVec3 origin;
+    std::array<DVec3, 3> axes{};
+    auto prepared = prepare_scene_put_between_placement(
+        edit_id, std::move(desired), render_model_path, origin, axes);
+    if (!prepared) return false;
+    publish_scene_placement(std::move(*prepared));
     if (scene_structure_edit.active && scene_structure_edit.edit_id == edit_id) {
         scene_structure_edit.placement_gizmo.origin = origin;
         scene_structure_edit.placement_gizmo.axes = axes;
@@ -604,18 +614,7 @@ bool Canvas3D::Impl::write_scene_repeater_segment(const std::string& edit_id,
     const size_t new_instance_count = scene_repeater_instance_count(desired);
     update_scene_repeater_chunk_membership(repeater_index, old_range, new_range);
     scene_data.repeaters[repeater_index] = std::move(desired);
-    if (scene_stats_value.instance_count >= old_instance_count) {
-        const size_t non_repeater_count =
-            scene_stats_value.instance_count - old_instance_count;
-        if (new_instance_count <=
-            std::numeric_limits<size_t>::max() - non_repeater_count) {
-            scene_stats_value.instance_count = non_repeater_count + new_instance_count;
-        } else {
-            scene_stats_value.instance_count = std::numeric_limits<size_t>::max();
-        }
-    } else {
-        scene_stats_value.instance_count = count_scene_instances();
-    }
+    scene_stats_value.instance_count = scene_stats_value.instance_count - old_instance_count + new_instance_count;
     if (editing) {
         scene_structure_edit.rotation_gizmo.origin = frame.origin;
         scene_structure_edit.rotation_gizmo.axes = rotation_axes;

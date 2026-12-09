@@ -111,7 +111,7 @@ void App::run_unused_structure_model_search() {
     commit_editable_list_active_edit(
         signal_aspect_edit_, k_signal_aspect_edit_spec);
     ensure_table_cache();
-    KME_ADD_LOG("[INFO]Searching unused models...");
+    KME_ADD_LOG(LogSeverity::Info, "Searching unused models...");
 
     run_unused_key_search(
         structure_model_find_,
@@ -176,14 +176,14 @@ void App::run_unused_structure_model_search() {
             }
         },
         [this](const std::string& key) {
-            KME_ADD_LOG("[WARN]Found undefined structureKey:\"" +
+            KME_ADD_LOG(LogSeverity::Warning, "Found undefined structureKey:\"" +
                     key + "\"");
         });
 
     if (structure_model_find_.unused_count == 0) {
-        KME_ADD_LOG("[INFO]No unused models found");
+        KME_ADD_LOG(LogSeverity::Info, "No unused models found");
     } else {
-        KME_ADD_LOG("[INFO]Found unused models (" +
+        KME_ADD_LOG(LogSeverity::Info, "Found unused models (" +
                 std::to_string(structure_model_find_.unused_count) + "/" +
                 std::to_string(structure_model_find_.unused_total) + ")");
     }
@@ -229,7 +229,7 @@ void App::run_unused_signal_aspect_search() {
     commit_editable_list_active_edit(
         signal_aspect_edit_, k_signal_aspect_edit_spec);
     ensure_table_cache();
-    KME_ADD_LOG("[INFO]Searching unused signal aspects...");
+    KME_ADD_LOG(LogSeverity::Info, "Searching unused signal aspects...");
 
     run_unused_key_search(
         signal_aspect_find_,
@@ -246,13 +246,13 @@ void App::run_unused_signal_aspect_search() {
             }
         },
         [this](const std::string& key) {
-            KME_ADD_LOG("[WARN]Found undefined signalAspectKey:\"" + key + "\"");
+            KME_ADD_LOG(LogSeverity::Warning, "Found undefined signalAspectKey:\"" + key + "\"");
         });
 
     if (signal_aspect_find_.unused_count == 0) {
-        KME_ADD_LOG("[INFO]No unused signal aspects found");
+        KME_ADD_LOG(LogSeverity::Info, "No unused signal aspects found");
     } else {
-        KME_ADD_LOG("[INFO]Found unused signal aspects (" +
+        KME_ADD_LOG(LogSeverity::Info, "Found unused signal aspects (" +
                 std::to_string(signal_aspect_find_.unused_count) + "/" +
                 std::to_string(signal_aspect_find_.unused_total) + ")");
     }
@@ -353,7 +353,7 @@ void App::run_unused_sound_file_search(bool is_3d) {
             }
         },
         [this, is_3d](const std::string& key) {
-            KME_ADD_LOG(std::string("[WARN]Found undefined ") +
+            KME_ADD_LOG(LogSeverity::Warning, std::string("Found undefined ") +
                     (is_3d ? "3D " : "") + "soundKey:\"" + key + "\"");
         });
 
@@ -362,7 +362,7 @@ void App::run_unused_sound_file_search(bool is_3d) {
             ? "[INFO]No unused 3D sounds found"
             : "[INFO]No unused sounds found");
     } else {
-        KME_ADD_LOG(std::string("[INFO]Found unused ") +
+        KME_ADD_LOG(LogSeverity::Info, std::string("Found unused ") +
                 (is_3d ? "3D sounds (" : "sounds (") +
                 std::to_string(state.unused_count) + "/" +
                 std::to_string(state.unused_total) + ")");

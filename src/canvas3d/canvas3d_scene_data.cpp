@@ -53,7 +53,7 @@ struct SceneTrackBufferView {
 
 static std::optional<SceneTrackBufferView> scene_track_buffer_view(const Matrix& points) {
     if (points.rows == 0) return SceneTrackBufferView{nullptr, 0, points.cols};
-    if (points.cols == 0 || points.rows > std::numeric_limits<size_t>::max() / points.cols) {
+    if (points.cols < 3 || points.rows > std::numeric_limits<size_t>::max() / points.cols) {
         return std::nullopt;
     }
     if (points.data.size() < points.rows * points.cols) return std::nullopt;
@@ -66,7 +66,7 @@ static std::optional<SceneTrackBufferView> scene_track_buffer_view(KvDoubleBuffe
     const size_t rows = static_cast<size_t>(points.rows);
     const size_t cols = static_cast<size_t>(points.cols);
     if (rows == 0) return SceneTrackBufferView{nullptr, 0, cols};
-    if (!points.data || cols == 0 || rows > std::numeric_limits<size_t>::max() / cols) {
+    if (!points.data || cols < 3 || rows > std::numeric_limits<size_t>::max() / cols) {
         return std::nullopt;
     }
     return SceneTrackBufferView{points.data, rows, cols};
@@ -100,6 +100,19 @@ static Canvas3DTrackPoint scene_track_row_point(const SceneTrackBufferView& poin
         p.cant_angle = cant_angle(cant, gauge);
     }
     return p;
+}
+
+static Canvas3DTrackPath scene_track_path(const std::string& key, const SceneTrackBufferView& points,
+                                        bool has_theta, ImVec4 color, bool visible) {
+    Canvas3DTrackPath path;
+    path.key = key;
+    path.color = color;
+    path.visible = visible;
+    path.points.reserve(points.rows);
+    for (size_t row = 0; row < points.rows; ++row) {
+        path.points.push_back(scene_track_row_point(points, row, has_theta));
+    }
+    return path;
 }
 
 static void append_scene_route_value_event(
@@ -354,9 +367,7 @@ void sort_canvas3d_scene_markers(std::vector<Canvas3DSceneMarker>& markers) {
     markers.swap(sorted);
 }
 
-void populate_canvas3d_scene_markers(
-    Canvas3DScene& scene, const MapModel& model,
-    const scene_track_sampling::PlacementTrackLookup& placement_tracks) {
+void populate_canvas3d_scene_markers(Canvas3DScene& scene, const MapModel& model) {
     kme::timing::GuiTiming::Stage edit_timing(kme::timing::GuiStage::SceneMarkerRecipes);
     scene.markers.clear();
     const Canvas3DTrackPath* own_track = scene_own_track_path(scene);
@@ -694,12 +705,6 @@ void populate_canvas3d_scene_markers(
     sort_canvas3d_scene_markers(scene.markers);
 }
 
-void populate_canvas3d_scene_markers(Canvas3DScene& scene, const MapModel& model) {
-    scene_track_sampling::PlacementTrackLookup placement_tracks;
-    placement_tracks.rebuild(scene);
-    populate_canvas3d_scene_markers(scene, model, placement_tracks);
-}
-
 void populate_canvas3d_scene_fog(Canvas3DScene& scene, const MapModel& model) {
     std::vector<SceneFogEvent> events;
     events.reserve(model.fogs.size() + model.legacy_fogs.size());
@@ -946,7 +951,7 @@ bool populate_canvas3d_scene_dynamic_content(Canvas3DScene& scene,
         segment.rz = table_cell_number(begin, "rz");
         segment.tilt = table_cell_number(begin, "tilt");
         segment.span = table_cell_number(begin, "span");
-        for (const std::string& structure_key : repeater_structure_keys(begin)) {
+        for (const std::string& structure_key : begin.repeater_keys) {
             // An unresolved slot still participates in k % N. Dropping it
             // would move every later model to a different grid position.
             segment.model_paths.push_back(model_path_for_key(structure_key));
@@ -996,16 +1001,8 @@ bool populate_canvas3d_scene_dynamic_content(Canvas3DScene& scene,
 
 Canvas3DTrackPath make_canvas3d_other_track_path(const std::string& key, const Matrix& points,
                                                 ImVec4 color, bool visible) {
-    Canvas3DTrackPath path;
-    path.key = key;
-    path.color = color;
-    path.visible = visible;
-    path.points.reserve(points.rows);
-    const SceneTrackBufferView buffer{points.data.data(), points.rows, points.cols};
-    for (size_t row = 0; row < points.rows; ++row) {
-        path.points.push_back(scene_track_row_point(buffer, row, false));
-    }
-    return path;
+    return scene_track_path(key, scene_track_buffer_view(points).value_or(SceneTrackBufferView{}),
+                            false, color, visible);
 }
 
 Canvas3DSceneBuildResult build_canvas3d_scene_preview(const Canvas3DSceneBuildOptions& options) {
@@ -1017,16 +1014,7 @@ Canvas3DSceneBuildResult build_canvas3d_scene_preview(const Canvas3DSceneBuildOp
     scene.tracks.reserve(model.other_tracks.size() + 1);
     auto append_track_path = [&](const std::string& key, const SceneTrackBufferView& points,
                                  bool has_theta, ImVec4 color, bool visible) {
-        if (points.empty() || points.cols < 3) return;
-        Canvas3DTrackPath path;
-        path.key = key;
-        path.color = color;
-        path.visible = visible;
-        path.points.reserve(points.rows);
-        for (size_t row = 0; row < points.rows; ++row) {
-            path.points.push_back(scene_track_row_point(points, row, has_theta));
-        }
-        scene.tracks.push_back(std::move(path));
+        if (!points.empty()) scene.tracks.push_back(scene_track_path(key, points, has_theta, color, visible));
     };
 
     bool used_scene_geometry = false;
@@ -1125,7 +1113,7 @@ Canvas3DSceneBuildResult build_canvas3d_scene_preview(const Canvas3DSceneBuildOp
     populate_canvas3d_scene_route_info(scene, model);
     scene_track_sampling::PlacementTrackLookup placement_tracks;
     placement_tracks.rebuild(scene);
-    populate_canvas3d_scene_markers(scene, model, placement_tracks);
+    populate_canvas3d_scene_markers(scene, model);
     populate_canvas3d_scene_fog(scene, model);
     populate_canvas3d_scene_draw_distances(scene, model);
     if (!populate_canvas3d_scene_dynamic_content(scene, model, options.station_index, placement_tracks)) {

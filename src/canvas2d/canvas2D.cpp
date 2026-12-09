@@ -15,6 +15,7 @@
 #include "canvas2d_interaction.h"
 #include "canvas2d_marker_cache.h"
 #include "canvas2d_primitives.h"
+#include "curve_radius_spans.h"
 #include "canvas3D.h"
 #include "map_marker_visuals.h"
 #include "route_value_sampling.h"
@@ -128,48 +129,32 @@ std::optional<SpeedLimit> App::speed_at(double distance) const {
     return *std::prev(active_end);
 }
 
-static std::vector<Section> curve_sections(
-    const std::vector<const TrackEvent*>& radius, bool transition,
-    double dmin, double dmax, double route_end) {
-    std::vector<Section> sections;
-    for (size_t i = 0; i < radius.size();) {
-        const auto& e = *radius[i];
-        if (!transition && e.flag.empty() && e.value_number && e.number != 0.0) {
-            double start = e.distance;
-            double value = e.number;
-            ++i;
-            double end = route_end;
-            while (i < radius.size()) {
-                if (radius[i]->flag.empty()) {
-                    end = radius[i]->distance;
-                    break;
-                }
-                ++i;
-            }
-            if (start < dmax && end > dmin) {
-                sections.push_back({std::max(start, dmin), std::min(end, dmax), value,
-                                    format_double(value, 0)});
-            }
-        } else if (transition && e.flag == "bt") {
-            double start = e.distance;
-            ++i;
-            double end = route_end;
-            while (i < radius.size()) {
-                if (radius[i]->flag.empty()) {
-                    end = radius[i]->distance;
-                    break;
-                }
-                ++i;
-            }
-            if (start < dmax && end > dmin) {
-                sections.push_back(
-                    {std::max(start, dmin), std::min(end, dmax), 0.0, {}});
-            }
-        } else {
-            ++i;
+static void build_plan_curve_sections(PlanData& plan, const std::vector<const TrackEvent*>& events,
+                                      double dmin, double dmax, double route_end) {
+    std::optional<canvas2d::CurveRadiusEvent> curve;
+    std::optional<double> transition_start;
+    const auto finish = [&](double end) {
+        if (curve && curve->distance < dmax && end > dmin) {
+            plan.curve_sections.push_back({std::max(curve->distance, dmin), std::min(end, dmax),
+                                          curve->radius, format_double(curve->radius, 0)});
         }
-    }
-    return sections;
+        if (transition_start && *transition_start < dmax && end > dmin) {
+            plan.transition_sections.push_back({std::max(*transition_start, dmin), std::min(end, dmax), 0.0, {}});
+        }
+    };
+    canvas2d::visit_curve_radius_spans(events, route_end, [](const TrackEvent& event) {
+        return canvas2d::CurveRadiusEvent{event.distance, event.number, event.value_number, event.flag};
+    }, [&](const auto& from, double, double, double, bool, const TrackEvent&) {
+        if (from.flag.empty()) {
+            finish(from.distance);
+            curve.reset();
+            transition_start.reset();
+            if (from.explicit_radius && from.radius != 0.0) curve = from;
+        } else if (from.flag == "bt" && !transition_start) {
+            transition_start = from.distance;
+        }
+    });
+    finish(route_end);
 }
 
 static ImVec2 rotate_xy(double x, double y, double angle) {
@@ -202,23 +187,18 @@ PlanData App::build_plan_data() const {
     size_t own_first = matrix_lower_bound_distance(own, dmin_);
     size_t own_last = matrix_upper_bound_distance(own, dmax_);
     out.own.reserve(own_last > own_first ? own_last - own_first : 0);
-    double own_min_d_step = 0.0;
-    if (mode_ == Mode::Pan && plan_view_.fitted && plan_view_.scale > 0.0) {
-        own_min_d_step = std::max(0.0, 0.45 / std::max(std::abs(plan_view_.scale), 1e-9));
-    }
-    double last_own_d = -std::numeric_limits<double>::infinity();
-    for (size_t r = own_first; r < own_last; ++r) {
-        double d = own.at(r, 0);
-        bool endpoint = r == own_first || r + 1 == own_last;
-        if (!endpoint && d - last_own_d < own_min_d_step) continue;
-        TrackPoint p;
-        p.d = d;
-        p.x = own.at(r, 1);
-        p.y = own.at(r, 2);
-        p.theta = own.at(r, 4);
-        out.own.push_back(p);
-        last_own_d = d;
-    }
+    const double own_min_d_step = mode_ == Mode::Pan && plan_view_.fitted && plan_view_.scale > 0.0
+        ? canvas2d::plan_polyline_distance_step(plan_view_.scale) : 0.0;
+    canvas2d::sample_plan_polyline(own_first, own_last, own_min_d_step,
+                         [&](size_t row) { return own.at(row, 0); },
+                         [&](size_t row, double distance) {
+                             TrackPoint point;
+                             point.d = distance;
+                             point.x = own.at(row, 1);
+                             point.y = own.at(row, 2);
+                             point.theta = own.at(row, 4);
+                             out.own.push_back(point);
+                         });
     if (out.own.empty()) return out;
     out.origin_angle = current_plan_origin_angle();
     double angle = -out.origin_angle;
@@ -444,8 +424,7 @@ PlanData App::build_plan_data() const {
                 event.source_row_index);
         }
         const double route_end = model_.own.at(model_.own.rows - 1, 0);
-        out.curve_sections = curve_sections(radius, false, dmin_, dmax_, route_end);
-        out.transition_sections = curve_sections(radius, true, dmin_, dmax_, route_end);
+        build_plan_curve_sections(out, radius, dmin_, dmax_, route_end);
         out.curve_interpolate_markers.reserve(radius_events.size());
         for (const route_value_sampling::Event& event : radius_events) {
             if (event.kind != route_value_sampling::EventKind::Interpolate ||
@@ -1065,8 +1044,7 @@ void App::render_plan_canvas(ImVec2 size, bool offscreen) {
                 transform, x, y, mouse, origin, avail, marker_canvas_margin);
             if (!hit || *hit > static_cast<double>(marker_canvas_margin) * marker_canvas_margin) continue;
             const bool is_selected = marker.edit_id == other_track_selection_;
-            if (!best || (is_selected && !selected) ||
-                (is_selected == selected && *hit < best->dist_sq)) {
+            if (!best || canvas2d::prefer_marker_hit(is_selected, *hit, selected, best->dist_sq, false)) {
                 best = MarkerHit{marker.row_index, *hit};
                 selected = is_selected;
             }
@@ -1447,21 +1425,27 @@ void App::render_plan_canvas(ImVec2 size, bool offscreen) {
     if (alignment_mode) {
         for (const auto& span : plan_alignment_->spans()) {
             const double start = std::max(span.start, dmin_);
-            const double end = std::min(span.end, dmax_);
-            if (start >= end) continue;
+            const double end_distance = std::min(span.end, dmax_);
+            if (start >= end_distance) continue;
             const ImU32 color = span.transition ? IM_COL32(84, 84, 84, 220) : IM_COL32(130, 130, 130, 220);
             const float width = (span.transition ? 8.0f : 10.0f) * marker_size_scale;
-            draw_matrix_plan_polyline(draw, alignment_track, start, end, transform, origin, avail, color, width);
+            draw_matrix_plan_polyline(draw, alignment_track, start, end_distance, transform, origin, avail, color, width);
         }
     } else if (view_2d_.show_curve_values) {
         for (const auto& s : data.curve_sections) draw_section(s, IM_COL32(130, 130, 130, 220), 10.0f * marker_size_scale);
         for (const auto& s : data.transition_sections) draw_section(s, IM_COL32(84, 84, 84, 220), 8.0f * marker_size_scale);
     }
+    const bool own_sampled = plan_data_cache_.mode == Mode::Pan &&
+        plan_data_cache_.fitted && plan_data_cache_.scale > 0.0;
     if (alignment_overlay) {
         draw_matrix_plan_polyline(draw, alignment_track, dmin_, dmax_, transform, origin, avail,
                                   IM_COL32(245, 245, 245, 255), line_widths.own_track_px);
+    } else if (own_sampled && plan_data_cache_.scale != transform.scale) {
+        draw_matrix_plan_polyline(draw, model_.own, dmin_, dmax_, transform, origin, avail,
+                                  IM_COL32(245, 245, 245, 255), line_widths.own_track_px);
     } else {
-        draw_polyline(draw, data.own, transform, origin, avail, IM_COL32(245, 245, 245, 255), line_widths.own_track_px);
+        draw_polyline(draw, data.own, transform, origin, avail, IM_COL32(245, 245, 245, 255),
+                      line_widths.own_track_px, own_sampled);
     }
     const auto* radius_labels = alignment_mode
         ? &plan_alignment_->radius_labels(alignment_track, transform, dmin_, dmax_, origin, avail)

@@ -19,7 +19,6 @@
 
 #include <algorithm>
 #include <array>
-#include <future>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -255,9 +254,9 @@ void MapDocument::element(const std::string& id, std::ostream& out) const {
         const auto path = file(view, row.source.source_file_index);
         const auto hash = baseline_hashes_.find(std::string(path));
         if (hash != baseline_hashes_.end()) out << "expectedSourceHash\t" << hash->second << '\n';
-        for (std::uint64_t i = 0; i < row.evaluated_values.count; ++i) {
-            out << "value\t" << i << '\t';
-            print_value(out, view, view.values[row.evaluated_values.offset + i]);
+        for (std::uint64_t argument = 0; argument < row.evaluated_values.count; ++argument) {
+            out << "value\t" << argument << '\t';
+            print_value(out, view, view.values[row.evaluated_values.offset + argument]);
             out << '\n';
         }
         return;
@@ -395,12 +394,9 @@ void MapDocument::edit(const std::vector<MapEditRequest>& edits, EditDisposition
 
     const auto storage = typed_edit_batch(ledger);
     const auto batch = storage.view();
-    const auto report = std::async(std::launch::async, [&] {
-        KvEditReportSnapshot result{};
-        const auto apply = disposition == EditDisposition::Preview ? kv_edit_dry_run_typed : kv_edit_apply_to_memory_typed;
-        if (!apply(handle_.get(), &batch, &result, sizeof(result))) throw std::runtime_error(kv_get_last_error());
-        return result;
-    }).get();
+    KvEditReportSnapshot report{};
+    const auto apply = disposition == EditDisposition::Preview ? kv_edit_dry_run_typed : kv_edit_apply_to_memory_typed;
+    if (!apply(handle_.get(), &batch, &report, sizeof(report))) throw std::runtime_error(kv_get_last_error());
     if (report.ok && report.changed_file_count && disposition != EditDisposition::Preview) dirty_ = true;
     print_report(report, out);
     out << (disposition == EditDisposition::Preview ? "validated" : "applied") << '\t'
@@ -413,11 +409,8 @@ void MapDocument::save(std::ostream& out) {
         out << "no_changes\tmap\n";
         return;
     }
-    const auto report = std::async(std::launch::async, [&] {
-        KvEditReportSnapshot result{};
-        if (!kv_edit_commit_typed(handle_.get(), &result, sizeof(result))) throw std::runtime_error(kv_get_last_error());
-        return result;
-    }).get();
+    KvEditReportSnapshot report{};
+    if (!kv_edit_commit_typed(handle_.get(), &report, sizeof(report))) throw std::runtime_error(kv_get_last_error());
     print_report(report, out);
     dirty_ = false;
     capture_hashes();

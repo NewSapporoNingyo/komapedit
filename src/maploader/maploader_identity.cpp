@@ -57,20 +57,24 @@ std::string statement_edit_id(MapContext& ctx, ParsedStatement& statement) {
 
 std::string native_element_edit_id(const MapContext& ctx, const EditSourceRef& ref,
                                    const std::string& row_kind) {
-    if (!ref.valid() || ref.statement_index >= ctx.parsed_statements.size()) return {};
-    const ParsedStatement& statement = ctx.parsed_statements[ref.statement_index];
-    return make_edit_id(source_file_key(ctx, statement.source), statement.global_order,
+    const auto* statement = edit_source_statement(ctx, ref);
+    if (!statement) return {};
+    return make_edit_id(source_file_key(ctx, statement->source), statement->global_order,
                         row_kind, ref.element_index);
 }
 
 std::string element_edit_id(const MapContext& ctx, const EditSourceRef& ref,
                             const std::string& row_kind) {
-    if (!ref.valid() || ref.statement_index >= ctx.parsed_statements.size()) return {};
+    const auto* statement = edit_source_statement(ctx, ref);
+    return statement ? element_edit_id(ctx, ref, *statement, row_kind) : std::string{};
+}
+
+std::string element_edit_id(const MapContext& ctx, const EditSourceRef& ref,
+                            const ParsedStatement& statement, const std::string& row_kind) {
     const std::string cache_key = std::to_string(ref.statement_index) + "|" +
         std::to_string(ref.element_index) + "|" + row_kind;
     auto cached = ctx.element_edit_id_cache.find(cache_key);
     if (cached != ctx.element_edit_id_cache.end()) return cached->second;
-    const auto& statement = ctx.parsed_statements[ref.statement_index];
     std::string edit_id = make_edit_id(source_file_key(ctx, statement.source),
                                        statement.global_order, row_kind, ref.element_index);
     auto stable = ctx.native_element_edit_id_to_stable.find(edit_id);

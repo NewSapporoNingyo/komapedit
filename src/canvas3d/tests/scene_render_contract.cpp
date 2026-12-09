@@ -148,9 +148,11 @@ bool Canvas3D::Impl::debug_check_model_preview_reference_grid(std::string& error
 
     yaw = 0.62f;
     pitch = 0.36f;
-    const bool initial_off = !render_model_preview_target(target_width, target_height, false);
+    const auto initial = render_model_preview_target(target_width, target_height, false);
+    const bool initial_off = initial.state == ModelPreviewRenderResult::State::Drawn &&
+                             !initial.reference_projection;
     if (!read_pixels(off)) return false;
-    const auto front = render_model_preview_target(target_width, target_height, true);
+    const auto front = render_model_preview_target(target_width, target_height, true).reference_projection;
     if (!read_pixels(on)) return false;
     bool grid_visible = false;
     for (size_t i = 0; i < on.size(); i += 4) {
@@ -160,7 +162,9 @@ bool Canvas3D::Impl::debug_check_model_preview_reference_grid(std::string& error
             break;
         }
     }
-    const bool toggled_off = !render_model_preview_target(target_width, target_height, false);
+    const auto toggled = render_model_preview_target(target_width, target_height, false);
+    const bool toggled_off = toggled.state == ModelPreviewRenderResult::State::Drawn &&
+                             !toggled.reference_projection;
     if (!read_pixels(pixels)) return false;
     const bool restored = initial_off && toggled_off && off == pixels;
 
@@ -170,21 +174,27 @@ bool Canvas3D::Impl::debug_check_model_preview_reference_grid(std::string& error
         !pixel_near(on, *front, bve_z_sample, blue);
     yaw += 3.14159265f;
     distance_factor = 2.5f;
-    const auto back = render_model_preview_target(target_width, target_height, true);
+    const auto back = render_model_preview_target(target_width, target_height, true).reference_projection;
     if (!read_pixels(pixels)) return false;
     const bool bve_z_visible = back && pixel_near(pixels, *back, bve_z_sample, blue);
 
     clear_model();
-    const bool empty = !render_model_preview_target(target_width, target_height, true);
+    const auto empty_frame = render_model_preview_target(target_width, target_height, true);
+    const bool empty = empty_frame.state == ModelPreviewRenderResult::State::Empty &&
+                       !empty_frame.reference_projection;
     if (!read_pixels(pixels)) return false;
     bool blank = empty && !model_preview_reference_grid_buffer;
     for (size_t i = 0; blank && i < pixels.size(); i += 4) {
         blank = pixels[i] == 0 && pixels[i + 1] == 0 && pixels[i + 2] == 0;
     }
-    if (restored && grid_visible && occluded && bve_z_visible && blank) return true;
+    const auto invalid = render_model_preview_target(0, target_height, false);
+    const bool invalid_size = invalid.state == ModelPreviewRenderResult::State::Failed &&
+                              !invalid.error.empty();
+    if (restored && grid_visible && occluded && bve_z_visible && blank && invalid_size) return true;
     error = "model preview grid render contract failed: restored=" + std::to_string(restored) +
         " grid_visible=" + std::to_string(grid_visible) + " occluded=" + std::to_string(occluded) +
-        " bve_z_visible=" + std::to_string(bve_z_visible) + " blank=" + std::to_string(blank);
+        " bve_z_visible=" + std::to_string(bve_z_visible) + " blank=" + std::to_string(blank) +
+        " invalid_size=" + std::to_string(invalid_size);
     return false;
 }
 
@@ -789,6 +799,18 @@ bool Canvas3D::Impl::debug_check_background_order(const std::string& model_path)
 
 Canvas3DSceneRenderContractResult Canvas3D::Impl::debug_check_scene_render() {
     Canvas3DSceneRenderContractResult result;
+    const auto empty_path = make_canvas3d_other_track_path("empty", {}, {}, true);
+    const auto narrow_path = make_canvas3d_other_track_path("narrow", {{1.0, 2.0}, 1, 2}, {}, true);
+    const auto short_path = make_canvas3d_other_track_path("short", {{1.0, 2.0, 3.0}, 2, 3}, {}, true);
+    const auto valid_path = make_canvas3d_other_track_path(
+        "valid", {{10.0, 20.0, 30.0, 40.0, 0.0, 10.0, 0.0, 1000.0}, 1, 8}, {}, true);
+    result.instances = empty_path.key == "empty" && empty_path.points.empty() &&
+        narrow_path.key == "narrow" && narrow_path.points.empty() &&
+        short_path.key == "short" && short_path.points.empty() &&
+        valid_path.points.size() == 1 && valid_path.points.front().distance == 10.0 &&
+        valid_path.points.front().x == 30.0 && valid_path.points.front().z == -20.0 &&
+        valid_path.points.front().y == 40.0 && std::abs(valid_path.points.front().cant_angle - std::asin(0.01)) < 1e-12;
+    if (!result.instances) result.error = "Other-track path buffer shape or coordinate contract failed";
     std::string fps_error;
     result.fps_counter = debug_check_scene_fps_counter(fps_error);
     result.rotation_gizmo = debug_check_scene_rotation_gizmo();

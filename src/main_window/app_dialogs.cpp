@@ -16,102 +16,60 @@
 #include "kme.h"
 #include "../canvas2d/canvas2d_alignment.h"
 #include "app_settings.h"
-#include "debug_headless.h"
-#include "touch_input.h"
 #include "version.h"
-
-#include "canvas3D.h"
 #include "maploader.h"
-#include "numeric_safety.h"
-#include "own_track_transition_linkage.h"
-#include "repeater_linkage.h"
-#include "text_decoder.h"
-#include "resource.h"
 
 #include "imgui.h"
-#include "imgui_internal.h"
 #include "misc/cpp/imgui_stdlib.h"
-#include "imgui_impl_dx11.h"
-#include "imgui_impl_win32.h"
-#include "implot.h"
 
 #include <windows.h>
-#if defined(_MSC_VER) && !defined(NDEBUG)
-#include <crtdbg.h>
-#endif
 #include <commdlg.h>
-#include <d3d11.h>
-#include <shellapi.h>
+#include <objbase.h>
 #include <shobjidl.h>
-#include <wincodec.h>
 
 #include <algorithm>
-#include <array>
-#include <cerrno>
-#include <chrono>
 #include <cmath>
 #include <cctype>
 #include <cstdio>
-#include <cstdint>
-#include <cstdlib>
-#include <cstring>
 #include <filesystem>
-#include <fstream>
-#include <iomanip>
 #include <initializer_list>
-#include <iostream>
 #include <iterator>
 #include <limits>
-#include <map>
 #include <memory>
-#include <mutex>
-#include <new>
 #include <optional>
-#include <set>
-#include <sstream>
-#include <stdexcept>
 #include <string>
 #include <string_view>
-#include <tuple>
-#include <thread>
-#include <type_traits>
 #include <utility>
-#include <vector>
-
-extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 namespace {
 
-struct FileDialogFilter {
-    std::wstring_view label;
-    const wchar_t* pattern;
-};
+using FileDialogFilter = std::pair<std::wstring_view, const wchar_t*>;
 
 const std::initializer_list<FileDialogFilter> k_image_file_filters = {
     {L"Images", L"*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff"},
     {L"All files", L"*.*"}
 };
 
-std::string choose_windows_file(std::initializer_list<FileDialogFilter> filters,
-                                const std::string& initial_directory = {},
-                                const wchar_t* title = nullptr,
-                                DWORD filter_index = 0,
-                                const wchar_t* save_extension = nullptr,
-                                DWORD* export_dialog_error = nullptr) {
+} // namespace
+
+std::string App::choose_windows_file(std::initializer_list<FileDialogFilter> filters,
+                                    const std::string& initial_directory,
+                                    const wchar_t* title, unsigned long filter_index,
+                                    const wchar_t* save_extension, std::string* export_error) {
     std::wstring filter;
-    for (const auto& item : filters) {
-        filter += item.label;
+    for (const auto& [label, pattern] : filters) {
+        filter += label;
         filter.push_back(L'\0');
-        filter += item.pattern;
+        filter += pattern;
         filter.push_back(L'\0');
     }
 
     const std::wstring initial = utf8_to_wide(initial_directory);
-    wchar_t file[MAX_PATH] = {};
+    std::wstring file(32768, L'\0');
     OPENFILENAMEW options = {};
     options.lStructSize = sizeof(options);
-    options.lpstrFile = file;
-    options.nMaxFile = MAX_PATH;
+    options.lpstrFile = file.data();
+    options.nMaxFile = static_cast<DWORD>(file.size());
     options.lpstrFilter = filter.c_str();
     options.nFilterIndex = filter_index;
     options.lpstrInitialDir = initial.empty() ? nullptr : initial.c_str();
@@ -120,30 +78,29 @@ std::string choose_windows_file(std::initializer_list<FileDialogFilter> filters,
 
     if (save_extension) {
         options.lpstrDefExt = save_extension;
-        if (export_dialog_error) {
+        if (export_error) {
             options.hwndOwner = static_cast<HWND>(ImGui::GetMainViewport()->PlatformHandleRaw);
             options.Flags |= OFN_OVERWRITEPROMPT;
         }
-        if (GetSaveFileNameW(&options)) return wide_to_utf8(file);
+        if (GetSaveFileNameW(&options)) return wide_to_utf8(file.c_str());
     } else {
         options.Flags |= OFN_FILEMUSTEXIST;
-        if (GetOpenFileNameW(&options)) return wide_to_utf8(file);
+        if (GetOpenFileNameW(&options)) return wide_to_utf8(file.c_str());
     }
-    if (export_dialog_error) *export_dialog_error = CommDlgExtendedError();
+    if (const DWORD code = CommDlgExtendedError()) {
+        const char* operation = export_error ? "PNG save" : save_extension ? "File save" : "File open";
+        std::string failure = std::string(operation) + " dialog failed (Windows error " + std::to_string(code) + ")";
+        if (export_error) *export_error = std::move(failure);
+        else KME_ADD_LOG(LogSeverity::Error, std::move(failure));
+    }
     return {};
 }
 
-} // namespace
-
 std::filesystem::path App::choose_canvas_image_path(std::string& error) {
     const std::wstring title = utf8_to_wide(tr("menu.export_image"));
-    DWORD dialog_error = 0;
     const std::string path = choose_windows_file(
         {{utf8_to_wide(tr("dialog.filter.png_files")), L"*.png"}},
-        {}, title.c_str(), 1, L"png", &dialog_error);
-    if (dialog_error != 0) {
-        error = "PNG save dialog failed (Windows error " + std::to_string(dialog_error) + ")";
-    }
+        {}, title.c_str(), 1, L"png", &error);
     return std::filesystem::u8path(path);
 }
 
@@ -271,36 +228,68 @@ bool build_new_scenario_file_content(const NewFileScenarioDraft& draft,
 }
 
 bool create_utf8_bve_file_exclusive(const std::filesystem::path& path,
-                                    std::string_view header,
-                                    std::string& error) {
+                                    std::string_view content,
+                                    std::string& error, bool validate_scenario) {
     if (path.empty() || path.filename().empty()) {
         error = "new BVE file path is empty";
         return false;
     }
-    // |header| carries the initial file bytes: a bare format header for map
-    // and list files, or the complete official body for Scenario files.
-    if (header.empty() || header.size() > static_cast<size_t>(std::numeric_limits<DWORD>::max())) {
+    if (content.empty() || content.size() > static_cast<size_t>(std::numeric_limits<DWORD>::max())) {
         error = "new BVE file content is invalid";
         return false;
     }
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+
+    GUID id{};
+    const HRESULT guid_result = CoCreateGuid(&id);
+    if (FAILED(guid_result)) {
+        error = "failed to name staged BVE file (HRESULT " + std::to_string(guid_result) + ")";
+        return false;
+    }
+    wchar_t name[39]{};
+    StringFromGUID2(id, name, static_cast<int>(std::size(name)));
+    const auto temporary = path.parent_path() / (std::wstring(name) + L".bve.tmp");
+    const auto io_error = [](std::string_view stage, DWORD code) {
+        return "failed to " + std::string(stage) + " BVE file (Win32 error " + std::to_string(code) + ")";
+    };
+    const auto discard = [&] {
+        if (!DeleteFileW(temporary.c_str())) {
+            error += "\n" + io_error("remove staged", GetLastError());
+        }
+        return false;
+    };
+    HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
-        error = "failed to create BVE file (Win32 error " +
-            std::to_string(static_cast<unsigned long>(GetLastError())) + ")";
+        error = io_error("create staged", GetLastError());
         return false;
     }
     DWORD written = 0;
-    const BOOL wrote = WriteFile(file, header.data(),
-                                 static_cast<DWORD>(header.size()),
-                                 &written, nullptr);
-    const DWORD write_error = wrote ? ERROR_SUCCESS : GetLastError();
+    const BOOL wrote = WriteFile(file, content.data(), static_cast<DWORD>(content.size()), &written, nullptr);
+    const DWORD write_error = !wrote ? GetLastError() :
+        written == content.size() ? ERROR_SUCCESS : ERROR_WRITE_FAULT;
     const BOOL closed = CloseHandle(file);
-    if (!wrote || written != header.size() || !closed) {
-        error = "failed to write BVE file content (Win32 error " +
-            std::to_string(static_cast<unsigned long>(
-                wrote && closed ? ERROR_WRITE_FAULT : write_error)) + ")";
-        return false;
+    const DWORD close_error = closed ? ERROR_SUCCESS : GetLastError();
+    if (write_error != ERROR_SUCCESS) {
+        error = io_error("write staged", write_error);
+        if (!closed) error += "\n" + io_error("close staged", close_error);
+        return discard();
+    }
+    if (!closed) {
+        error = io_error("close staged", close_error);
+        return discard();
+    }
+    if (validate_scenario) {
+        const auto staged_path = temporary.u8string();
+        const auto* snapshot = kv_load_scenario_snapshot(staged_path.c_str(), KV_SCENARIO_SNAPSHOT_VERSION);
+        if (!snapshot) {
+            error = std::string("failed to validate staged Scenario: ") + kv_get_last_error();
+            return discard();
+        }
+        kv_free_scenario_snapshot(snapshot);
+    }
+    if (!MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH)) {
+        error = io_error("publish staged", GetLastError());
+        return discard();
     }
     return true;
 }
@@ -311,34 +300,43 @@ bool create_utf8_bve_map_file_exclusive(const std::filesystem::path& path,
 }
 
 std::string App::choose_folder_dialog(const char* title_key) {
+    const auto fail = [&](const char* operation, HRESULT code) {
+        if (code != HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+            KME_ADD_LOG(LogSeverity::Error, std::string(operation) +
+                " failed for folder dialog (HRESULT " + std::to_string(code) + ")");
+        }
+        return std::string{};
+    };
     IFileOpenDialog* dialog = nullptr;
     HRESULT hr = CoCreateInstance(
         CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_IFileOpenDialog,
         reinterpret_cast<void**>(&dialog));
-    if (FAILED(hr) || !dialog) return {};
+    if (FAILED(hr)) return fail("CoCreateInstance", hr);
     const auto release_com = [](auto* object) { object->Release(); };
     const std::unique_ptr<IFileOpenDialog, decltype(release_com)> dialog_owner(dialog, release_com);
 
     FILEOPENDIALOGOPTIONS options = {};
     hr = dialog->GetOptions(&options);
-    if (SUCCEEDED(hr)) {
-        hr = dialog->SetOptions(static_cast<FILEOPENDIALOGOPTIONS>(
-            options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST));
-    }
+    if (FAILED(hr)) return fail("GetOptions", hr);
+    hr = dialog->SetOptions(static_cast<FILEOPENDIALOGOPTIONS>(
+        options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST));
+    if (FAILED(hr)) return fail("SetOptions", hr);
     const std::wstring title = utf8_to_wide(tr(title_key));
-    if (SUCCEEDED(hr)) hr = dialog->SetTitle(title.c_str());
-    if (SUCCEEDED(hr)) hr = dialog->Show(nullptr);
+    hr = dialog->SetTitle(title.c_str());
+    if (FAILED(hr)) return fail("SetTitle", hr);
+    hr = dialog->Show(nullptr);
+    if (FAILED(hr)) return fail("Show", hr);
 
     IShellItem* item = nullptr;
-    if (SUCCEEDED(hr)) hr = dialog->GetResult(&item);
+    hr = dialog->GetResult(&item);
+    if (FAILED(hr)) return fail("GetResult", hr);
     const std::unique_ptr<IShellItem, decltype(release_com)> item_owner(item, release_com);
     PWSTR path = nullptr;
-    if (SUCCEEDED(hr) && item) hr = item->GetDisplayName(SIGDN_FILESYSPATH, &path);
+    hr = item->GetDisplayName(SIGDN_FILESYSPATH, &path);
+    if (FAILED(hr)) return fail("GetDisplayName", hr);
     const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> path_owner(path, &CoTaskMemFree);
 
-    std::string selected;
-    if (SUCCEEDED(hr) && path) selected = wide_to_utf8(path);
-    return selected;
+    return wide_to_utf8(path);
 }
 
 void App::render_background_adjust_window() {

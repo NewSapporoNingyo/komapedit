@@ -250,6 +250,7 @@ void Canvas3D::Impl::draw_model_preview_axis_labels(ImDrawList& draw, ImVec2 ori
 }
 
 void Canvas3D::Impl::clear_model() {
+    reported_render_failures.clear();
     release_resources();
     model_path_value.clear();
     center = {};
@@ -338,7 +339,11 @@ void Canvas3D::Impl::render(ImVec2 requested_size, bool show_reference_grid) {
 
     int width = std::max(1, static_cast<int>(std::round(avail.x)));
     int height = std::max(1, static_cast<int>(std::round(avail.y)));
-    draw_model_image(origin, avail, render_model_preview_target(width, height, show_reference_grid));
+    const auto result = render_model_preview_target(width, height, show_reference_grid);
+    if (result.state == ModelPreviewRenderResult::State::Failed) {
+        report_render_failure("Model preview draw", model_path_value, result.error);
+    }
+    draw_model_image(origin, avail, result.reference_projection);
 }
 
 void Canvas3D::Impl::release_resources() {

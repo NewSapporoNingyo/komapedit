@@ -23,11 +23,13 @@ inline bool interpolates_to(std::string_view previous, std::string_view next) {
 template <typename Event>
 class TrackPointer {
 public:
-    TrackPointer(const std::vector<Event>& data, std::string_view target, int last = -1)
-        : data_(data), target_(target), last_(last), next_(seek(last + 1)) {}
+    TrackPointer(const std::vector<Event>& data, std::string_view target, int last = -1,
+                 int last_value = -1)
+        : data_(data), target_(target), last_(last), next_(seek(last + 1)), last_value_(last_value) {}
 
     int last() const { return last_; }
     int next() const { return next_; }
+    int last_value() const { return last_value_; }
 
     bool on_nextpoint(double distance) const {
         return next_ >= 0 && event(next_).distance == distance;
@@ -40,17 +42,9 @@ public:
     void seeknext() {
         if (next_ >= 0) {
             last_ = next_;
+            if (!event(last_).value.is_continue()) last_value_ = last_;
             next_ = seek(next_ + 1);
         }
-    }
-
-    int seekoriginofcontinuous(int index) const {
-        while (index >= 0) {
-            const auto& e = event(index);
-            if (e.key == target_ && !e.value.is_continue()) return index;
-            --index;
-        }
-        return -1;
     }
 
     const Event& event(int index) const { return data_[index]; }
@@ -69,6 +63,7 @@ private:
     std::string_view target_;
     int last_ = -1;
     int next_;
+    int last_value_;
 };
 
 template <typename Event>
@@ -78,15 +73,16 @@ public:
         : pointer_(pointer), cant_value_(last_cant) {}
 
     int last_event() const { return pointer_.last(); }
+    int last_value_event() const { return pointer_.last_value(); }
     double current_value() const { return cant_value_; }
 
     double process(double dist, bool half_sine) {
         while (pointer_.over_nextpoint(dist)) {
-            int origin = pointer_.seekoriginofcontinuous(pointer_.next());
+            pointer_.seeknext();
+            const int origin = pointer_.last_value();
             if (origin >= 0) {
                 cant_value_ = as_number(pointer_.event(origin).value);
             }
-            pointer_.seeknext();
         }
 
         if (pointer_.last() < 0 || pointer_.next() < 0) return cant_value_;

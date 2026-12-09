@@ -6,11 +6,13 @@
 
 #pragma once
 
+#include <string>
+
 struct ID3D11Device;
 struct ID3D11DeviceContext;
 
 bool create_headless_d3d_device(ID3D11Device*& device, ID3D11DeviceContext*& context,
-                                const char*& driver);
+                                const char*& driver, std::string& error);
 
 class ScopedComApartment {
 public:

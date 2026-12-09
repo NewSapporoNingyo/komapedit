@@ -140,7 +140,7 @@ bool repeater_hydration_contract(const std::string& model_path) {
     if (!fixture.handle || !kv_get_map_snapshot(fixture.handle, KV_MAP_SNAPSHOT_VERSION,
                                                 &snapshot, sizeof(snapshot))) return false;
     MapModel model = hydrate_map_snapshot(snapshot, map_path.u8string(), 0);
-    if (model.repeaters.empty() || repeater_structure_keys(model.repeaters.front()) !=
+    if (model.repeaters.empty() || model.repeaters.front().repeater_keys !=
         std::vector<std::string>{"A name;part", "missing", "C", "A name;part"}) return false;
     Canvas3DScene scene;
     Canvas3DTrackPath track;
@@ -166,7 +166,7 @@ bool repeater_hydration_contract(const std::string& model_path) {
     set_inspector_row_field_value(edited, "repeater", "structureKeys.0", "C", 0);
     set_inspector_row_field_value(edited, "repeater", "structureKeys.1", "A name;part", 0);
     set_inspector_row_field_value(edited, "repeater", "structureKeys.count", "2", 0);
-    if (repeater_structure_keys(edited) != std::vector<std::string>{"C", "A name;part"} ||
+    if (edited.repeater_keys != std::vector<std::string>{"C", "A name;part"} ||
         edited.cells.count("_structureKeys.2") != 0) return false;
     std::ifstream unchanged(map_path, std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(unchanged), {}) == source;

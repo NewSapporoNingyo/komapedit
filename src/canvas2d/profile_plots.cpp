@@ -357,8 +357,8 @@ void App::render_profile_plot(const ProfileData& data, ImVec2 size, const ChartI
             const float dy = io.MousePos.y - point.y;
             const float distance = dx * dx + dy * dy;
             const bool selected = plan_marker_selection_.matches(PlanMarkerKind::Gradient, marker.row_index);
-            if (distance > hit_radius * hit_radius || (nearest_is_selected && !selected) ||
-                (selected == nearest_is_selected && distance > nearest_distance)) continue;
+            if (distance > hit_radius * hit_radius ||
+                !canvas2d::prefer_marker_hit(selected, distance, nearest_is_selected, nearest_distance, true)) continue;
             nearest = &marker;
             nearest_distance = distance;
             nearest_is_selected = selected;
@@ -385,7 +385,7 @@ void App::render_profile_plot(const ProfileData& data, ImVec2 size, const ChartI
             const float squared = dx * dx + dy * dy;
             const bool is_selected = marker.edit_id == other_track_selection_;
             if (squared > hit_radius * hit_radius) continue;
-            if (!nearest || (is_selected && !selected) || (is_selected == selected && squared < best)) {
+            if (!nearest || canvas2d::prefer_marker_hit(is_selected, squared, selected, best, false)) {
                 nearest = &marker;
                 best = squared;
                 selected = is_selected;
@@ -477,9 +477,9 @@ void App::render_profile_plot(const ProfileData& data, ImVec2 size, const ChartI
                 spec.LineColor = t.color;
                 spec.LineWeight = line_widths.other_track_px;
                 ImPlot::PlotLineG(t.key.c_str(), [](int index, void* context) {
-                    const auto& data = *static_cast<ProfileSamples*>(context);
-                    const size_t row = data.start + static_cast<size_t>(index);
-                    return ImPlotPoint(data.points.at(row, 0), data.points.at(row, 3) - data.height_origin);
+                    const auto& profile = *static_cast<ProfileSamples*>(context);
+                    const size_t row = profile.start + static_cast<size_t>(index);
+                    return ImPlotPoint(profile.points.at(row, 0), profile.points.at(row, 3) - profile.height_origin);
                 }, &samples, static_cast<int>(end - start), spec);
             } else {
                 plot_line_vec(t.key.c_str(), t.x, t.y, t.color, line_widths.other_track_px);

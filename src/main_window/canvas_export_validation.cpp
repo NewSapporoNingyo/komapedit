@@ -81,9 +81,13 @@ int App::run_debug_headless_canvas_export(const std::string& path, const std::st
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     const char* driver = nullptr;
-    if (!apartment.ready() ||
-        !create_headless_d3d_device(*device.GetAddressOf(), *context.GetAddressOf(), driver)) {
-        *out << "Cannot initialize COM and DirectX 11\n";
+    std::string device_error;
+    if (!apartment.ready()) {
+        *out << "Cannot initialize COM\n";
+        return EXIT_FAILURE;
+    }
+    if (!create_headless_d3d_device(*device.GetAddressOf(), *context.GetAddressOf(), driver, device_error)) {
+        *out << device_error << '\n';
         return EXIT_FAILURE;
     }
     CanvasImageContext frames(device.Get());
@@ -229,9 +233,9 @@ int App::run_debug_headless_canvas_export(const std::string& path, const std::st
         });
 
     const auto rejected = [&](const char* label, const CanvasImageRequest& request) {
-        const bool rejected = !app.export_canvas_image(request, error) && !error.empty();
-        *out << label << " result=" << (rejected ? "PASS" : "FAIL") << " error=" << error << '\n';
-        passed = passed && rejected;
+        const bool failed_with_error = !app.export_canvas_image(request, error) && !error.empty();
+        *out << label << " result=" << (failed_with_error ? "PASS" : "FAIL") << " error=" << error << '\n';
+        passed = passed && failed_with_error;
     };
     rejected("invalid-size", {directory / L"无效.png", {0, size.height}, PlanImageView{center, 1.25}});
     rejected("missing-model", {directory / L"无效.png", size,

@@ -135,8 +135,7 @@ void App::handle_loader_start_failure(const std::string& error) {
     load_state_.running = false;
     load_state_.pending_started_at.reset();
     set_program_status("status.map_load_failed");
-    KME_ADD_LOG(LogSeverity::Error,
-            "[ERROR]failed to start map loader: " + error);
+    KME_ADD_LOG(LogSeverity::Error, "failed to start map loader: " + error);
 }
 
 void App::poll_loader() {
@@ -279,28 +278,31 @@ void App::perform_open_document(PendingDocumentOpen request) {
     }
     snapshot_owner.reset();
 
-    uint64_t candidate_count = 0;
-    const KvScenarioRouteCandidate* candidates =
-        kv_resolve_scenario_routes(request.path.c_str(), &candidate_count);
-    if (!candidates || candidate_count == 0 ||
-        candidate_count > static_cast<uint64_t>(std::numeric_limits<size_t>::max())) {
-        const char* error = kv_get_last_error();
+    std::vector<ScenarioRoutePickItem> items;
+    std::string route_error;
+    if (scenario_preview_->routes.empty()) {
+        route_error = "Scenario file has no Route entry: " + request.path;
+    } else {
+        const auto scenario_path = std::filesystem::absolute(kme::maploader::path_from_utf8(request.path));
+        const auto root = scenario_path.lexically_normal().parent_path();
+        items.reserve(scenario_preview_->routes.size());
+        for (const auto& row : scenario_preview_->routes) {
+            const auto resolved = kme::maploader::join_utf8_path(root, row.path).lexically_normal();
+            std::error_code file_error;
+            if (!std::filesystem::is_regular_file(resolved, file_error)) {
+                route_error = "Scenario Route target does not exist: " + resolved.u8string();
+                break;
+            }
+            items.push_back({row.path, resolved.u8string()});
+        }
+    }
+    if (!route_error.empty()) {
         set_program_status("status.scenario_loaded");
         KME_ADD_LOG(LogSeverity::Warning,
-                std::string("Scenario route is unavailable: ") +
-                    (error && *error ? error : "maploader failed") +
-                    "; Scenario-only editing remains available.");
-        kv_free_scenario_candidates(candidates);
+                "Scenario route is unavailable: " + route_error +
+                "; Scenario-only editing remains available.");
         return;
     }
-
-    std::vector<ScenarioRoutePickItem> items;
-    items.reserve(static_cast<size_t>(candidate_count));
-    for (uint64_t i = 0; i < candidate_count; ++i) {
-        items.push_back(ScenarioRoutePickItem{candidates[i].route_text,
-                                              candidates[i].resolved_path});
-    }
-    kv_free_scenario_candidates(candidates);
     if (items.size() == 1) {
         const ScenarioRoutePickItem& item = items.front();
         begin_map_load(item.resolved_path, request.preserve_settings, request.record_history,
@@ -413,7 +415,7 @@ void App::begin_edit_metadata_load() {
     load_state_.running = true;
     load_state_.pending_started_at.reset();
     set_program_status("status.edit.loading_metadata");
-    KME_ADD_LOG("[info]loading edit metadata");
+    KME_ADD_LOG(LogSeverity::Info, "loading edit metadata");
 
     LoadModelOptions load_options;
     load_options.full_edit_registry = true;
@@ -650,7 +652,7 @@ void merge_edit_metadata(MapModel& current, MapModel&& edit_model) {
 void App::apply_edit_metadata_result(LoadResult result) {
     if (!result.ok) {
         set_program_status("status.map_loaded");
-        KME_ADD_LOG("[error]edit metadata load failed: " + result.error);
+        KME_ADD_LOG(LogSeverity::Error, "edit metadata load failed: " + result.error);
         return;
     }
     std::string error;
@@ -663,8 +665,8 @@ void App::apply_edit_metadata_result(LoadResult result) {
     }
     if (!error.empty()) {
         set_program_status("status.map_loaded");
-        KME_ADD_LOG("[warn]edit metadata discarded: " + error);
-        KME_ADD_LOG("[warn]reload from disk before editing this map");
+        KME_ADD_LOG(LogSeverity::Warning, "edit metadata discarded: " + error);
+        KME_ADD_LOG(LogSeverity::Warning, "reload from disk before editing this map");
         return;
     }
 
@@ -683,20 +685,16 @@ void App::apply_edit_metadata_result(LoadResult result) {
     if (scene_preview_started_ && scene_preview_canvas_) {
         std::string scene_error;
         if (!scene_preview_canvas_->refresh_scene_dynamic_content(model_, station_jump_index_, scene_error)) {
-            KME_ADD_LOG("[warn]3D scene dynamic metadata refresh failed, scheduling full rebuild: " +
+            KME_ADD_LOG(LogSeverity::Warning, "3D scene dynamic metadata refresh failed, scheduling full rebuild: " +
                     (scene_error.empty() ? std::string("unknown error") : scene_error));
-            scene_preview_dirty_ = true;
-            scene_preview_preserve_models_on_rebuild_ = true;
-            scene_preview_preserve_camera_on_rebuild_ = true;
+            invalidate_scene_preview_preserving_view();
         } else if (!scene_preview_canvas_->refresh_scene_route_stations(model_, scene_error)) {
-            KME_ADD_LOG("[warn]3D scene marker metadata refresh failed, scheduling full rebuild: " +
+            KME_ADD_LOG(LogSeverity::Warning, "3D scene marker metadata refresh failed, scheduling full rebuild: " +
                     (scene_error.empty() ? std::string("unknown error") : scene_error));
-            scene_preview_dirty_ = true;
-            scene_preview_preserve_models_on_rebuild_ = true;
-            scene_preview_preserve_camera_on_rebuild_ = true;
+            invalidate_scene_preview_preserving_view();
         }
     }
-    KME_ADD_LOG("[info]edit metadata loaded");
+    KME_ADD_LOG(LogSeverity::Info, "edit metadata loaded");
     set_program_status(edit_mode_enabled_ ? "status.edit.mode_enabled" : "status.map_loaded");
 }
 
@@ -716,7 +714,7 @@ void App::regenerate_geometry() {
     if (!handle_ || load_state_.running || map_edit_queue_busy()) return;
     if (!kv_generate_geometry(handle_, unit_distance_, 1, cp_start_, cp_end_, cp_interval_)) {
         const char* err = kv_get_last_error();
-        KME_ADD_LOG(std::string("[ERROR]") + (err ? err : "geometry failed"));
+        KME_ADD_LOG(LogSeverity::Error, err ? err : "geometry failed");
         return;
     }
     map_edit_replay_.reset();
@@ -753,7 +751,7 @@ void App::regenerate_geometry() {
         for (const std::string& warning : model_.scene_track_key_warnings) add_forwarded_log(warning);
         KME_ADD_LOG("Geometry regenerated by maploader");
     } catch (const std::exception& e) {
-        KME_ADD_LOG(std::string("[ERROR]") + e.what());
+        KME_ADD_LOG(LogSeverity::Error, e.what());
     }
 }
 

@@ -262,8 +262,12 @@ void add_debug_commands(CLI::App& root, std::function<int()>& action) {
         });
     add_map_command<HeadlessEditRoundtripOptions>(debug, "edit-roundtrip", "Validate the editing round trip", action,
         [](const auto& o) { return App::run_debug_headless_edit_roundtrip(o.path, o.unit_distance, o.output_path); });
-    add_map_command<HeadlessOwnTrackEditOptions>(debug, "own-track-edit", "Validate own-track edits", action,
-        App::run_debug_headless_own_track_edit);
+    add_command<HeadlessOwnTrackEditOptions>(debug, "own-track-edit", "Validate own-track edits", action,
+        App::run_debug_headless_own_track_edit, [](auto& command, auto& options) {
+            map_path(command, options);
+            command.add_flag("--route-only", options.route_only,
+                             "Run the checks for the supplied map");
+        });
     add_commit_command<HeadlessOtherTrackEditOptions>(debug, "other-track-edit", "Validate other-track edits", action,
         App::run_debug_headless_other_track_edit);
     add_command<HeadlessOpenBenchmarkOptions>(debug, "open-bench", "Benchmark the Map open workflow", action,

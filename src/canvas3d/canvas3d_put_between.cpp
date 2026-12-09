@@ -553,37 +553,36 @@ void Canvas3D::Impl::apply_scene_put_between_preview_result() {
         return;
     }
 
-    try {
-        Canvas3DPlacementEditTarget target = edit.current;
-        auto desired = put_between_instance_from_target(target, edit.baseline_instance);
-        auto shared = scene_models.find(result.source->path);
-        if (shared == scene_models.end()) {
-            scene_put_between_preview_base_model_keys.insert(result.source->path);
-            shared = scene_models.try_emplace(result.source->path).first;
-            shared->second.preview_only = true;
-        }
-        std::string error;
-        if (shared->second.state != SceneModelGpu::State::Ready &&
-            (!upload_scene_model(*result.source, error) ||
-             shared->second.state != SceneModelGpu::State::Ready)) {
-            log_scene_worker_failure({
-                failure_prefix, "base upload: ", error.empty() ? shared->second.error : error});
-            return;
-        }
-
-        auto& preview_key = result.derived.scene_key;
-        if (!upload_scene_put_between_preview_model(result.derived, preview_key, shared->second, error)) {
-            log_scene_worker_failure({failure_prefix, error});
-            return;
-        }
-        if (!write_scene_put_between_instance(target.edit_id, std::move(desired), preview_key)) {
-            log_scene_worker_failure({failure_prefix, "instance update failed"});
-            return;
-        }
-        edit.completed = std::move(target);
-        edit.preview_model_key = std::move(preview_key);
-        release_unused_put_between_preview_base_models();
-    } catch (const std::exception& error) {
-        log_scene_worker_failure({failure_prefix, error.what()});
+    Canvas3DPlacementEditTarget target = edit.current;
+    auto& preview_key = result.derived.scene_key;
+    DVec3 origin;
+    std::array<DVec3, 3> axes{};
+    auto prepared = prepare_scene_put_between_placement(
+        target.edit_id, put_between_instance_from_target(target, edit.baseline_instance),
+        preview_key, origin, axes);
+    if (!prepared) {
+        log_scene_worker_failure({failure_prefix, "instance update failed"});
+        return;
     }
+    auto [shared, inserted] = scene_models.try_emplace(result.source->path);
+    if (inserted) {
+        scene_put_between_preview_base_model_keys.insert(result.source->path);
+        shared->second.preview_only = true;
+    }
+    std::string error;
+    if (shared->second.state != SceneModelGpu::State::Ready &&
+        !upload_scene_model(*result.source, error)) {
+        log_scene_worker_failure({failure_prefix, "base upload: ", error});
+        return;
+    }
+    if (!upload_scene_put_between_preview_model(result.derived, preview_key, shared->second, error)) {
+        log_scene_worker_failure({failure_prefix, error});
+        return;
+    }
+    publish_scene_placement(std::move(*prepared));
+    edit.placement_gizmo.origin = origin;
+    edit.placement_gizmo.axes = axes;
+    edit.completed = std::move(target);
+    edit.preview_model_key = std::move(preview_key);
+    release_unused_put_between_preview_base_models();
 }

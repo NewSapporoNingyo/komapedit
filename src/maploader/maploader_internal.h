@@ -12,6 +12,7 @@
 #include "operation_timing.h"
 
 #include "maploader.h"
+#include "own_track_transition_linkage.h"
 
 #include "diagnostics.h"
 #include "maploader_tasks.h"
@@ -182,7 +183,7 @@ struct Value {
 using VariableEnvironment = std::unordered_map<std::string, Value>;
 using VariableEnvironmentSnapshot = std::shared_ptr<const VariableEnvironment>;
 
-double as_number(const Value& value, double fallback = 0.0);
+double as_number(const Value& value);
 std::string as_text(const Value& value);
 std::string truncated_integer_or_number_text(double value);
 std::string key_text(const Value& value);
@@ -366,15 +367,7 @@ struct DeferredKeyReference {
     MapDiagnostic source;
 };
 
-enum class TransitionEventKind {
-    CurveBeginTransition,
-    CurveBegin,
-    CurveBeginCircular,
-    CurveEnd,
-    GradientBeginTransition,
-    GradientBegin,
-    GradientEnd,
-};
+using TransitionEventKind = own_track_transition_linkage::EventKind;
 
 struct TransitionEvent {
     TransitionEventKind kind = TransitionEventKind::CurveBeginTransition;
@@ -1267,8 +1260,13 @@ void invalidate_scene_geometry_snapshot(MapContext& ctx, bool scene_changed);
 std::string statement_edit_id(MapContext& ctx, ParsedStatement& statement);
 std::string native_element_edit_id(const MapContext& ctx, const EditSourceRef& ref,
                                    const std::string& row_kind);
+inline const ParsedStatement* edit_source_statement(const MapContext& ctx, const EditSourceRef& ref) {
+    return ref.valid() ? &ctx.parsed_statements[ref.statement_index] : nullptr;
+}
 std::string element_edit_id(const MapContext& ctx, const EditSourceRef& ref,
                             const std::string& row_kind);
+std::string element_edit_id(const MapContext& ctx, const EditSourceRef& ref,
+                            const ParsedStatement& statement, const std::string& row_kind);
 
 // Returns station-list entries in the canonical parse-order used by the
 // snapshot builder. The same ordering must be used by edit-target lookup and

@@ -125,15 +125,28 @@ struct Canvas3D::Impl {
         const Canvas3DPlacementEditTarget& target,
         const Canvas3DRepeaterSegment& base) const;
 
-    bool replace_scene_placement_instance(const std::string& edit_id,
-                                          Canvas3DModelInstance desired,
-                                          const std::string& render_model_path);
+    struct PreparedScenePlacement {
+        canvas3d_detail::ScenePlacementInstanceLocation& location;
+        size_t destination_chunk;
+        Canvas3DModelInstance desired;
+        canvas3d_detail::SceneInstance instance;
+        bool update_focus;
+        std::string focus_path;
+    };
+
+    std::optional<PreparedScenePlacement> prepare_scene_placement(
+        const std::string& edit_id, Canvas3DModelInstance desired, const std::string& render_model_path);
+    void publish_scene_placement(PreparedScenePlacement&& prepared);
 
     bool write_scene_placement_instance(const std::string& edit_id,
                                         Canvas3DModelInstance desired);
 
     bool put_between_edit_frame(double distance, canvas3d_detail::DVec3& origin,
                                 std::array<canvas3d_detail::DVec3, 3>& axes) const;
+
+    std::optional<PreparedScenePlacement> prepare_scene_put_between_placement(
+        const std::string& edit_id, Canvas3DModelInstance desired, const std::string& render_model_path,
+        canvas3d_detail::DVec3& origin, std::array<canvas3d_detail::DVec3, 3>& axes);
 
     bool write_scene_put_between_instance(const std::string& edit_id,
                                           Canvas3DModelInstance desired,
@@ -354,7 +367,7 @@ struct Canvas3D::Impl {
 
     void bind_scene_instanced_mesh(ID3D11Buffer* vb, ID3D11Buffer* ib, ID3D11Buffer* instance_buffer);
 
-    void draw_scene_mesh(ID3D11Buffer* vb, ID3D11Buffer* ib, ID3D11Buffer* instance_buffer,
+    bool draw_scene_mesh(ID3D11Buffer* vb, ID3D11Buffer* ib, ID3D11Buffer* instance_buffer,
                          const std::vector<canvas3d_detail::MeshPart>& mesh_parts,
                          const std::vector<canvas3d_detail::GpuMaterial>& mesh_materials,
                          UINT instance_count,
@@ -363,10 +376,10 @@ struct Canvas3D::Impl {
                          bool mask_pass = false,
                          const canvas3d_detail::SceneFogSample* fog = nullptr);
 
-    void draw_scene_model(canvas3d_detail::SceneModelGpu& model,
+    bool draw_scene_model(canvas3d_detail::SceneModelGpu& model,
                           const std::vector<canvas3d_detail::SceneInstanceData>& instances,
                           const canvas3d_detail::Mat4& view_proj,
-                          const canvas3d_detail::SceneFogSample* fog = nullptr);
+                          const canvas3d_detail::SceneFogSample* fog, std::string& error);
 
     void draw_scene_mileage_highlight(canvas3d_detail::DVec3 render_origin,
                                       const canvas3d_detail::Mat4& view_proj,
@@ -828,7 +841,10 @@ struct Canvas3D::Impl {
 
     const std::string& current_background_path() const;
 
-    void draw_background_model(const canvas3d_detail::Mat4& view_proj, const canvas3d_detail::SceneFogSample* fog);
+    void draw_background_model(const canvas3d_detail::Mat4& view_proj,
+                               const canvas3d_detail::SceneFogSample* fog, std::string& error);
+    void report_render_failure(std::string_view stage, std::string_view resource,
+                               const std::string& error);
 
     double effective_scene_window_forward_m() const;
 
@@ -906,8 +922,14 @@ struct Canvas3D::Impl {
         const Canvas3DSceneUiText& ui_text,
         const Canvas3DSceneContextMenuOptions& context_menu_options);
 
-    std::optional<canvas3d_detail::Mat4> render_model_preview_target(
-        int width, int height, bool show_reference_grid, std::string* render_error = nullptr);
+    struct ModelPreviewRenderResult {
+        enum class State { Failed, Empty, Drawn };
+        State state = State::Failed;
+        std::optional<canvas3d_detail::Mat4> reference_projection;
+        std::string error;
+    };
+
+    ModelPreviewRenderResult render_model_preview_target(int width, int height, bool show_reference_grid);
 
     void draw_model_image(ImVec2 origin, ImVec2 size,
                           const std::optional<canvas3d_detail::Mat4>& reference_projection) const;
@@ -1047,6 +1069,7 @@ struct Canvas3D::Impl {
     std::atomic<bool> scene_wake_pending{false};
     std::mutex scene_log_mutex;
     std::vector<std::string> scene_pending_logs;
+    std::unordered_set<std::string> reported_render_failures;
     bool scene_load_summary_pending = false;
     std::chrono::steady_clock::time_point scene_model_load_started_at{};
     bool scene_model_load_timer_active = false;

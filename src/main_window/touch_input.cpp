@@ -285,26 +285,9 @@ bool point_in_rect(ImVec2 p, ImVec2 min, ImVec2 max) {
     return p.x >= min.x && p.x <= max.x && p.y >= min.y && p.y <= max.y;
 }
 
-ImVec2 pointer_pos_screen(HWND hwnd, std::uint32_t id, LPARAM fallback_l_param) {
-    POINT pt = {GET_X_LPARAM(fallback_l_param), GET_Y_LPARAM(fallback_l_param)};
-    POINTER_INFO info = {};
-    if (::GetPointerInfo(id, &info)) {
-        pt = info.ptPixelLocation;
-    } else if (hwnd) {
-        ::ClientToScreen(hwnd, &pt);
-    }
-    return ImVec2(static_cast<float>(pt.x), static_cast<float>(pt.y));
-}
-
-bool pointer_is_touch(std::uint32_t id) {
-    POINTER_INPUT_TYPE type = PT_POINTER;
-    if (::GetPointerType(id, &type)) return type == PT_TOUCH;
-    return true;
-}
-
 } // namespace
 
-bool handle_message(HWND hwnd, UINT msg, WPARAM w_param, LPARAM l_param) {
+bool handle_message(HWND, UINT msg, WPARAM w_param, LPARAM l_param) {
     switch (msg) {
         case WM_POINTERDOWN:
         case WM_POINTERUPDATE:
@@ -312,17 +295,21 @@ bool handle_message(HWND hwnd, UINT msg, WPARAM w_param, LPARAM l_param) {
         case WM_POINTERCAPTURECHANGED:
         {
             const std::uint32_t id = static_cast<std::uint32_t>(GET_POINTERID_WPARAM(w_param));
-            if (!pointer_is_touch(id)) return false;
-            ImVec2 pos = pointer_pos_screen(hwnd, id, l_param);
             if (msg == WM_POINTERDOWN) {
-                g_touch.down(id, pos);
-            } else if (msg == WM_POINTERUPDATE) {
-                g_touch.move(id, pos);
-            } else if (msg == WM_POINTERUP) {
-                g_touch.up(id, pos);
-            } else {
-                g_touch.cancel(id);
+                POINTER_INPUT_TYPE type = PT_POINTER;
+                if (!::GetPointerType(id, &type) || type != PT_TOUCH) return false;
+            } else if (g_touch.touches.find(id) == g_touch.touches.end()) {
+                return false;
             }
+            if (msg == WM_POINTERCAPTURECHANGED) {
+                g_touch.cancel(id);
+                return true;
+            }
+            const ImVec2 pos(static_cast<float>(GET_X_LPARAM(l_param)),
+                             static_cast<float>(GET_Y_LPARAM(l_param)));
+            if (msg == WM_POINTERDOWN) g_touch.down(id, pos);
+            else if (msg == WM_POINTERUPDATE) g_touch.move(id, pos);
+            else g_touch.up(id, pos);
             return true;
         }
         default:
@@ -363,9 +350,7 @@ bool consume_long_press_in_rect(ImVec2 min, ImVec2 max, ImVec2* pos) {
 }
 
 bool open_popup_on_last_item_long_press(const char* popup_id) {
-    ImVec2 pos;
-    if (!consume_long_press_in_rect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), &pos)) return false;
-    (void)pos;
+    if (!consume_long_press_in_rect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax())) return false;
     ImGui::OpenPopup(popup_id);
     return true;
 }

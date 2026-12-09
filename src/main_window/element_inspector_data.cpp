@@ -76,7 +76,7 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg
 void App::request_element_inspector(const std::string& edit_id, const std::string& row_kind) {
     if (!edit_actions_available()) {
         if (edit_mode_enabled_ && !edit_registry_loaded_) {
-            KME_ADD_LOG("[info]edit metadata is still loading");
+            KME_ADD_LOG(LogSeverity::Info, "edit metadata is still loading");
         }
         return;
     }
@@ -187,7 +187,7 @@ void App::process_pending_include_file_change() {
     ListAssetSourcePathResult selected_path =
         make_list_asset_source_path(model_.path, selected_file);
     if (selected_path.source_path.empty()) {
-        KME_ADD_LOG("[warn]failed to derive an include path for the selected file: selected=\"" +
+        KME_ADD_LOG(LogSeverity::Warning, "failed to derive an include path for the selected file: selected=\"" +
                 selected_path.resolved_path + "\"");
         set_program_status("status.edit.required_field");
         return;
@@ -310,8 +310,16 @@ bool new_file_name_is_safe(const std::string& file_name) {
             return false;
         }
     }
-    const std::filesystem::path path(utf8_to_wide(file_name));
-    return !path.empty() && path.filename() == path && !path.has_root_path();
+    std::string stem = ascii_lower(file_name.substr(0, file_name.find('.')));
+    stem.erase(stem.find_last_not_of(' ') + 1);
+    if (stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" ||
+        stem == "conin$" || stem == "conout$") return false;
+    if (stem.compare(0, 3, "com") == 0 || stem.compare(0, 3, "lpt") == 0) {
+        const auto port = std::string_view(stem).substr(3);
+        if ((port.size() == 1 && port[0] >= '1' && port[0] <= '9') ||
+            port == u8"¹" || port == u8"²" || port == u8"³") return false;
+    }
+    return !utf8_to_wide(file_name).empty();
 }
 
 bool App::stage_new_file_reference(NewFileKind kind,
@@ -322,7 +330,7 @@ bool App::stage_new_file_reference(NewFileKind kind,
         return false;
     }
     if (!find_model_source_file(model_, target_file_path)) {
-        KME_ADD_LOG("[warn]new-file reference target is not part of the loaded map: " +
+        KME_ADD_LOG(LogSeverity::Warning, "new-file reference target is not part of the loaded map: " +
                 target_file_path);
         return false;
     }
@@ -336,7 +344,7 @@ bool App::stage_new_file_reference(NewFileKind kind,
     const ListAssetSourcePathResult selected_path =
         make_list_asset_source_path(model_.path, selected_file);
     if (selected_path.source_path.empty()) {
-        KME_ADD_LOG("[warn]failed to derive a new-file reference path: selected=\"" +
+        KME_ADD_LOG(LogSeverity::Warning, "failed to derive a new-file reference path: selected=\"" +
                 selected_path.resolved_path + "\"");
         set_program_status("status.edit.required_field");
         return false;
@@ -429,7 +437,7 @@ void App::process_pending_new_file_create() {
             return;
         }
         if (!find_model_source_file(model_, request.target_file_path)) {
-            KME_ADD_LOG("[warn]new-file reference target is not part of the loaded map: " +
+            KME_ADD_LOG(LogSeverity::Warning, "new-file reference target is not part of the loaded map: " +
                     request.target_file_path);
             set_program_status("status.new_file.reference_failed");
             return;
@@ -442,13 +450,13 @@ void App::process_pending_new_file_create() {
 
     const bool existing_file = std::filesystem::exists(path, ec);
     if (ec) {
-        KME_ADD_LOG("[error]failed to inspect new BVE file path: " +
+        KME_ADD_LOG(LogSeverity::Error, "failed to inspect new BVE file path: " +
                 wide_to_utf8(path.wstring()));
         set_program_status("status.new_file.create_failed");
         return;
     }
     if (existing_file && (!std::filesystem::is_regular_file(path, ec) || ec)) {
-        KME_ADD_LOG("[warn]new BVE file path is not a regular file: " +
+        KME_ADD_LOG(LogSeverity::Warning, "new BVE file path is not a regular file: " +
                 wide_to_utf8(path.wstring()));
         set_program_status("status.new_file.create_failed");
         return;
@@ -460,42 +468,26 @@ void App::process_pending_new_file_create() {
             std::string scenario_error;
             if (!build_new_scenario_file_content(request.scenario_draft,
                                                  scenario_content, scenario_error)) {
-                KME_ADD_LOG("[error]" + scenario_error);
+                KME_ADD_LOG(LogSeverity::Error, scenario_error);
                 set_program_status("status.new_file.create_failed");
                 return;
             }
             initial_content = std::move(scenario_content);
         }
         std::string create_error;
-        if (!create_utf8_bve_file_exclusive(path, initial_content, create_error)) {
-            KME_ADD_LOG("[error]" + create_error + ": " +
+        if (!create_utf8_bve_file_exclusive(path, initial_content, create_error,
+                                            request.kind == NewFileKind::Scenario)) {
+            KME_ADD_LOG(LogSeverity::Error, create_error + ": " +
                     wide_to_utf8(path.wstring()));
             set_program_status("status.new_file.create_failed");
             return;
-        }
-        if (request.kind == NewFileKind::Scenario) {
-            // Prove the emitted text parses as an official Scenario document
-            // before reporting success.
-            const std::string path_utf8 = wide_to_utf8(path.wstring());
-            const KvScenarioSnapshot* snapshot =
-                kv_load_scenario_snapshot(path_utf8.c_str(),
-                                          KV_SCENARIO_SNAPSHOT_VERSION);
-            if (!snapshot) {
-                const char* error = kv_get_last_error();
-                KME_ADD_LOG("[error]new Scenario file failed reparse validation: " +
-                        std::string(error && *error ? error : "maploader failed") +
-                        ": " + path_utf8);
-                set_program_status("status.new_file.create_failed");
-                return;
-            }
-            kv_free_scenario_snapshot(snapshot);
         }
     }
 
     const std::string selected_file = wide_to_utf8(path.wstring());
     if (!request.target_file_path.empty() &&
         !stage_new_file_reference(request.kind, request.target_file_path, selected_file)) {
-        KME_ADD_LOG("[warn]new BVE file was not staged as a reference: " +
+        KME_ADD_LOG(LogSeverity::Warning, "new BVE file was not staged as a reference: " +
                 selected_file);
         set_program_status("status.new_file.reference_failed");
         return;
@@ -519,7 +511,7 @@ void App::process_pending_include_file_insert() {
     if (!edit_actions_available()) return;
 
     if (!find_model_source_file(model_, request.target_file_path)) {
-        KME_ADD_LOG("[warn]Include insert target is not part of the loaded map: " +
+        KME_ADD_LOG(LogSeverity::Warning, "Include insert target is not part of the loaded map: " +
                 request.target_file_path);
         return;
     }
@@ -534,7 +526,7 @@ void App::process_pending_include_file_insert() {
         std::string create_error;
         if (!create_utf8_bve_map_file_exclusive(
                 std::filesystem::path(utf8_to_wide(selected_file)), create_error)) {
-            KME_ADD_LOG("[error]" + create_error + ": " + selected_file);
+            KME_ADD_LOG(LogSeverity::Error, create_error + ": " + selected_file);
             set_program_status("status.edit.include_create_failed");
             return;
         }
@@ -625,7 +617,7 @@ void App::process_pending_resource_list_file_change() {
         ListAssetSourcePathResult selected_path = make_list_asset_source_path(
             model_.path, selected_file);
         if (selected_path.source_path.empty()) {
-            KME_ADD_LOG("[warn]failed to derive a resource-list path for the selected file: selected=\"" +
+            KME_ADD_LOG(LogSeverity::Warning, "failed to derive a resource-list path for the selected file: selected=\"" +
                     selected_path.resolved_path + "\"");
             set_program_status("status.edit.required_field");
             return;
@@ -758,7 +750,7 @@ bool App::apply_other_track_rename() {
             continue;
         } else if (change.operation != "update" ||
                    change.row_kind != "otherTrack.change") {
-            KME_ADD_LOG("[error]other-track rename conflicts with pending edit: " +
+            KME_ADD_LOG(LogSeverity::Error, "other-track rename conflicts with pending edit: " +
                     row.edit_id);
             set_program_status("status.edit.pending");
             return false;
@@ -790,7 +782,7 @@ bool App::apply_other_track_rename() {
         }
     }
     if (target_edit_ids.empty()) {
-        KME_ADD_LOG("[error]other-track rename found no editable Track statements");
+        KME_ADD_LOG(LogSeverity::Error, "other-track rename found no editable Track statements");
         set_program_status("status.edit.pending");
         return false;
     }
@@ -902,21 +894,20 @@ void set_inspector_row_field_value(TableRow& row,
             if (field_key == "structureKeys.count") {
                 double parsed_count = 0.0;
                 if (!parse_gui_edit_number(value, &parsed_count) || parsed_count < 1.0 ||
-                    std::trunc(parsed_count) != parsed_count || parsed_count > row.cells.size()) {
+                    std::trunc(parsed_count) != parsed_count || parsed_count > row.repeater_keys.size()) {
                     return;
                 }
                 const size_t count = static_cast<size_t>(parsed_count);
-                std::vector<std::string> keys;
-                keys.reserve(count);
-                for (size_t index = 0; index < count; ++index) {
-                    const std::string key = "_structureKeys." + std::to_string(index);
-                    const auto item = row.cells.find(key);
-                    if (item == row.cells.end() || item->second.empty()) return;
-                    keys.push_back(item->second);
-                }
-                set_repeater_structure_keys(row, keys);
+                const auto last = row.repeater_keys.begin() + static_cast<std::ptrdiff_t>(count);
+                if (std::any_of(row.repeater_keys.begin(), last,
+                                [](const std::string& key) { return key.empty(); })) return;
+                row.repeater_keys.resize(count);
+                set_repeater_structure_keys(row, std::move(row.repeater_keys));
             } else {
-                row.cells["_" + field_key] = value;
+                const auto index_text = std::string_view(field_key).substr(k_structure_key_prefix.size());
+                const size_t index = static_cast<size_t>(std::stoul(std::string(index_text)));
+                if (index >= row.repeater_keys.size()) row.repeater_keys.resize(index + 1);
+                row.repeater_keys[index] = value;
             }
             return;
         }
@@ -1275,7 +1266,7 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
     const TableRow* row = find_model_row_for_inspector_request(
         model_, request, edit_id, model_row_index);
     if (!row) {
-        KME_ADD_LOG("[warn]edit target row not found: " + request.edit_id);
+        KME_ADD_LOG(LogSeverity::Warning, "edit target row not found: " + request.edit_id);
         return false;
     }
     clear_scene_placement_edit_target();
@@ -1300,7 +1291,7 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
     std::optional<InspectorTargetMetadata> target_info =
         resolve_inspector_target_metadata(handle_, edit_id, request.row_kind, &info_error);
     if (!target_info && !info_error.empty()) {
-        KME_ADD_LOG("[warn]edit target metadata fallback: " + info_error);
+        KME_ADD_LOG(LogSeverity::Warning, "edit target metadata fallback: " + info_error);
     }
 
     EditSourceInfo source = target_info ? target_info->source : row->source;
@@ -1515,7 +1506,7 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
             const bool transition = method == (curve ? "curve.begintransition"
                                                       : "gradient.begintransition");
             if (transition) {
-                KME_ADD_LOG("[warn]BeginTransition must be edited through its paired Begin/End");
+                KME_ADD_LOG(LogSeverity::Warning, "BeginTransition must be edited through its paired Begin/End");
                 return false;
             }
             const bool transition_capable = curve
@@ -1543,7 +1534,7 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
                                                           request.row_kind,
                                                           &transition_info_error);
                     if (!transition_info && !transition_info_error.empty()) {
-                        KME_ADD_LOG("[warn]BeginTransition metadata fallback: " +
+                        KME_ADD_LOG(LogSeverity::Warning, "BeginTransition metadata fallback: " +
                                 transition_info_error);
                     }
                     const EditSourceInfo transition_source = transition_info
@@ -1652,7 +1643,7 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
                 return model_.repeaters[segment.begin_source_index].edit_id == edit_id;
             });
         if (linked == repeater_linkage.segments.end()) {
-            KME_ADD_LOG("[warn]Repeater inspector target is not a Begin statement: " +
+            KME_ADD_LOG(LogSeverity::Warning, "Repeater inspector target is not a Begin statement: " +
                     edit_id);
             return false;
         }
@@ -1664,7 +1655,7 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
         for (size_t source_index : repeater_chain.begin_source_indices) {
             if (source_index >= model_.repeaters.size() ||
                 model_.repeaters[source_index].edit_id.empty()) {
-                KME_ADD_LOG("[warn]Repeater chain is missing editable Begin metadata");
+                KME_ADD_LOG(LogSeverity::Warning, "Repeater chain is missing editable Begin metadata");
                 return false;
             }
             next.repeater_chain_edit_ids.push_back(
@@ -1673,7 +1664,7 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
         if (repeater_chain.end_source_index) {
             if (*repeater_chain.end_source_index >= model_.repeaters.size() ||
                 model_.repeaters[*repeater_chain.end_source_index].edit_id.empty()) {
-                KME_ADD_LOG("[warn]Repeater chain is missing editable End metadata");
+                KME_ADD_LOG(LogSeverity::Warning, "Repeater chain is missing editable End metadata");
                 return false;
             }
             next.repeater_chain_edit_ids.push_back(
@@ -1711,10 +1702,8 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
         add_row_field("span", "span", structure_edit_numeric_constraint("span"), true);
         add_row_field("interval", "interval", MapElementNumericConstraint::Finite, true);
 
-        const std::vector<std::string> current_keys =
-            repeater_structure_keys(*row);
-        next.repeater_structure_keys_original =
-            repeater_structure_keys(*original_row);
+        const auto& current_keys = row->repeater_keys;
+        next.repeater_structure_keys_original = original_row->repeater_keys;
         for (size_t key_index = 0; key_index < current_keys.size(); ++key_index) {
             const std::string original_key = key_index < next.repeater_structure_keys_original.size()
                 ? next.repeater_structure_keys_original[key_index]
@@ -1741,7 +1730,7 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
                 resolve_inspector_target_metadata(handle_, end_row.edit_id, "repeater",
                                                   &end_info_error);
             if (!end_info && !end_info_error.empty()) {
-                KME_ADD_LOG("[warn]Repeater End metadata fallback: " + end_info_error);
+                KME_ADD_LOG(LogSeverity::Warning, "Repeater End metadata fallback: " + end_info_error);
             }
             EditSourceInfo end_source = end_info ? end_info->source : end_row.source;
             if (end_source.file_path.empty()) end_source = end_row.source;
@@ -2469,7 +2458,7 @@ void App::apply_inspector_changes() {
          repeater_chain_has_pending_key);
     if (repeater_key_sync_requested) {
         if (inspector_.repeater_chain_edit_ids.empty()) {
-            KME_ADD_LOG("[error]Repeater key edit has no linked chain metadata");
+            KME_ADD_LOG(LogSeverity::Error, "Repeater key edit has no linked chain metadata");
             set_program_status("status.edit.pending");
             return;
         }
@@ -2488,7 +2477,7 @@ void App::apply_inspector_changes() {
             size_t row_index = 0;
             if (!find_row_index_by_edit_id(
                     model_.repeaters, chain_edit_id, row_index)) {
-                KME_ADD_LOG("[error]Repeater key edit lost a linked chain row: " +
+                KME_ADD_LOG(LogSeverity::Error, "Repeater key edit lost a linked chain row: " +
                         chain_edit_id);
                 set_program_status("status.edit.pending");
                 return;
@@ -2502,7 +2491,7 @@ void App::apply_inspector_changes() {
                 change.operation = "update";
             }
             if (change.operation != "update" && change.operation != "insert") {
-                KME_ADD_LOG("[error]Repeater key edit conflicts with a linked "
+                KME_ADD_LOG(LogSeverity::Error, "Repeater key edit conflicts with a linked "
                         "non-update/insert operation: " + chain_edit_id);
                 set_program_status("status.edit.pending");
                 return;

@@ -37,22 +37,35 @@ bool ScopedComApartment::ready() const {
     return SUCCEEDED(result_) || result_ == RPC_E_CHANGED_MODE;
 }
 
-bool create_headless_d3d_device(ID3D11Device*& device, ID3D11DeviceContext*& context, const char*& driver) {
+namespace {
+
+std::string graphics_error(const char* operation, HRESULT hr) {
+    std::ostringstream message;
+    message << operation << " (HRESULT 0x" << std::hex << static_cast<std::uint32_t>(hr) << ")";
+    return message.str();
+}
+
+} // namespace
+
+bool create_headless_d3d_device(ID3D11Device*& device, ID3D11DeviceContext*& context,
+                                const char*& driver, std::string& error) {
     device = nullptr;
     context = nullptr;
     driver = "hardware";
     D3D_FEATURE_LEVEL feature_level = D3D_FEATURE_LEVEL_11_0;
     const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
-    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
-                                   levels, 2, D3D11_SDK_VERSION, &device,
-                                   &feature_level, &context);
-    if (FAILED(hr)) {
-        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0,
-                               levels, 2, D3D11_SDK_VERSION, &device,
-                               &feature_level, &context);
-        driver = "warp";
-    }
-    return SUCCEEDED(hr) && device && context;
+    const HRESULT hardware = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
+                                              levels, 2, D3D11_SDK_VERSION, &device,
+                                              &feature_level, &context);
+    if (SUCCEEDED(hardware)) return true;
+    driver = "warp";
+    const HRESULT warp = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0,
+                                          levels, 2, D3D11_SDK_VERSION, &device,
+                                          &feature_level, &context);
+    if (SUCCEEDED(warp)) return true;
+    error = graphics_error("D3D11CreateDevice failed for hardware", hardware) + ". " +
+        graphics_error("D3D11CreateDevice failed for WARP", warp);
+    return false;
 }
 
 namespace {
@@ -63,12 +76,6 @@ bool valid_image_size(ID3D11Device& device, CanvasImageSize size) {
     const int maximum = device.GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0
         ? D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION : D3D10_REQ_TEXTURE2D_U_OR_V_DIMENSION;
     return size.width > 0 && size.width <= maximum && size.height > 0 && size.height <= maximum;
-}
-
-std::string graphics_error(const char* operation, HRESULT hr) {
-    std::ostringstream message;
-    message << operation << " (HRESULT 0x" << std::hex << static_cast<std::uint32_t>(hr) << ")";
-    return message.str();
 }
 
 ComPtr<ID3D11Texture2D> compose_canvas_image(ID3D11Device& device,
@@ -245,9 +252,10 @@ struct CanvasImageRenderer::State {
 
     State() {
         const char* driver = nullptr;
-        if (!apartment.ready() ||
-            !create_headless_d3d_device(*device.GetAddressOf(), *context.GetAddressOf(), driver)) {
-            throw std::runtime_error("Cannot initialize COM and DirectX 11 for PNG export");
+        std::string error;
+        if (!apartment.ready()) throw std::runtime_error("Cannot initialize COM for PNG export");
+        if (!create_headless_d3d_device(*device.GetAddressOf(), *context.GetAddressOf(), driver, error)) {
+            throw std::runtime_error(error);
         }
         frames = std::make_unique<CanvasImageContext>(device.Get());
         if (!frames->error().empty()) throw std::runtime_error(frames->error());
@@ -364,7 +372,7 @@ void App::complete_canvas_image_export() {
     }
     if (!error.empty()) {
         set_program_status("status.canvas_image_failed");
-        KME_ADD_LOG("[error]Canvas image export: " + error);
+        KME_ADD_LOG(LogSeverity::Error, "Canvas image export: " + error);
     }
 }
 

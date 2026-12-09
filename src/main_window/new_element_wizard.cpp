@@ -1121,7 +1121,7 @@ bool App::open_new_element_wizard_for_template(std::string_view template_id,
         templates.begin(), templates.end(),
         [template_id](const NewElementTemplate& tpl) { return tpl.id == template_id; });
     if (selected == templates.end()) {
-        KME_ADD_LOG("[error]new-element template is unavailable: " +
+        KME_ADD_LOG(LogSeverity::Error, "new-element template is unavailable: " +
                     std::string(template_id));
         return false;
     }
@@ -1147,7 +1147,7 @@ bool App::prepare_repeater_wizard_from_inspector(std::string& repeater_key) {
 
     size_t row_index = 0;
     if (!find_row_index_by_edit_id(model_.repeaters, inspector_.edit_id, row_index)) {
-        KME_ADD_LOG("[warn]Repeater wizard lost its source row: " +
+        KME_ADD_LOG(LogSeverity::Warning, "Repeater wizard lost its source row: " +
                 inspector_.edit_id);
         return false;
     }
@@ -1157,7 +1157,7 @@ bool App::prepare_repeater_wizard_from_inspector(std::string& repeater_key) {
         : inspector_.source_file;
     repeater_key = table_cell(repeater_row, "repeaterKey");
     if (source_file.empty() || repeater_key.empty()) {
-        KME_ADD_LOG("[warn]Repeater wizard is missing source metadata");
+        KME_ADD_LOG(LogSeverity::Warning, "Repeater wizard is missing source metadata");
         return false;
     }
 
@@ -1169,7 +1169,7 @@ bool App::prepare_repeater_wizard_from_inspector(std::string& repeater_key) {
         templates.begin(), templates.end(),
         [&](const NewElementTemplate& tpl) { return tpl.id == std::string_view(template_id); });
     if (selected == templates.end()) {
-        KME_ADD_LOG("[error]Repeater wizard template is unavailable");
+        KME_ADD_LOG(LogSeverity::Error, "Repeater wizard template is unavailable");
         return false;
     }
 
@@ -1197,7 +1197,7 @@ bool App::prepare_repeater_wizard_from_inspector(std::string& repeater_key) {
     if (!find_inspector_field(wizard.form, "distance") ||
         !find_inspector_field(wizard.form, "endDistance") ||
         !find_inspector_field(wizard.form, "repeaterKey")) {
-        KME_ADD_LOG("[error]Repeater wizard fields are unavailable");
+        KME_ADD_LOG(LogSeverity::Error, "Repeater wizard fields are unavailable");
         wizard.open = false;
         wizard.return_inspector_request.reset();
         wizard.close_after_successful_apply = false;
@@ -1248,7 +1248,7 @@ void App::open_repeater_change_point_wizard_from_inspector() {
     MapElementEditFieldState* end_distance =
         find_inspector_field(wizard.form, "endDistance");
     if (!source_distance) {
-        KME_ADD_LOG("[error]Repeater change-point wizard distance field is unavailable");
+        KME_ADD_LOG(LogSeverity::Error, "Repeater change-point wizard distance field is unavailable");
         wizard.open = false;
         wizard.return_inspector_request.reset();
         wizard.close_after_successful_apply = false;
@@ -1575,7 +1575,7 @@ bool App::apply_new_element_insert() {
     }
 
     if (!find_model_source_file(model_, wizard.target_file_path)) {
-        KME_ADD_LOG("[warn]insert target file is not part of the loaded map: " +
+        KME_ADD_LOG(LogSeverity::Warning, "insert target file is not part of the loaded map: " +
                 wizard.target_file_path);
         return false;
     }
@@ -1589,7 +1589,6 @@ bool App::apply_new_element_insert() {
                 message_insert_order = std::max(message_insert_order, entry.second.source_insert_order);
             }
         }
-        if (message_insert_order == std::numeric_limits<std::uint64_t>::max()) return false;
         ++message_insert_order;
     }
     std::string insert_base;

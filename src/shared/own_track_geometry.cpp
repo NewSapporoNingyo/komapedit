@@ -422,6 +422,7 @@ struct GradientProjectionSample {
     double elevation = 0.0;
     double gradient = 0.0;
     int last_event = -1;
+    int last_value_event = -1;
 };
 
 std::vector<GradientProjectionSample> build_gradient_projection_samples(
@@ -430,7 +431,8 @@ std::vector<GradientProjectionSample> build_gradient_projection_samples(
     std::vector<GradientProjectionSample> result;
     result.reserve(controlpoints.size() - state.rows);
 
-    TrackPointer gradient_pointer(own_track, "gradient", state.gradient_event);
+    TrackPointer gradient_pointer(own_track, "gradient", state.gradient_event,
+                                  state.gradient_value_event);
     double last_distance = controlpoints[state.rows == 0 ? 0 : state.rows - 1];
     double last_gradient = state.gradient;
     double projected_distance = state.projected_distance;
@@ -439,12 +441,11 @@ std::vector<GradientProjectionSample> build_gradient_projection_samples(
     for (std::size_t index = state.rows; index < controlpoints.size(); ++index) {
         const double distance = controlpoints[index];
         while (gradient_pointer.over_nextpoint(distance)) {
-            const int origin = gradient_pointer.seekoriginofcontinuous(
-                gradient_pointer.next());
+            gradient_pointer.seeknext();
+            const int origin = gradient_pointer.last_value();
             if (origin >= 0) {
                 last_gradient = as_number(gradient_pointer.event(origin).value);
             }
-            gradient_pointer.seeknext();
         }
 
         const double segment_length = distance - last_distance;
@@ -466,7 +467,8 @@ std::vector<GradientProjectionSample> build_gradient_projection_samples(
         elevation += segment.vertical;
         last_gradient = segment.gradient;
         last_distance = distance;
-        result.push_back({projected_distance, elevation, last_gradient, gradient_pointer.last()});
+        result.push_back({projected_distance, elevation, last_gradient, gradient_pointer.last(),
+                          gradient_pointer.last_value()});
     }
     return result;
 }
@@ -514,12 +516,12 @@ std::vector<double> sample(const std::vector<Event>& events,
     auto event_projected_distances =
         build_event_projected_distances(events, controlpoints, gradient_projection, prefix);
 
-    TrackPointer radius_p(events, "radius", lp.radius_event);
+    TrackPointer radius_p(events, "radius", lp.radius_event, lp.radius_value_event);
     TrackPointer turn_p(events, "turn", lp.turn_event);
     TrackPointer interpolate_p(events, "interpolate_func", lp.function_event);
     TrackPointer center_p(events, "center", lp.center_event);
     TrackPointer gauge_p(events, "gauge", lp.gauge_event);
-    CantProcessor cant_gen(TrackPointer(events, "cant", lp.cant_event), lp.cant_anchor);
+    CantProcessor cant_gen(TrackPointer(events, "cant", lp.cant_event, lp.cant_value_event), lp.cant_anchor);
     std::vector<double> result;
     result.reserve((controlpoints.size() - first) * columns);
 
@@ -545,14 +547,14 @@ std::vector<double> sample(const std::vector<Event>& events,
         }
 
         while (radius_p.over_nextpoint(dist)) {
-            int origin = radius_p.seekoriginofcontinuous(radius_p.next());
+            radius_p.seeknext();
+            const int origin = radius_p.last_value();
             if (origin >= 0) {
                 double val = as_number(radius_p.event(origin).value);
                 lp.radius = val;
                 lp.radius_anchor_value = val;
                 lp.radius_anchor_theta = lp.theta;
             }
-            radius_p.seeknext();
         }
 
         const double step_length = projection.projected_distance - lp.projected_distance;
@@ -615,12 +617,15 @@ std::vector<double> sample(const std::vector<Event>& events,
         if (trace && (controlpoint_index + 1) % checkpoint_stride == 0) {
             lp.rows = controlpoint_index + 1;
             lp.gradient_event = projection.last_event;
+            lp.gradient_value_event = projection.last_value_event;
             lp.radius_event = radius_p.last();
+            lp.radius_value_event = radius_p.last_value();
             lp.turn_event = turn_p.last();
             lp.function_event = interpolate_p.last();
             lp.center_event = center_p.last();
             lp.gauge_event = gauge_p.last();
             lp.cant_event = cant_gen.last_event();
+            lp.cant_value_event = cant_gen.last_value_event();
             lp.cant_anchor = cant_gen.current_value();
             trace->checkpoints.push_back(lp);
         }

@@ -134,10 +134,6 @@ bool load_application_fonts(ImFontAtlas& fonts, float dpi_scale) {
     return merge_korean_font(fonts, font_size);
 }
 
-unsigned char ascii_lower(unsigned char ch) noexcept {
-    return ch >= 'A' && ch <= 'Z' ? static_cast<unsigned char>(ch + ('a' - 'A')) : ch;
-}
-
 bool starts_with_ascii_case_insensitive(std::string_view text, std::string_view prefix) noexcept {
     if (text.size() < prefix.size()) return false;
     for (size_t i = 0; i < prefix.size(); ++i) {
@@ -220,17 +216,19 @@ void set_edit_field_buffer(MapElementEditFieldState& field, const std::string& v
     field.value = value;
 }
 
-bool parse_gui_edit_number(const std::string& text, double* parsed_value) {
-    std::string trimmed = trim_gui_ascii_copy(text);
-    if (trimmed.empty()) return false;
-    const char* begin = trimmed.c_str();
+std::optional<double> parse_complete_finite_number(const std::string& text) {
+    const char* begin = text.c_str();
     char* end = nullptr;
     errno = 0;
-    double value = std::strtod(begin, &end);
-    const bool valid = end != begin && errno != ERANGE && end && *end == '\0' &&
-        std::isfinite(value);
-    if (valid && parsed_value) *parsed_value = value;
-    return valid;
+    const double value = std::strtod(begin, &end);
+    if (end == begin || errno == ERANGE || *end != '\0' || !std::isfinite(value)) return std::nullopt;
+    return value;
+}
+
+bool parse_gui_edit_number(const std::string& text, double* parsed_value) {
+    const auto value = parse_complete_finite_number(trim_gui_ascii_copy(text));
+    if (value && parsed_value) *parsed_value = *value;
+    return value.has_value();
 }
 
 MapElementNumericChoiceSet map_element_numeric_choices(

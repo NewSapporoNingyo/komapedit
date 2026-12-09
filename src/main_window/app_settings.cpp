@@ -330,16 +330,7 @@ std::optional<double> parse_finite_number(const std::string& value) {
         if (position == exponent_start) return std::nullopt;
     }
     if (position != text.size()) return std::nullopt;
-    try {
-        size_t used = 0;
-        const double parsed = std::stod(text, &used);
-        if (used != text.size() || !std::isfinite(parsed)) return std::nullopt;
-        return parsed;
-    } catch (const std::invalid_argument&) {
-        return std::nullopt;
-    } catch (const std::out_of_range&) {
-        return std::nullopt;
-    }
+    return parse_complete_finite_number(text);
 }
 
 std::optional<float> parse_bounded_float(

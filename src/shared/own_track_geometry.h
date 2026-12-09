@@ -51,12 +51,15 @@ struct Checkpoint {
     double gauge = 0.0;
     bool half_sine = false;
     int gradient_event = -1;
+    int gradient_value_event = -1;
     int radius_event = -1;
+    int radius_value_event = -1;
     int turn_event = -1;
     int function_event = -1;
     int center_event = -1;
     int gauge_event = -1;
     int cant_event = -1;
+    int cant_value_event = -1;
 };
 
 struct Trace {
@@ -69,7 +72,8 @@ struct Prefix {
     const std::vector<double>& event_projections;
 };
 
-// The caller retains the regular samples preceding a supplied checkpoint.
+// The caller retains the regular samples preceding a supplied checkpoint and
+// supplies the same event prefix in the same index and mileage order.
 std::vector<double> sample(const std::vector<Event>& events,
                            const std::vector<double>& controlpoints,
                            Trace* trace = nullptr, const Prefix* prefix = nullptr);

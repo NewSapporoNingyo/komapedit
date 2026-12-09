@@ -680,7 +680,10 @@ static D3D11_TEXTURE2D_DESC render_color_description(int width, int height, UINT
 }
 
 bool Canvas3D::Impl::ensure_render_target(int width, int height, std::string& error) {
-    if (!device || width <= 0 || height <= 0) return false;
+    if (!device || width <= 0 || height <= 0) {
+        error = "Render target requires a Direct3D device and positive dimensions";
+        return false;
+    }
     if (render_srv && render_width == width && render_height == height) return true;
 
     release_render_target();

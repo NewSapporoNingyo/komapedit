@@ -20,6 +20,7 @@
 
 struct ImGuiContext;
 struct ImPlotContext;
+struct MapModel;
 
 class HeadlessGuiContext {
 public:
@@ -51,6 +52,7 @@ std::ostream* open_headless_output(std::ofstream& file, const std::string& path,
                                    HeadlessOutputMode mode = HeadlessOutputMode::Binary);
 std::string read_headless_file_bytes(const std::filesystem::path& path,
                                      const char* missing_file_prefix = nullptr);
+std::string source_hash_for_path(const MapModel& model, const std::string& path);
 
 struct HeadlessSceneWarmup {
     int waiting_frames;
@@ -184,6 +186,7 @@ struct HeadlessOwnTrackEditOptions {
     std::string path;
     std::string output_path;
     double unit_distance = 25.0;
+    bool route_only = false;
 };
 
 struct HeadlessOtherTrackEditOptions {

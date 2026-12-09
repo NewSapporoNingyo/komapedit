@@ -89,10 +89,6 @@ public:
     std::string take() { return std::move(data_); }
 
     static std::string_view snapshot_text(const KvMapSnapshot& snapshot, KvStringRef ref) {
-        if (ref.offset > snapshot.string_size || ref.length > snapshot.string_size - ref.offset ||
-            (ref.length != 0 && !snapshot.string_data)) {
-            throw std::runtime_error("typed snapshot string reference is out of bounds");
-        }
         return ref.length == 0
             ? std::string_view{}
             : std::string_view(snapshot.string_data + static_cast<size_t>(ref.offset),
@@ -112,12 +108,7 @@ private:
 };
 
 std::string text(const KvMapSnapshot& snapshot, KvStringRef ref) {
-    const std::string_view view = SemanticWriter::snapshot_text(snapshot, ref);
-    return std::string(view.data(), view.size());
-}
-
-bool span_valid(KvSpan span, std::uint64_t count) {
-    return span.offset <= count && span.count <= count - span.offset;
+    return std::string(SemanticWriter::snapshot_text(snapshot, ref));
 }
 
 void field(SemanticWriter& out, const char* name, std::string_view value) {
@@ -148,9 +139,6 @@ void field(SemanticWriter& out, const KvMapSnapshot& snapshot,
 
 void value_span(SemanticWriter& out, const KvMapSnapshot& snapshot,
                 const char* name, KvSpan span) {
-    if (!span_valid(span, snapshot.value_count) || (span.count != 0 && !snapshot.values)) {
-        throw std::runtime_error("typed snapshot value span is out of bounds");
-    }
     out.label(name);
     out.signed_integer(static_cast<std::int64_t>(span.count));
     for (std::uint64_t i = 0; i < span.count; ++i) {
@@ -159,7 +147,7 @@ void value_span(SemanticWriter& out, const KvMapSnapshot& snapshot,
 }
 
 std::string source_path(const KvMapSnapshot& snapshot, const KvRowMetadata& metadata) {
-    if (metadata.source_file_index >= snapshot.source_file_count || !snapshot.source_files) return {};
+    if (metadata.source_file_index == KV_INDEX_NONE) return {};
     return text(snapshot, snapshot.source_files[metadata.source_file_index].file_path);
 }
 
@@ -601,11 +589,6 @@ void write_section_row(SemanticWriter& out, const KvMapSnapshot& snapshot,
             out.value(Value::num(parse_changed_number(value, values_name)));
         }
     } else {
-        if (!span_valid(row.values, snapshot.value_count) ||
-            (row.values.count != 0 && !snapshot.values)) {
-            throw std::runtime_error(
-                "typed snapshot Section value span is out of bounds");
-        }
         validate_section_sparse_indices(values, static_cast<size_t>(row.values.count));
         out.label(values_name);
         out.signed_integer(static_cast<std::int64_t>(row.values.count));
@@ -678,11 +661,6 @@ void write_other_track_change(SemanticWriter& out,
                               const KvMapSnapshot& snapshot,
                               const KvOtherTrackChangeRow& row,
                               const MapEditChange* change = nullptr) {
-    if (!span_valid(row.parameters, snapshot.value_count) ||
-        (row.parameters.count != 0 && !snapshot.values)) {
-        throw std::runtime_error(
-            "typed snapshot other-track parameter span is out of bounds");
-    }
     field(out, "distance", changed_number(change, "distance", row.distance));
     changed_track_key(out, snapshot, change, "trackKey", row.track_key);
     field(out, "method", SemanticWriter::snapshot_text(snapshot, row.method));
@@ -744,11 +722,6 @@ void write_signal_aspect(SemanticWriter& out,
     values.signal_aspect_key = text(snapshot, row.signal_aspect_key);
     values.main_structure_key_count = row.metadata.reserved;
     values.comment = text(snapshot, row.comment);
-    if (!span_valid(row.structure_keys, snapshot.string_ref_count) ||
-        (row.structure_keys.count != 0 && !snapshot.string_refs)) {
-        throw std::runtime_error(
-            "typed snapshot Signal aspect structure-key span is out of bounds");
-    }
     values.structure_keys.reserve(
         static_cast<size_t>(row.structure_keys.count));
     for (std::uint64_t index = 0;
@@ -757,10 +730,6 @@ void write_signal_aspect(SemanticWriter& out,
             snapshot,
             snapshot.string_refs[
                 row.structure_keys.offset + index]));
-    }
-    if (!span_valid(row.glare_comments, snapshot.string_ref_count) ||
-        (row.glare_comments.count != 0 && !snapshot.string_refs)) {
-        throw std::runtime_error("typed snapshot Signal glare comment span is out of bounds");
     }
     values.glare_comments.reserve(static_cast<size_t>(row.glare_comments.count));
     for (std::uint64_t index = 0; index < row.glare_comments.count; ++index) {
@@ -1096,10 +1065,6 @@ SemanticMapSnapshot build_semantic_map_snapshot(MapContext& ctx) {
         field(full, "otherTrackOrder", key);
         field(full, "otherTrackRangeMin", track.range_min);
         field(full, "otherTrackRangeMax", track.range_max);
-        if (!span_valid(track.events, snapshot.other_track_event_count) ||
-            (track.events.count != 0 && !snapshot.other_track_events)) {
-            throw std::runtime_error("typed snapshot other-track event span is out of bounds");
-        }
         for (std::uint64_t i = 0; i < track.events.count; ++i) {
             const KvTrackEventRow& row = snapshot.other_track_events[track.events.offset + i];
             const bool typed_statement = row.metadata.line > 0 &&

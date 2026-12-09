@@ -457,17 +457,17 @@ void App::render_other_trains_window() {
                         if (i == k_other_train_stop_distance_column) {
                             const bool can_locate = stop_row_index < other_train_stop_marker_cache_.size() &&
                                 other_train_stop_marker_cache_[stop_row_index].has_value();
-                            const bool can_edit = edit_available && !row.edit_id.empty();
+                            const bool can_edit_stop = edit_available && !row.edit_id.empty();
                             const TextCellContextAction action = render_text_cell_with_context_actions(
                                 value, tr("menu.locate_on_plan"), can_locate, {}, false,
-                                tr("dialog.element_properties"), can_edit, tr("button.delete"), can_edit);
+                                tr("dialog.element_properties"), can_edit_stop, tr("button.delete"), can_edit_stop);
                             if (action == TextCellContextAction::Primary) {
                                 locate_other_train_stop_row_on_plan(stop_row_index);
                                 other_train_stop_list_highlight_row_ = static_cast<int>(stop_row_index);
                             } else if (action == TextCellContextAction::Quaternary) {
                                 request_element_delete(row.edit_id, "otherTrain.stop");
                             } else if (action == TextCellContextAction::Tertiary ||
-                                       (can_edit && ImGui::IsItemHovered() &&
+                                       (can_edit_stop && ImGui::IsItemHovered() &&
                                         ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))) {
                                 request_element_inspector(row.edit_id, "otherTrain.stop");
                             }

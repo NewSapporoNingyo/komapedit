@@ -326,9 +326,9 @@ LoadedText load_header_text(const std::filesystem::path& path,
                                    collect_source_metadata);
 }
 
-double as_number(const Value& value, double fallback) {
+double as_number(const Value& value) {
     if (value.kind == ValueKind::Number) return value.number;
-    if (value.kind == ValueKind::Null || value.kind == ValueKind::ContinueValue) return fallback;
+    if (value.kind == ValueKind::Null || value.kind == ValueKind::ContinueValue) return 0.0;
     char* end = nullptr;
     errno = 0;
     double result = std::strtod(value.text.c_str(), &end);
@@ -1167,7 +1167,7 @@ void put_other(MapContext& ctx, const Value& track_key, const std::string& eleme
     // The legacy containers use text keys, so retain the BVE value kind in that text:
     // numeric 1 is "1", while string '1' remains "'1'".
     std::string key = ascii_lower(track_key_display_text(track_key));
-    ensure_othertrack(ctx, key);
+    auto& events = ensure_othertrack(ctx, key);
     Value stored = value.is_null() ? Value::cont() : value;
     OtherTrackEvent row;
     row.distance = ctx.distance;
@@ -1176,7 +1176,7 @@ void put_other(MapContext& ctx, const Value& track_key, const std::string& eleme
     row.value = stored;
     row.flag = flag;
     attach_active_noneditable_ref(ctx, row);
-    ctx.othertrack[key].push_back(std::move(row));
+    events.push_back(std::move(row));
 }
 
 

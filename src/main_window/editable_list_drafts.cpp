@@ -10,68 +10,22 @@
 #endif
 
 #include "kme.h"
-#include "app_settings.h"
-#include "debug_headless.h"
-#include "touch_input.h"
-
-#include "canvas3D.h"
-#include "maploader.h"
-#include "numeric_safety.h"
-#include "own_track_transition_linkage.h"
-#include "repeater_linkage.h"
-#include "text_decoder.h"
-#include "resource.h"
 
 #include "imgui.h"
-#include "imgui_internal.h"
 #include "misc/cpp/imgui_stdlib.h"
-#include "imgui_impl_dx11.h"
-#include "imgui_impl_win32.h"
-#include "implot.h"
-
-#include <windows.h>
-#if defined(_MSC_VER) && !defined(NDEBUG)
-#include <crtdbg.h>
-#endif
-#include <commdlg.h>
-#include <d3d11.h>
-#include <shellapi.h>
-#include <shlobj.h>
-#include <wincodec.h>
 
 #include <algorithm>
 #include <array>
-#include <cerrno>
-#include <chrono>
-#include <cmath>
-#include <cctype>
-#include <cstdio>
+#include <cstddef>
 #include <cstdint>
-#include <cstdlib>
-#include <cstring>
-#include <filesystem>
-#include <fstream>
-#include <iomanip>
-#include <iostream>
-#include <iterator>
 #include <limits>
 #include <map>
-#include <memory>
-#include <mutex>
-#include <new>
 #include <optional>
-#include <set>
-#include <sstream>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <tuple>
-#include <thread>
-#include <type_traits>
 #include <utility>
 #include <vector>
-
-extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 const std::string& resource_list_comment(const std::vector<std::string>& comments,
                                          size_t index) {
@@ -135,7 +89,7 @@ void set_resource_list_comment(EditableListDraftRow& row, size_t index, std::str
 EditableListDraftRow make_inserted_list_draft(
     EditableListEditState& edit, const EditableListSpec& spec,
     const std::map<std::string, MapElementPendingChange>& pending,
-    const std::string& source_file, const std::string& source_hash) {
+    const std::string& source_file) {
     EditableListDraftRow row;
     const std::string local_prefix = std::string(spec.change_prefix) + "draft-";
     do {
@@ -145,7 +99,6 @@ EditableListDraftRow make_inserted_list_draft(
                  return editable_list_row_identity(candidate) == row.local_draft_id;
              }));
     row.target_source_file = source_file;
-    row.target_expected_source_hash = source_hash;
     row.inserted = true;
     if (spec.numbered_structure_key_fields) {
         row.values.assign(6, {});
@@ -372,7 +325,6 @@ bool build_editable_list_pending_changes(
             change.row_kind = spec.row_kind;
             change.operation = "insert";
             change.target_file_path = row.target_source_file;
-            change.expected_source_hash = row.target_expected_source_hash;
             change.source_insert_order =
                 static_cast<std::uint64_t>(row_index + 1);
             if (!append_insert_fields(change, row)) return false;
@@ -399,9 +351,6 @@ bool build_editable_list_pending_changes(
         change.change_id = std::string(spec.change_prefix) + row.target_edit_id;
         change.edit_id = row.target_edit_id;
         change.row_kind = spec.row_kind;
-        if (change.expected_source_hash.empty()) {
-            change.expected_source_hash = row.target_expected_source_hash;
-        }
 
         const bool pending_insert = existing != candidate_changes.end() &&
             existing->second.operation == "insert";
@@ -574,7 +523,7 @@ bool App::initialize_editable_list_draft_rows(EditableListEditState& edit,
     rows.reserve(cached_rows->size());
     for (const CachedTableRow& cached : *cached_rows) {
         if (cached.edit_id.empty()) {
-            KME_ADD_LOG("[error]" + std::string(spec.row_kind) +
+            KME_ADD_LOG(LogSeverity::Error, std::string(spec.row_kind) +
                     " draft row has no edit ID");
             return false;
         }
@@ -583,7 +532,7 @@ bool App::initialize_editable_list_draft_rows(EditableListEditState& edit,
             resolve_inspector_target_metadata(handle_, cached.edit_id, spec.row_kind,
                                               &metadata_error);
         if (!metadata) {
-            KME_ADD_LOG("[error]" + std::string(spec.row_kind) +
+            KME_ADD_LOG(LogSeverity::Error, std::string(spec.row_kind) +
                     " draft initialization failed: " +
                     (metadata_error.empty() ? std::string("metadata unavailable")
                                             : metadata_error));
@@ -592,7 +541,6 @@ bool App::initialize_editable_list_draft_rows(EditableListEditState& edit,
         EditableListDraftRow row;
         row.target_edit_id = cached.edit_id;
         row.target_source_file = metadata->source.file_path;
-        row.target_expected_source_hash = metadata->expected_source_hash;
         row.target_line = metadata->source.line;
         row.target_column = metadata->source.column;
         row.payload_edit_id = cached.edit_id;
@@ -872,10 +820,6 @@ bool App::request_signal_aspect_column_action(SignalAspectColumnAction action,
         size_t new_count = count;
         switch (action) {
         case SignalAspectColumnAction::Append:
-            if (count == std::numeric_limits<size_t>::max()) {
-                targets_valid = false;
-                return;
-            }
             new_count = count + 1;
             break;
         case SignalAspectColumnAction::RemoveLast:
@@ -985,9 +929,7 @@ bool App::apply_signal_aspect_column_targets(
 
 bool App::append_empty_list_row_draft(EditableListEditState& edit,
                                       const EditableListSpec& spec) {
-    // A list file that only carries its header has no existing row to anchor
-    // to. Take the target file and disk-baseline hash from the corresponding
-    // ResourceListSource so the first draft row can still be created.
+    // The first row of a header-only list takes its physical target from ResourceListSource.
     const std::optional<ResourceListKind> kind =
         resource_list_kind_for_edit_spec(spec);
     if (!kind || !has_model_) return false;
@@ -996,13 +938,7 @@ bool App::append_empty_list_row_draft(EditableListEditState& edit,
     if (!source.present || source.resolved_path.empty()) return false;
 
     EditableListDraftRow row = make_inserted_list_draft(
-        edit, spec, pending_edit_changes_, source.resolved_path, {});
-    for (const EditSourceFileInfo& file : model_.edit_files) {
-        if (file.file_path == source.resolved_path) {
-            row.target_expected_source_hash = file.source_hash;
-            break;
-        }
-    }
+        edit, spec, pending_edit_changes_, source.resolved_path);
     edit.rows.push_back(std::move(row));
     edit.selected_row = static_cast<int>(edit.rows.size()) - 1;
     edit.selected_column = 0;
@@ -1028,8 +964,7 @@ bool App::insert_editable_list_row(EditableListEditState& edit,
     if (anchor.deleted || anchor.target_source_file.empty()) return false;
 
     EditableListDraftRow row = make_inserted_list_draft(
-        edit, spec, pending_edit_changes_, anchor.target_source_file,
-        anchor.target_expected_source_hash);
+        edit, spec, pending_edit_changes_, anchor.target_source_file);
     const size_t insert_index = above ? anchor_index : anchor_index + 1;
     edit.rows.insert(
         edit.rows.begin() + static_cast<std::ptrdiff_t>(insert_index),
@@ -1240,7 +1175,7 @@ void App::rebind_other_editable_list_drafts(
             row.payload_edit_id = payload->edit_id;
         }
         if (!rebound) {
-            KME_ADD_LOG("[error]discarded stale " +
+            KME_ADD_LOG(LogSeverity::Error, "discarded stale " +
                     std::string(binding.spec->row_kind) +
                     " drafts after source rows could not be rebound");
             *binding.edit = EditableListEditState{};
@@ -1265,10 +1200,21 @@ void App::apply_editable_list_drafts(EditableListEditState& edit,
     std::string error;
     if (!build_editable_list_pending_changes(
             spec, edit.rows, pending_edit_changes_, original_edit_rows_, candidate, error)) {
-        KME_ADD_LOG("[error]" + std::string(spec.row_kind) +
+        KME_ADD_LOG(LogSeverity::Error, std::string(spec.row_kind) +
                 " apply blocked: " + error);
         set_program_status("status.edit.pending");
         return;
+    }
+    for (auto& [id, change] : candidate) {
+        if (change.row_kind != spec.row_kind || change.operation == "insert" ||
+            !change.expected_source_hash.empty()) continue;
+        const auto target = resolve_inspector_target_metadata(handle_, id, spec.row_kind, &error);
+        if (!target) {
+            KME_ADD_LOG(LogSeverity::Error, std::string(spec.row_kind) + " apply blocked: " + error);
+            set_program_status("status.edit.pending");
+            return;
+        }
+        change.expected_source_hash = target->expected_source_hash;
     }
     timing.next(kme::timing::GuiStage::ListApply);
     const auto revision = edit.revision;

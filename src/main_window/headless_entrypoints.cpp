@@ -119,7 +119,8 @@ std::map<std::string, std::string> headless_source_hashes(const MapModel& model)
 std::string headless_source_text(void* handle, const std::string& path) {
     const std::unique_ptr<const char, decltype(&kv_free_string)> text(
         kv_get_source_text(handle, path.c_str()), kv_free_string);
-    return text ? std::string(text.get()) : std::string{};
+    if (!text) throw std::runtime_error("failed to read working source " + path + ": " + kv_get_last_error());
+    return std::string(text.get());
 }
 
 std::filesystem::path unused_test_output_path(const std::string& input) {
@@ -954,17 +955,6 @@ int App::run_debug_headless_new_element_edit(
 
     int failed_cases = 0;
     const auto check = headless_flag_check(*out, failed_cases);
-    auto source_hash_for_path = [](const MapModel& model,
-                                   const std::string& path) {
-        const auto found = std::find_if(
-            model.edit_files.begin(), model.edit_files.end(),
-            [&](const EditSourceFileInfo& file) {
-                return file.file_path == path;
-            });
-        return found == model.edit_files.end()
-            ? std::string{}
-            : found->source_hash;
-    };
 
     HeadlessGuiContext gui;
     ImGui::NewFrame();
@@ -986,10 +976,8 @@ int App::run_debug_headless_new_element_edit(
             source_hash_for_path(app.model_, options.path);
 
         const auto read_source_bytes = [](const std::string& path) {
-            std::ifstream input(std::filesystem::path(utf8_to_wide(path)), std::ios::binary);
-            if (!input) throw std::runtime_error("cannot read protected source: " + path);
-            return std::string(std::istreambuf_iterator<char>(input),
-                               std::istreambuf_iterator<char>());
+            return read_headless_file_bytes(
+                std::filesystem::path(utf8_to_wide(path)), "cannot read protected source: ");
         };
         std::map<std::string, std::string> protected_sources;
         protected_sources.emplace(options.path, read_source_bytes(options.path));
@@ -1046,7 +1034,7 @@ int App::run_debug_headless_new_element_edit(
             const std::string method = ascii_lower(table_cell(row, "method"));
             if (method != "begin" && method != "begin0") continue;
             const std::vector<std::string> keys =
-                repeater_structure_keys(row);
+                row.repeater_keys;
             if (keys.empty() || table_cell(row, "trackKey").empty()) continue;
             track_key = table_cell(row, "trackKey");
             structure_key = keys.front();
@@ -2228,120 +2216,73 @@ int App::run_debug_headless_new_element_edit(
                   app.model_.curve_rows.size() == baseline_curve_count);
         *out << "stage=curve-pair-cancelled\n";
 
-        check("curve_end_pair_template_prepared", prepare_wizard("curve"));
-        NewElementWizardState& curve_end_wizard = app.new_element_wizard_;
-        curve_end_wizard.own_track_add_start = false;
-        update_own_track_wizard_field_enablement(curve_end_wizard);
-        const bool curve_end_primary_distance_set =
-            set_field(curve_end_wizard.form, "endDistance",
-                      format_double(end_distance, 6));
-        const bool curve_end_pair_fields_ok =
-            curve_end_primary_distance_set &&
-            find_inspector_field(curve_end_wizard.form, "endTransitionStart") &&
-            !find_inspector_field(curve_end_wizard.form, "endTransitionStart")->disabled &&
-            edit_field_buffer_text(*find_inspector_field(
-                curve_end_wizard.form, "endTransitionStart")) == "0" &&
-            set_field(curve_end_wizard.form, "endTransitionStart",
-                      format_double(begin_distance, 6));
-        check("curve_end_pair_wizard_fields_set", curve_end_pair_fields_ok);
-        check("curve_end_pair_wizard_apply_ok",
-              curve_end_pair_fields_ok && apply_wizard());
-        const std::string curve_end_transition_edit_id = pending_insert_id_for(
-            "curve", "Curve.BeginTransition");
-        const std::string curve_end_primary_edit_id = pending_insert_id_for(
-            "curve", "Curve.End");
-        const TableRow* curve_end_transition_row = model_row(
-            app.model_.curve_rows, curve_end_transition_edit_id);
-        const TableRow* curve_end_primary_row = model_row(
-            app.model_.curve_rows, curve_end_primary_edit_id);
-        const MapElementPendingChange* curve_end_transition_insert =
-            pending_insert(curve_end_transition_edit_id);
-        const MapElementPendingChange* curve_end_primary_insert =
-            pending_insert(curve_end_primary_edit_id);
-        check("curve_end_pair_ledger_and_target_ok",
-              curve_end_transition_row && curve_end_primary_row &&
-                  curve_end_transition_insert && curve_end_primary_insert &&
-                  app.pending_edit_changes_.size() == 2 &&
-                  std::abs(std::stod(pending_field(curve_end_transition_insert,
-                                                    "distance")) - begin_distance) < 1e-9 &&
-                  std::abs(std::stod(pending_field(curve_end_primary_insert,
-                                                    "distance")) - end_distance) < 1e-9 &&
-                  table_cell(*curve_end_primary_row, "_transitionEditId") ==
-                      curve_end_transition_edit_id &&
-                  std::abs(table_cell_number(*curve_end_transition_row, "distance") -
-                           begin_distance) < 1e-9 &&
-                  std::abs(table_cell_number(*curve_end_primary_row, "distance") -
-                           end_distance) < 1e-9 &&
-                  table_cell_number(*curve_end_transition_row, "order") <
-                      table_cell_number(*curve_end_primary_row, "order") &&
-                  table_cell(*curve_end_transition_row, "filePath") == target_file &&
-                  table_cell(*curve_end_primary_row, "filePath") == target_file);
-        MapElementDeleteRequest curve_end_pair_delete;
-        curve_end_pair_delete.edit_id = curve_end_primary_edit_id;
-        curve_end_pair_delete.row_kind = "curve";
-        check("curve_end_pair_cancel_ok",
-              app.delete_element_target(curve_end_pair_delete));
-        check("curve_end_pair_cancel_restores_baseline",
-              app.pending_edit_changes_.empty() &&
-                  app.model_.curve_rows.size() == baseline_curve_count);
+        const auto verify_track_pair_forms = [&] {
+            struct PairForm {
+                const char* label;
+                const char* kind;
+                const char* transition_method;
+                const char* primary_method;
+                std::vector<TableRow> MapModel::* rows;
+                size_t baseline_count;
+                bool starts_transition;
+            };
+            const PairForm forms[] = {
+                {"curve_end_pair", "curve", "Curve.BeginTransition", "Curve.End",
+                 &MapModel::curve_rows, baseline_curve_count, false},
+                {"gradient_begin_pair", "gradient", "Gradient.BeginTransition", "Gradient.Begin",
+                 &MapModel::gradient_rows, baseline_gradient_count, true},
+                {"gradient_end_pair", "gradient", "Gradient.BeginTransition", "Gradient.End",
+                 &MapModel::gradient_rows, baseline_gradient_count, false},
+            };
+            for (const auto& entry : forms) {
+                const std::string label(entry.label);
+                const auto verify = [&](const char* suffix, bool passed) {
+                    check((label + suffix).c_str(), passed);
+                };
+                verify("_template_prepared", prepare_wizard(entry.kind));
+                auto& wizard = app.new_element_wizard_;
+                wizard.own_track_add_start = entry.starts_transition;
+                wizard.own_track_add_end = !entry.starts_transition;
+                update_own_track_wizard_field_enablement(wizard);
+                const char* distance_field = entry.starts_transition ? "distance" : "endDistance";
+                const char* transition_field = entry.starts_transition ? "transitionStart" : "endTransitionStart";
+                const bool primary_set = set_field(wizard.form, distance_field, format_double(end_distance, 6));
+                const auto* transition = find_inspector_field(wizard.form, transition_field);
+                const bool fields_set = primary_set && transition && !transition->disabled &&
+                    edit_field_buffer_text(*transition) == "0" &&
+                    set_field(wizard.form, transition_field, format_double(begin_distance, 6)) &&
+                    (!entry.starts_transition || set_field(wizard.form, "gradient", "12"));
+                verify("_wizard_fields_set", fields_set);
+                verify("_wizard_apply_ok", fields_set && apply_wizard());
 
-        check("gradient_begin_pair_template_prepared", prepare_wizard("gradient"));
-        NewElementWizardState& gradient_begin_wizard = app.new_element_wizard_;
-        gradient_begin_wizard.own_track_add_end = false;
-        update_own_track_wizard_field_enablement(gradient_begin_wizard);
-        const bool gradient_begin_primary_distance_set =
-            set_field(gradient_begin_wizard.form, "distance", format_double(end_distance, 6));
-        const bool gradient_begin_pair_fields_ok =
-            gradient_begin_primary_distance_set &&
-            find_inspector_field(gradient_begin_wizard.form, "transitionStart") &&
-            !find_inspector_field(gradient_begin_wizard.form, "transitionStart")->disabled &&
-            edit_field_buffer_text(*find_inspector_field(
-                gradient_begin_wizard.form, "transitionStart")) == "0" &&
-            find_inspector_field(gradient_begin_wizard.form, "gradient") &&
-            set_field(gradient_begin_wizard.form, "transitionStart", format_double(begin_distance, 6)) &&
-            set_field(gradient_begin_wizard.form, "gradient", "12");
-        check("gradient_begin_pair_wizard_fields_set", gradient_begin_pair_fields_ok);
-        check("gradient_begin_pair_wizard_apply_ok",
-              gradient_begin_pair_fields_ok && apply_wizard());
-        const std::string gradient_begin_transition_edit_id = pending_insert_id_for(
-            "gradient", "Gradient.BeginTransition");
-        const std::string gradient_begin_primary_edit_id = pending_insert_id_for(
-            "gradient", "Gradient.Begin");
-        const TableRow* gradient_begin_transition_row = model_row(
-            app.model_.gradient_rows, gradient_begin_transition_edit_id);
-        const TableRow* gradient_begin_primary_row = model_row(
-            app.model_.gradient_rows, gradient_begin_primary_edit_id);
-        const MapElementPendingChange* gradient_begin_transition_insert =
-            pending_insert(gradient_begin_transition_edit_id);
-        const MapElementPendingChange* gradient_begin_primary_insert =
-            pending_insert(gradient_begin_primary_edit_id);
-        check("gradient_begin_pair_ledger_and_target_ok",
-              gradient_begin_transition_row && gradient_begin_primary_row &&
-                  gradient_begin_transition_insert && gradient_begin_primary_insert &&
-                  app.pending_edit_changes_.size() == 2 &&
-                  std::abs(std::stod(pending_field(gradient_begin_transition_insert,
-                                                    "distance")) - begin_distance) < 1e-9 &&
-                  std::abs(std::stod(pending_field(gradient_begin_primary_insert,
-                                                    "distance")) - end_distance) < 1e-9 &&
-                  pending_field(gradient_begin_primary_insert, "gradient") == "12" &&
-                  table_cell(*gradient_begin_primary_row, "_transitionEditId") ==
-                      gradient_begin_transition_edit_id &&
-                  std::abs(table_cell_number(*gradient_begin_transition_row, "distance") -
-                           begin_distance) < 1e-9 &&
-                  std::abs(table_cell_number(*gradient_begin_primary_row, "distance") -
-                           end_distance) < 1e-9 &&
-                  table_cell_number(*gradient_begin_transition_row, "order") <
-                      table_cell_number(*gradient_begin_primary_row, "order") &&
-                  table_cell(*gradient_begin_transition_row, "filePath") == target_file &&
-                  table_cell(*gradient_begin_primary_row, "filePath") == target_file);
-        MapElementDeleteRequest gradient_begin_pair_delete;
-        gradient_begin_pair_delete.edit_id = gradient_begin_primary_edit_id;
-        gradient_begin_pair_delete.row_kind = "gradient";
-        check("gradient_begin_pair_cancel_ok",
-              app.delete_element_target(gradient_begin_pair_delete));
-        check("gradient_begin_pair_cancel_restores_baseline",
-              app.pending_edit_changes_.empty() &&
-                  app.model_.gradient_rows.size() == baseline_gradient_count);
+                const std::string transition_id = pending_insert_id_for(entry.kind, entry.transition_method);
+                const std::string primary_id = pending_insert_id_for(entry.kind, entry.primary_method);
+                const auto& rows = app.model_.*entry.rows;
+                const auto* transition_row = model_row(rows, transition_id);
+                const auto* primary_row = model_row(rows, primary_id);
+                const auto* transition_insert = pending_insert(transition_id);
+                const auto* primary_insert = pending_insert(primary_id);
+                verify("_ledger_and_target_ok",
+                    transition_row && primary_row && transition_insert && primary_insert &&
+                    app.pending_edit_changes_.size() == 2 &&
+                    std::abs(std::stod(pending_field(transition_insert, "distance")) - begin_distance) < 1e-9 &&
+                    std::abs(std::stod(pending_field(primary_insert, "distance")) - end_distance) < 1e-9 &&
+                    (!entry.starts_transition || pending_field(primary_insert, "gradient") == "12") &&
+                    table_cell(*primary_row, "_transitionEditId") == transition_id &&
+                    std::abs(table_cell_number(*transition_row, "distance") - begin_distance) < 1e-9 &&
+                    std::abs(table_cell_number(*primary_row, "distance") - end_distance) < 1e-9 &&
+                    table_cell_number(*transition_row, "order") < table_cell_number(*primary_row, "order") &&
+                    table_cell(*transition_row, "filePath") == target_file &&
+                    table_cell(*primary_row, "filePath") == target_file);
+                MapElementDeleteRequest remove;
+                remove.edit_id = primary_id;
+                remove.row_kind = entry.kind;
+                verify("_cancel_ok", app.delete_element_target(remove));
+                verify("_cancel_restores_baseline",
+                       app.pending_edit_changes_.empty() && rows.size() == entry.baseline_count);
+            }
+        };
+        verify_track_pair_forms();
 
         check("gradient_end_pair_template_prepared", prepare_wizard("gradient"));
         NewElementWizardState& gradient_end_wizard = app.new_element_wizard_;
@@ -2935,17 +2876,6 @@ int App::run_debug_headless_sparse_new_element(
 
     int failed_cases = 0;
     const auto check = headless_flag_check(*out, failed_cases);
-    const auto source_hash_for_path = [](const MapModel& model,
-                                         const std::string& path) {
-        const auto found = std::find_if(
-            model.edit_files.begin(), model.edit_files.end(),
-            [&](const EditSourceFileInfo& file) {
-                return file.file_path == path;
-            });
-        return found == model.edit_files.end()
-            ? std::string{}
-            : found->source_hash;
-    };
     std::error_code target_path_error;
     const std::filesystem::path requested_target_path(utf8_to_wide(options.path));
     const std::filesystem::path target_path =
@@ -2960,23 +2890,13 @@ int App::run_debug_headless_sparse_new_element(
         UserSettings settings;
         settings.language = Language::En;
         App app(nullptr, settings, 1.0f, false, false);
-        app.handle_ = load.handle.release();
-        app.model_ = std::move(load.model);
+        app.adopt_headless_map(load, options.unit_distance);
         app.file_path_ = target_file;
-        app.has_model_ = true;
-        app.edit_mode_enabled_ = true;
-        app.edit_registry_loaded_ = true;
-        app.edit_memory_matches_pending_ledger_ = true;
-        app.dmin_ = app.model_.default_min;
-        app.dmax_ = app.model_.default_max;
-        app.unit_distance_ = options.unit_distance;
 
         const std::string baseline_hash = source_hash_for_path(app.model_, target_file);
         const std::string baseline_source = headless_source_text(app.handle_, target_file);
         const auto read_disk_bytes = [&]() {
-            std::ifstream input(target_path, std::ios::binary);
-            if (!input) throw std::runtime_error("failed to read sparse fixture source");
-            return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+            return read_headless_file_bytes(target_path, "failed to read sparse fixture source: ");
         };
         const std::string baseline_bytes = read_disk_bytes();
         const std::vector<TableRow> baseline_draw_distances = app.model_.draw_distances;
@@ -3274,11 +3194,8 @@ int App::run_debug_headless_auto_insert_diagnostics(
     };
 
     const auto read_bytes = [](const std::string& path) {
-        std::ifstream input(std::filesystem::path(utf8_to_wide(path)),
-                            std::ios::binary);
-        if (!input) throw std::runtime_error("failed to read fixture source: " + path);
-        return std::string(std::istreambuf_iterator<char>(input),
-                           std::istreambuf_iterator<char>());
+        return read_headless_file_bytes(
+            std::filesystem::path(utf8_to_wide(path)), "failed to read fixture source: ");
     };
     const auto byte_hash = [](std::string_view bytes) {
         KmeByteHash64 hash;
@@ -3486,16 +3403,7 @@ int App::run_debug_headless_auto_insert_diagnostics(
                 UserSettings settings;
                 settings.language = Language::En;
                 App app(nullptr, settings, 1.0f, false, false);
-                app.handle_ = load.handle.release();
-                app.model_ = std::move(load.model);
-                app.file_path_ = map_path_utf8;
-                app.has_model_ = true;
-                app.edit_mode_enabled_ = true;
-                app.edit_registry_loaded_ = true;
-                app.edit_memory_matches_pending_ledger_ = true;
-                app.dmin_ = app.model_.default_min;
-                app.dmax_ = app.model_.default_max;
-                app.unit_distance_ = options.unit_distance;
+                app.adopt_headless_map(load, options.unit_distance);
 
                 std::map<std::string, std::string> disk_baseline;
                 std::map<std::string, std::string> working_baseline;
@@ -3864,9 +3772,10 @@ int App::run_debug_headless_auto_insert_diagnostics(
                             (current.statement_count == 0 || current.statements) &&
                             (current.source_file_count == 0 || current.source_files);
                         const auto snapshot_text = [&](KvStringRef value) -> std::string_view {
-                            if (!current.string_data || value.offset > current.string_size ||
-                                value.length > current.string_size - value.offset) return {};
-                            return {current.string_data + value.offset, static_cast<size_t>(value.length)};
+                            const auto text = snapshot_string_view(
+                                current.string_data, current.string_size, value);
+                            if (!text) throw std::runtime_error("working Map has an invalid statement string reference");
+                            return *text;
                         };
                         const KvStatementRow* last_distance = nullptr;
                         if (snapshot_loaded) for (std::uint64_t i = 0; i < current.statement_count; ++i) {
@@ -4521,16 +4430,7 @@ int App::run_debug_headless_new_file_wizard(
             if (!load.ok) {
                 throw std::runtime_error("blank map load failed: " + load.error);
             }
-            app.handle_ = load.handle.release();
-            app.model_ = std::move(load.model);
-            app.file_path_ = map_path_utf8;
-            app.has_model_ = true;
-            app.edit_mode_enabled_ = true;
-            app.edit_registry_loaded_ = true;
-            app.edit_memory_matches_pending_ledger_ = true;
-            app.dmin_ = app.model_.default_min;
-            app.dmax_ = app.model_.default_max;
-            app.unit_distance_ = options.unit_distance;
+            app.adopt_headless_map(load, options.unit_distance);
             const std::vector<std::string> target_candidates =
                 new_element_target_candidates(app.model_);
             check("blank_map_is_reference_candidate", target_candidates.size() == 1);
@@ -4740,14 +4640,10 @@ int App::run_debug_headless_scenario_create(
                     (error && *error ? error : "maploader failed"));
             }
             const auto scenario_string = [&](KvStringRef ref) {
-                if (ref.offset > snapshot->string_size ||
-                    ref.length > snapshot->string_size - ref.offset ||
-                    (ref.length != 0 && !snapshot->string_data)) {
-                    throw std::runtime_error("created scenario snapshot has an invalid string reference");
-                }
-                return std::string(
-                    snapshot->string_data ? snapshot->string_data + ref.offset : "",
-                    static_cast<size_t>(ref.length));
+                const auto text = snapshot_string_view(
+                    snapshot->string_data, snapshot->string_size, ref);
+                if (!text) throw std::runtime_error("created scenario snapshot has an invalid string reference");
+                return *text;
             };
             const bool present_mask_ok =
                 (snapshot->present_fields & 0xBFu) == 0xBFu &&
@@ -5474,16 +5370,7 @@ int App::run_debug_headless_fresh_resource_list_workflow(
             UserSettings settings;
             settings.language = Language::En;
             App app(nullptr, settings, 1.0f, false, false);
-            app.handle_ = load.handle.release();
-            app.model_ = std::move(load.model);
-            app.file_path_ = map_path_utf8;
-            app.has_model_ = true;
-            app.edit_mode_enabled_ = true;
-            app.edit_registry_loaded_ = true;
-            app.edit_memory_matches_pending_ledger_ = true;
-            app.dmin_ = app.model_.default_min;
-            app.dmax_ = app.model_.default_max;
-            app.unit_distance_ = options.unit_distance;
+            app.adopt_headless_map(load, options.unit_distance);
             *out << "stage=load-complete\n";
 
             // Problem 1: the new-file reference candidates must include the
@@ -5530,8 +5417,7 @@ int App::run_debug_headless_fresh_resource_list_workflow(
                 const std::string structures_path_utf8 =
                     wide_to_utf8(structures_path.wstring());
                 check("first_row_targets_resource_list_source",
-                      row.target_source_file == structures_path_utf8 &&
-                          !row.target_expected_source_hash.empty());
+                      row.target_source_file == structures_path_utf8);
                 if (row.values.size() >= 2) {
                     row.values[0] = "stNew";
                     row.values[1] = "stNew.x";

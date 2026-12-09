@@ -81,7 +81,7 @@ void App::start_scene_preview() {
     scene_preview_preserve_camera_on_rebuild_ = false;
     pending_scene_preview_started_at_ = std::chrono::steady_clock::now();
     set_program_status("status.scene_preview_loading");
-    KME_ADD_LOG("[info]starting 3D scene preview");
+    KME_ADD_LOG(LogSeverity::Info, "starting 3D scene preview");
     rebuild_scene_preview(false, false);
 }
 
@@ -94,7 +94,13 @@ void App::stop_scene_preview() {
     pending_scene_preview_started_at_.reset();
     scene_preview_canvas_->clear_scene();
     set_program_status("status.scene_preview_stopped");
-    KME_ADD_LOG("[INFO]3D scene preview stopped");
+    KME_ADD_LOG(LogSeverity::Info, "3D scene preview stopped");
+}
+
+void App::invalidate_scene_preview_preserving_view() {
+    scene_preview_dirty_ = true;
+    scene_preview_preserve_models_on_rebuild_ = true;
+    scene_preview_preserve_camera_on_rebuild_ = true;
 }
 
 double App::rebuild_scene_preview(bool preserve_loaded_models, bool preserve_camera) {
@@ -112,7 +118,7 @@ double App::rebuild_scene_preview(bool preserve_loaded_models, bool preserve_cam
         scene_preview_preserve_models_on_rebuild_ = false;
         scene_preview_preserve_camera_on_rebuild_ = false;
         pending_scene_preview_started_at_.reset();
-        KME_ADD_LOG("[warn]3D scene preview has no map geometry loaded");
+        KME_ADD_LOG(LogSeverity::Warning, "3D scene preview has no map geometry loaded");
         return 0.0;
     }
     KME_ADD_LOG(preserve_loaded_models
@@ -136,7 +142,7 @@ double App::rebuild_scene_preview(bool preserve_loaded_models, bool preserve_cam
     for (const Canvas3DTrackPath& track : build_result.scene.tracks) {
         track_point_count += track.points.size();
     }
-    KME_ADD_LOG("[info]3D scene preview track geometry ready: tracks=" +
+    KME_ADD_LOG(LogSeverity::Info, "3D scene preview track geometry ready: tracks=" +
             std::to_string(build_result.scene.tracks.size()) +
             " points=" + std::to_string(track_point_count) +
             " instances=" + std::to_string(build_result.scene.instances.size()) +
@@ -146,7 +152,7 @@ double App::rebuild_scene_preview(bool preserve_loaded_models, bool preserve_cam
     if (!scene_preview_canvas_->load_scene(std::move(build_result.scene), error,
                                            preserve_loaded_models, preserve_camera)) {
         if (edit_timing_) edit_timing_outcome_ = "scene_refresh_failed";
-        KME_ADD_LOG("[error]3D scene preview failed: " + error);
+        KME_ADD_LOG(LogSeverity::Error, "3D scene preview failed: " + error);
         scene_preview_dirty_ = true;
         scene_preview_preserve_models_on_rebuild_ = false;
         scene_preview_preserve_camera_on_rebuild_ = false;
@@ -167,14 +173,14 @@ double App::rebuild_scene_preview(bool preserve_loaded_models, bool preserve_cam
     scene_preview_preserve_models_on_rebuild_ = false;
     scene_preview_preserve_camera_on_rebuild_ = false;
     if (preserve_loaded_models) {
-        KME_ADD_LOG("[info]3D scene preview line geometry reloaded: models_preserved=" +
+        KME_ADD_LOG(LogSeverity::Info, "3D scene preview line geometry reloaded: models_preserved=" +
                 std::to_string(stats.model_ready_count) +
                 " models_total=" + std::to_string(stats.model_path_count));
     } else {
-        KME_ADD_LOG("[info]3D scene preview model loading queued: models=" +
+        KME_ADD_LOG(LogSeverity::Info, "3D scene preview model loading queued: models=" +
                 std::to_string(stats.model_path_count));
     }
-    KME_ADD_LOG("[info]3D scene preview started: chunks=" + std::to_string(stats.chunk_count) +
+    KME_ADD_LOG(LogSeverity::Info, "3D scene preview started: chunks=" + std::to_string(stats.chunk_count) +
             " instances=" + std::to_string(stats.instance_count) +
             " models=" + std::to_string(stats.model_path_count));
     return scene_build_seconds;
@@ -198,11 +204,11 @@ void App::reload_scene_preview_models() {
     if (!scene_preview_started_) return;
     std::string error;
     if (!scene_preview_canvas_->reload_scene_models(error)) {
-        KME_ADD_LOG("[error]3D scene preview model reload failed: " + error);
+        KME_ADD_LOG(LogSeverity::Error, "3D scene preview model reload failed: " + error);
         return;
     }
     Canvas3DSceneStats stats = scene_preview_canvas_->scene_stats();
-    KME_ADD_LOG("[info]3D scene preview model reload queued: models=" +
+    KME_ADD_LOG(LogSeverity::Info, "3D scene preview model reload queued: models=" +
             std::to_string(stats.model_path_count));
 }
 
@@ -214,7 +220,7 @@ void App::sync_scene_preview_track_visibility() {
 
     std::string error;
     if (!scene_preview_canvas_->set_scene_track_visibility(visibility, error)) {
-        KME_ADD_LOG("[error]3D scene preview track visibility failed: " + error);
+        KME_ADD_LOG(LogSeverity::Error, "3D scene preview track visibility failed: " + error);
     }
 }
 
@@ -297,7 +303,7 @@ void App::sync_scene_preview_marker_visibility() {
     std::string error;
     if (!scene_preview_canvas_->set_scene_marker_visibility(
             visibility, error)) {
-        KME_ADD_LOG("[error]3D scene marker visibility failed: " +
+        KME_ADD_LOG(LogSeverity::Error, "3D scene marker visibility failed: " +
                 (error.empty() ? std::string("unknown error") : error));
     }
 }
@@ -334,7 +340,7 @@ void App::sync_scene_other_track_preview() {
     }
     std::string error;
     if (!scene_preview_canvas_->set_scene_other_track_preview(std::move(tracks), error)) {
-        KME_ADD_LOG("[error]3D other-track preview: " + error);
+        KME_ADD_LOG(LogSeverity::Error, "3D other-track preview: " + error);
     }
 }
 
@@ -551,20 +557,20 @@ void App::render_scene_preview_window() {
 
 void App::preview_structure_model(const std::string& path) {
     if (path.empty()) {
-        KME_ADD_LOG("[WARN]model preview: empty model path");
+        KME_ADD_LOG(LogSeverity::Warning, "model preview: empty model path");
         return;
     }
     window_visibility_.show_model_preview_window = true;
     focus_model_preview_next_ = true;
     std::string error;
     if (!model_preview_canvas_->load_model(path, error)) {
-        KME_ADD_LOG("[ERROR]model preview: " + error);
+        KME_ADD_LOG(LogSeverity::Error, "model preview: " + error);
         return;
     }
     for (std::string& warning : model_preview_canvas_->drain_model_load_warnings()) {
         add_forwarded_log(std::move(warning));
     }
-    KME_ADD_LOG("[INFO]model preview: " + path);
+    KME_ADD_LOG(LogSeverity::Info, "model preview: " + path);
 }
 
 void App::open_model_preview_file() {
@@ -582,13 +588,13 @@ void App::reload_model_preview() {
     std::string path = model_preview_canvas_->model_path();
     std::string error;
     if (!model_preview_canvas_->reload_model(error)) {
-        KME_ADD_LOG("[ERROR]model preview reload: " + error);
+        KME_ADD_LOG(LogSeverity::Error, "model preview reload: " + error);
         return;
     }
     for (std::string& warning : model_preview_canvas_->drain_model_load_warnings()) {
         add_forwarded_log(std::move(warning));
     }
-    KME_ADD_LOG("[INFO]model preview reloaded: " + path);
+    KME_ADD_LOG(LogSeverity::Info, "model preview reloaded: " + path);
 }
 
 void App::perform_reload_current_map_and_model_preview() {
@@ -622,7 +628,7 @@ void App::perform_reload_current_map_geometry() {
         perform_open_document(std::move(request));
         return;
     }
-    KME_ADD_LOG("[info]reloading map geometry with existing 3D models preserved");
+    KME_ADD_LOG(LogSeverity::Info, "reloading map geometry with existing 3D models preserved");
     begin_map_load(file_path_, true, false, std::nullopt, true, true);
 }
 
@@ -746,6 +752,9 @@ void App::render_model_preview_window() {
         ImVec2 avail = ImGui::GetContentRegionAvail();
         const int first_index = begin_canvas_image_capture(CanvasImageView::Model);
         model_preview_canvas_->render(avail, model_preview_show_reference_grid_);
+        for (std::string& message : model_preview_canvas_->drain_scene_load_messages()) {
+            add_forwarded_log(std::move(message));
+        }
         end_canvas_image_capture(first_index, ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
     }
     focus_model_preview_next_ = false;

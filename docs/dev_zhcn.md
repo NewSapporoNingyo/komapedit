@@ -93,7 +93,7 @@ ctest --test-dir build --output-on-failure
 
 测试程序和 Debug 诊断实现仅在 Debug 编译。`build_dev.bat` 启用 `BUILD_TESTING`。`build_release.bat` 关闭测试并检查输出中是否残留 `*_tests.exe`。在 CTest 之外单独运行 `kme-cli.exe debug` 命令和 PowerShell CLI 契约。运行诊断契约前确认本地 `tests/` 夹具齐全。
 
-`build\bin\typed_snapshot_tests.exe slop` 运行对象键表达式、Section 稀疏索引、有限距离和补丁预览回归，相关用例也纳入 snapshot/edit 契约。
+`build\bin\typed_snapshot_tests.exe slop` 检查对象键表达式、Section 稀疏索引、Repeater/Section 非法字段、补丁预览和有限里程。快照与编辑契约也覆盖这些用例。
 
 `build\bin\typed_snapshot_tests.exe patch-bench 7` 对 100、1,000、10,000 项确定性更新执行完整 dry-run，测量 `plan.patch_sources` 阶段。每种规模预热一次，再输出各次样本及 median/p95；重复次数默认 7，范围 5–50。此基准通过命令显式运行。
 
@@ -171,7 +171,7 @@ foreach ($size in 16, 20, 24, 28, 32, 40, 48, 64, 80) {
 - **Scenario 快照块**：`KvScenarioPathWeightRow` 保存相对路径、权重及显式权重标记；v2 `KvScenarioSnapshot` 保存源哈希与八字段存在位；`KvScenarioEditDocument`/`KvScenarioEditPathRow` 是 `kv_save_scenario_document()` 的调用期输入。
 - **值与源码身份块**：`KvValueKind`、`KvValue` 表示 null、数值、字符串和 continue；`KvSourceFileRow`、`KvSourceSpanRow`、`KvStatementRow`、`KvElementRow` 与 `KvRowMetadata` 保存物理文件、Include 栈、字节/行列范围、原始参数、解析顺序和稳定 edit id。
 - **强类型行块**：`KvTrack`、`KvStation*`、`KvStructure*`、`KvRepeater*`、`KvSignal*`、`KvSection*`、`KvSound*`、`KvOtherTrain*` 及曲线、坡度、限速和环境效果等 POD 固定各类字段形状；可变参数通过 `KvSpan` 引用共享值数组。
-- **根快照**：`KvMapSnapshot` 汇总字符串 arena、通用值、各类行数组、几何矩阵、源码注册表、能力位及 content/geometry revision。`KvSceneGeometrySnapshot` 承载场景控制点与轨道矩阵，具有独立的失效周期。
+- `KvMapSnapshot` 包含控制点、几何矩阵、字符串存储区、类型化行、源登记表、能力位及内容和几何修订号。`KvSceneGeometrySnapshot` 承载场景轨道几何，由独立的失效周期管理。
 - **编辑协议块**：`KvEditField`、`KvEditTargetSnapshot` 描述可编辑字段；`KvEditOperation`、`KvEditChange`、`KvEditBatch` 表示插入/更新/删除请求；距离消歧、补丁预览、已提交文件/行和 `KvEditReportSnapshot` 描述验证及提交结果。请求与快照按公共头文件约定检查版本和结构尺寸，字段变更须同步 EXE/DLL。
 
 #### `include/model_loader.h`
@@ -272,7 +272,7 @@ Map 表达式通过 `as_number()` 转换操作数。数字编辑字段用 `parse
 - **词法/语句循环**：`Parser::parse()` 驱动整文件；`eof()`、`peek()`、`skip()`、`accept()`、`expect()` 处理空白、注释和标点；诊断函数记录位置并在 `finish_statement()`/`synchronize_statement()` 中恢复到下一条语句。
 - **对象、函数与表达式**：`parse_label()`、`parse_variable_name()`、`parse_map_object()`、`parse_map_function()`、`parse_map_args()` 构造 `MapObject`/`MapFunction`；`parse_expression()`、`parse_prefix()`、`parse_primary()`、`apply_binary()`、`call_function()` 实现优先级、变量、字符串、数值和受支持数学函数。
 - **Include 流程**：`include_path_is_simple_string()` 检查预览路径；`make_child_seed()` 继承普通变量和 Include 身份，并以零里程、空距离表达式创建子上下文。`parse_include_context()` 支持并行解析；`queue_include()`、`flush_pending_includes()` 按原顺序合并源码、诊断、事件和变量写入，保留父文件里程，并在变量依赖过期时重解析。随机引擎由进程会话种子、源码路径和 Include 词法顺序派生，重解析沿用排队时的种子，使 Preview/Edit 加载及工作副本重解析能够重放未修改的 `rand()` 调用。
-- **语法验证与总分派**：`method_rules()` 是方法参数个数/空值规则表；`object_path()`、`validate_statement()` 形成一般语法门；`dispatch()` 再按顶层对象路由到专用函数。`record_deferred_semantics()` 记录需要等资源列表全部读完后才可验证的 key。
+- `method_rules()` 定义各方法的键和参数形态。`validate_statement()` 生成分派处理器使用的视图，为保留的旧写法给出带源码位置的告警。`record_deferred_semantics()` 登记资源列表载入后需要核对的键。Include 任务共用解析根的只读源码覆盖。
 - `dispatch_curve()`、`dispatch_gradient()` 和 `dispatch_legacy()` 记录曲线、坡度和旧式事件。`dispatch_track()` 记录类型化的他轨道变更，并通过 `other_track_geometry::statement_events()` 展开位置、插值、轨距、中心和超高事件。
 - **资源列表**：`load_resource_list()` 与 `record_resource_list_load()` 保存 Load 的原表达式、求值路径和源码身份；`parse_station_list()`、`parse_structure_list()`、`parse_signal_aspect_list()`、`parse_sound_list()` 把物理列表行转成强类型且可回写的记录；`parse_other_train_file()` 读取他列车文件。
 - **地图元素分派**：`dispatch_station/speedlimit/section/signal/beacon/pretrain/structure/sound/train/repeater/irregularity/background/adhesion/cab_illuminance/fog/draw_distance()` 及三个 noise 分派函数，检查方法形状、读取参数并追加对应行；`add_other_train_definition()` 统一 Train 定义登记。
@@ -291,7 +291,7 @@ Map 表达式通过 `as_number()` 转换操作数。数字编辑字段用 `parse
 
 - **自轨道生成**：`sort_unique()`、`append_arange()` 汇合事件点和等间距点；`generate_owntrack()` 逐采样写出距离、XYZ、朝向、radius、gradient、cant 等列；`generate_curveradius()` 形成曲率图数据。
 - `build_othertrack_buffer()` 转换解析出的他轨道事件，再交给 `other_track_geometry::sample()` 生成与自轨对齐的矩阵和有效性数据。共享采样器用 `relative_position()` 计算相对曲线的偏移，并用 `track_event_cursor.h` 中的 `CantProcessor` 处理超高过渡。
-- **重定位与放置**：`relocate()` 统一平移几何到稳定局部坐标；`build_structure_put_buffer()` 为结构放置提供按里程采样的变换基础。
+- `relocate()` 对已解析的轨道事件排序并维护他轨范围。共享几何采样器计算坐标和投影。`build_structure_put_buffer()` 为结构放置生成按里程采样的变换。
 - **场景自适应控制点**：角度/矩阵帮助函数与 `build_scene_adaptive_controlpoints()` 把事件、模型跨度、曲率、坡度和请求范围组合成密度自适应控制点。
 #### `src/maploader/maploader_identity.cpp`
 
@@ -312,21 +312,21 @@ Map 表达式通过 `as_number()` 转换操作数。数字编辑字段用 `parse
 - `changed_field()`、数字/字符串/value/track-key 读取函数把某个 `MapEditChange` 叠加到快照原值上，并拒绝非法数字或缺少的必需值。
 - `write_structure_model()`、`write_sound_list()`、`write_structure_put()`、`write_structure_between()`、`write_station_put/list()`、`write_signal_aspect/put()`、`write_repeater()` 以及 beacon、sound、noise、background、adhesion、fog 等 `write_*` 函数，逐类定义“编辑前后应相等/应改变”的语义字段集合。
 - `write_curve()`、`write_gradient()`、`write_other_track_change()` 保留方法、参数个数和配对信息；`write_section_row()` 支持可变值列表；`reject_unknown_target_fields()` 拒绝未声明字段。
-- `build_semantic_map_snapshot()` 遍历所有受保护元素，生成 edit id 到语义的索引及整图/环境指纹。`expected_target_semantic()` 计算更新/删除目标的期望结果；`FakeInsertSnapshotState`、`insert_semantic_container()`、`expected_insert_semantic()` 为新建语句构造同样可验证的期望语义。
+- `build_semantic_map_snapshot()` 遍历所有受保护元素，生成 edit id 到语义的索引及整图/环境指纹。`expected_target_semantic()` 计算更新/删除目标的期望结果；`FakeInsertSnapshotState`、`editable_row_semantic_container()`、`expected_insert_semantic()` 为新建语句构造同样可验证的期望语义。
 
 #### `src/maploader/maploader_edits.cpp`
 
-- `copy_utf8_view()` 和 `copy_edit_batch()` 校验指针与长度、操作和重复字段，读取已识别的选项位，并把调用期数据复制到 `MapEditChange`。
+- `copy_utf8_view()` 和 `copy_edit_batch()` 校验调用期视图、操作和字段名，再复制到 `MapEditChange`。`KvEditChange.flags` 携带环境不匹配和 Repeater 变更点的确认位。
 - **补丁定位**：`load_source_patch()` 读取工作副本；`source_range_in_text()`、`safe_statement_removal_range()` 和预览函数将 `SourceSpan` 转为 UTF-8 文本范围，并保留相邻注释与语句。
-- **距离表达式调整**：表达式扫描函数识别 predefined `distance`、顶层加减号和安全数值加数；`find_safe_numeric_distance_addend()`、`apply_delta_to_distance_addend()`、`adjust_distance_expression_by_delta()` 优先保留变量表达式，只在安全时修改常量项，否则生成距离消歧建议。
+- `suggested_distance_expression_for_target()` 保留原表达式，调整可安全修改的数值项或追加差值。引用预定义 `distance` 的表达式使用手动距离消歧。
 - **参数与 CSV 构造**：BVE 参数分割/引用、数值/optional/value/key 帮助函数保留未改 raw arg；CSV 解析、等价比较和 `build_editable_csv_list_statement()` 保持分隔、尾部字段与编码可写性。
 - **逐类语句生成器**：`build_structure_model/sound_list/station_list/signal_aspect_statement()` 负责列表行；`build_station_put/structure_put/signal_put/repeater_statement()` 处理显式方法/参数形状转换，其中 Structure 与 Repeater 支持普通形式和零偏移形式双向转换；其余 `build_*` 覆盖曲线、坡度、他轨道、Section、限速、应答器、声音/噪声和环境效果，维持原方法与参数形状。
 - **目标与目标快照**使用 MapContext 首次查找时建立的索引。每个 edit ID 对应强类型行或语句的索引。`build_edit_target_snapshot()` 返回字段、原值、原始实参、约束、`sourceHash` 和 `expectedSourceHash`。
-- **插入验证**：`validate_insert_field_names()`、`validate_insert_method()`、`validate_insert_change()` 校验 row kind、方法和结构化字段；`build_insert_statement()` 据此生成普通 BVE 语句。
+- `validate_insert_field_names()`、`validated_insert_method()` 和 `validate_insert_change()` 校验行类型、方法和结构化字段。省略方法时由 `insert_method_or_default()` 选定。`build_insert_statement()` 生成普通 BVE 语句。
 - **距离块规划**：`DistanceSectionAnalysis/PlanningIndex` 按物理文件、Include 调用实例和距离段建立索引，规划初始块、普通间隙、末块及 EOF。明确末段内的移动可沿该段方向扩展；新建优先使用已有唯一位置，歧义位置交由用户选择。候选筛选共用变量和物理实例检查，选定方案在应用或写盘前执行完整语义验证。
-- **报告与事务写盘**：`build_edit_report_snapshot()` 投影补丁、消歧和提交信息；hash/临时文件函数创建同目录暂存文件；`replace_files_transactionally()` 按阶段替换并在失败时回滚，`TransactionalWriteError` 保留主错误与回滚错误。
+- `build_edit_report_snapshot()` 投影补丁、消歧和提交信息。`replace_files_transactionally()` 暂存并替换文件，在失败时回滚。`TransactionalWriteError` 在同一消息中报告主错误和可用的回滚详情，并记录回滚是否完成。
 - **完整语义验证**：`parse_report_candidate()` 用补丁覆盖重解析；`validate_non_target_derived_state()`、`own_track_transition_state()`、`validate_edit_report()` 比较非目标元素、最终变量绑定、车站所有权、过渡配对和每个目标的期望语义；合法编辑可改变最终当前 `distance`。
-- **批次主流程**：`build_edit_report()` 预处理目标、按物理上下文和目标距离分组，解决 boundary，生成替换/删除/插入，检测重叠补丁，重解析并验证。它是 dry-run、内存 Apply 和直接 Apply 的共同核心。
+- `plan_staged_edit_batch()` 先将资源列表 Load 变更应用到候选，再重放其余账本。`build_edit_report()` 先调用 `plan_source_patches()` 确定物理目标和里程边界，再调用 `apply_source_patches()` 检查重叠并准备编码后的字节。批次随后重解析并验证候选。Save 提交已验证的工作副本。
 - **工作副本与提交**：`apply_patched_files_to_overrides()`、`reparse_context_with_overrides()`、`apply_edit_report_to_memory()` 更新内存覆盖且保留磁盘基线；`reset_memory_edits()` 回到磁盘；`populate_committed_edit_state()` 记录落盘身份；`commit_memory_edits()` 重新检查并事务写入所有覆盖文件。
 
 #### `src/maploader/maploader.cpp`
@@ -344,7 +344,7 @@ Map 表达式通过 `as_number()` 转换操作数。数字编辑字段用 `parse
 - `probe_bve_file_kind()` 只读取文件开头，用于区分 Map、Scenario 和未知文件；不可读文件保留为 Unknown，交由正常加载流程报告详细错误。
 - `load_scenario_document()` 按声明编码解析 `BveTs Scenario 2.00`，处理 `#`/`;` 注释和重复字段的末项优先规则，保留八个官方字段、源哈希/存在位以及 Route/Vehicle 的源码相对路径、权重与显式权重标记。整个 Vehicle 值为空时输出警告，保留存在位和零候选，有效 Route 地图继续加载。
 - `save_scenario_document()` 重新读取磁盘并比较 expected source hash；候选数量不变时对最后生效字段逐项做最小补丁，数量变化时仅重写该字段的完整候选值。候选路径须非空且避开保留语法字符，权重须为有限正数。已有 Route 字段至少保留一个候选；Vehicle 接受零个或多个候选，非空草稿可补建缺失 Vehicle，零候选可清空已有值。完整重解析后调用共享事务写回。
-- `resolve_scenario_route_candidates()` 复用 Scenario 解析结果，按其所在目录解析 Route 相对路径并验证目标文件存在；快照读取负责保留声明数据。
+- 打开 Scenario 时从同一个已水合的快照取得预览与有序 Route 候选。各 Route 相对于 Scenario 解析，所有候选都检查是否为常规文件。`kv_resolve_scenario_routes()` 提供外部候选查询。
 
 #### `src/maploader/diagnostics.h` 与 `src/maploader/diagnostics.cpp`
 
@@ -378,8 +378,8 @@ Map 表达式通过 `as_number()` 转换操作数。数字编辑字段用 `parse
 
 #### `src/main_window/maploader_runtime.cpp`
 
-- `KME_MAPLOADER_FUNCTIONS` 宏是唯一符号清单；`MaploaderRuntime` 构造时从 `runtime_paths::dll_path()` 加载 `maploader.dll`，解析包括唯一加载入口 `kv_load_map_ex()` 在内的全部函数指针，并检查 `kv_api_version()==KV_MAPLOADER_API_VERSION`。失败信息包含 Win32 错误文本。
-- 全局 `kv_*` 函数在 `MaploaderRuntime::available()` 确认 DLL 可用后调用已绑定的函数。失败由现有 last-error 接口报告。
+- `KME_MAPLOADER_FUNCTIONS` 列出必需符号。`MaploaderRuntime` 从 `runtime_paths::dll_path()` 加载 `maploader.dll` 并核对 ABI 版本。诊断分别给出 Win32 加载错误、缺失符号或版本不匹配。
+- 全局 `kv_*` 包装通过已有的最后错误 API 报告绑定失败。DLL 返回的非空句柄、字符串或快照直接交给对应的已绑定释放函数。
 
 #### `src/main_window/runtime_paths.h` 与 `src/main_window/runtime_paths.cpp`
 
@@ -402,7 +402,7 @@ Map 表达式通过 `as_number()` 转换操作数。数字编辑字段用 `parse
 - `gui_common_utils.cpp` 集中字体、主题/日志颜色、编码转换、数值格式、路径及里程跳转控件帮助函数；`background_image.cpp` 拥有 WIC 解码、背景纹理重建与 history 背景持久化。
 - `toolbar_icons.cpp` 负责共享的 DPI 自适应图标按钮尺寸、绘制和嵌入纹理的 WIC/D3D11 缓存。
 - `map_snapshot_hydration.cpp` 从 typed snapshot 构建 `MapModel`、行元数据、Station edit id、限速缓存与过渡关联，并为加载和保存共用 Scenario 快照复制；`map_load_pipeline.cpp` 处理 Map/Scenario 探测、Scenario 草稿基线与 Route 候选、异步地图加载、入口历史、结果应用、元数据合并、加载计时和几何再生成。
-- `map_edit_queue.cpp` 排定类型化编辑、撤销、重做、全部还原和保存的顺序。`edit_ledger.cpp` 准备候选结果并发布工作副本与视图。`distance_resolution_workflow.cpp` 处理队列事务的源码边界选择。
+- `map_edit_queue.cpp` 排定类型化编辑、撤销、重做、全部还原和保存的顺序。`edit_ledger.cpp` 准备候选结果并发布工作副本与视图。线形更新将候选的车站坐标、跳转列表与轨道几何一并发布。`distance_resolution_workflow.cpp` 处理队列事务的源码边界选择。
 - `edit_benchmark.cpp` 承载独立的 Debug 编辑性能入口：真实输入只做内存 Apply/Delete/Revert 与字节保护，Save 仅在保持相对依赖布局的排他临时普通文件副本中运行，同时检查刷新合并、回滚和阶段计时契约。
 - `element_inspector_data.cpp` 管理 Inspector 打开、定位、字段/场景编辑数据与 Apply；`element_inspector_render.cpp` 渲染 Inspector 字段和 Repeater、Section 变长输入，并规范化可选插入参数的启用状态。
 - `editable_list_drafts.cpp` 管理资源列表草稿；`new_element_wizard.cpp` 拥有新元素模板/向导、结构化插入以及新建文件向导的状态与渲染；`headless_entrypoints.cpp` 承载复用正式 App 工作流的新元素、资源列表替换/插入、新建文件向导和 Scenario 创建契约。
@@ -438,7 +438,7 @@ Map 表达式通过 `as_number()` 转换操作数。数字编辑字段用 `parse
 
 #### `src/canvas2d/canvas2D.cpp`
 
-- **查询与视图数据**：`nearest_own_index()`、`sample_matrix_track_point()`、`track_info_at()`、`speed_at()` 和 `curve_sections()` 为测量与叠加层采样。`current_plan_data()` 按几何与可见性输入缓存自轨采样、车站、限速和标记。`fit_plan_view()` 合并缓存边界、可见他轨以及 Repeater 端点和块角点，再按合并范围最长边的 5% 向四周留白。纵断面数据也区分构建与读取入口。
+- **查询与视图数据**：`nearest_own_index()`、`track_info_at()`、`speed_at()` 和 `build_plan_curve_sections()` 为测量与叠加层采样。`current_plan_data()` 按几何与可见性输入缓存自轨采样、车站、限速和标记。`fit_plan_view()` 合并缓存边界、可见他轨以及 Repeater 端点和块角点，再按合并范围最长边的 5% 向四周留白。纵断面数据也区分构建与读取入口。
 - **视图操作与主流程**：测量、聚焦、坐标转换及 `jump_to_distance()` 统一导航；`render_plan_canvas()` 编排鼠标/触摸交互、可见里程计算，以及背景、网格、轨道、Repeater、车站、标记、标签、3D 位置和焦点的绘制。
 
 #### `src/canvas2d/canvas2d_alignment.cpp` 与 `src/shared/own_track_geometry.cpp`
@@ -457,7 +457,7 @@ Map 表达式通过 `as_number()` 转换操作数。数字编辑字段用 `parse
 
 #### `src/canvas2d/canvas2d_marker_cache.h` 与 `src/canvas2d/canvas2d_marker_cache.cpp`
 
-- matrix row/sample/lower/upper-bound 函数在 own/other track 矩阵上按里程采样，局部偏移函数定位 marker；Repeater LOD、bounds 与 chunk 构建连续布景覆盖范围。
+- matrix row/sample/lower/upper-bound 函数在 own/other track 矩阵上按里程采样，局部偏移函数定位 marker；Repeater LOD、bounds 与 chunk 构建连续布景覆盖范围。 `sample_matrix_track_point()` 为平面图导航取样。
 - `rebuild_speed_limit_marker_overlay_cache()` 与 `rebuild_marker_overlay_cache()` 按 edit id、source row 和轨道位置构建平面标记、Repeater 段、他列车路径；`App` 管理缓存及失效。 可见性数组由 `table_navigation.cpp` 调整。
 
 #### `src/canvas2d/canvas2d_interaction.h` 与 `src/canvas2d/canvas2d_interaction.cpp`
@@ -478,7 +478,7 @@ Map 表达式通过 `as_number()` 转换操作数。数字编辑字段用 `parse
 
 - 基础函数绘制 vector 曲线、标题/单位、遮盖坐标轴边缘、半径左右标志、底部锁定标签和 profile 垂直 marker；RAII 类临时覆盖 ImPlot fit button 与 wheel zoom 行为。
 - 触摸缩放块把 `TouchFrame` 转换为 X 或 XY 轴 limits，并用 `preserved_plot_span()` 在空数据/重建时保持合理跨度。
-- `render_profile_plot()` 绘制距离-高程、坡度填色/标签、站点、限速和可编辑曲线/坡度 marker，处理共享 focus、双击测量、hover/context。
+- `render_profile_plot()` 绘制里程与高程、坡度标注、站点和可编辑标记。它共用焦点、双击测量、悬停和右键操作。
 - `render_radius_plot()` 绘制距离-曲线半径，分离左右曲线显示并复用 transition marker 关联规则。`render_plots()` 根据当前 2D mode 分配窗口区域并共用缓存的 `ProfileData`。
 
 ### 三维渲染与场景构建
@@ -547,10 +547,10 @@ Map 表达式通过 `as_number()` 转换操作数。数字编辑字段用 `parse
 
 | 模块 | 职责 |
 | --- | --- |
-| `datatable.cpp` | 共享表格窗口生命周期、停靠与焦点处理、单元格和数值转换，以及场景轨道键的语义标注 |
+| `datatable.cpp` | 共享表格窗口、单元格菜单与换行、`TableFindState` 文本查找、单元格转换和场景轨道键标记 |
 | `datatable_internal.h` | 私有 inline 列定义及内部 action/view/helper 声明；窗口、缓存构建和专用模板位于各自 `.cpp` |
 | `datatable_cache.cpp` | 完整 `TableUiCache` 水合、动态 Section/Signal 列、Repeater 显示行合并、列宽测量与运行态限速缓存刷新 |
-| `datatable_find.cpp` | 不区分大小写的 find/reset/step、unused-key 搜索，以及 Structure/Signal/Sound 专用 App 查找 API |
+| `datatable_find.cpp` | 未用键搜索与 Structure、Signal、Sound 专用搜索 API |
 | `datatable_resource_lists.cpp` | Station.Put 窗口、通用可编辑列表渲染，以及 Station、Structure model、Signal aspect、Sound、Sound3D 资源列表窗口 |
 | `datatable_route_tables.cpp` | 他轨道、Structure、他列车、Repeater、Signal.Put、Section 与 Variable 窗口 |
 | `datatable_effect_tables.cpp` | Beacon、Irregularity、声音/噪声、Background、Adhesion、CabIlluminance、Fog、Lighting、DrawDistance 与 SpeedLimit 窗口 |
@@ -563,7 +563,7 @@ Map 表达式通过 `as_number()` 转换操作数。数字编辑字段用 `parse
 #### `src/table/table_navigation.cpp`
 
 - `invalidate_table_cache()` 清除 revision 与派生行；`reset_marker_visibility()`、`sync_marker_visibility_sizes()` 保持二维 marker flags 与模型行数量同步。
-- Structure、Repeater、Signal 的 `locate_*_on_plan/in_list/in_scene_preview()` 分别更新 plan focus、table highlight/window visibility 和 Canvas3D jump；Repeater 额外处理 End/变化边界。
+- Structure、Repeater 和 Signal 的导航函数在表格、平面图和场景中定位并高亮。Repeater 的 End 和变更点由链接关系与缓存行匹配。删除菜单归 `datatable_route_tables.cpp`。
 - `standard_marker_navigation()` 将每种标准标记绑定到平面图缓存、可见性设置、表格窗口、焦点、滚动和高亮状态。编译期检查保证 `None` 和 `Count` 之间的每种标记恰好登记一次。平面图、表格和场景的定位动作共用此映射。
 - 他列车停止点定位会打开对应分组与行。`can_locate_scene_preview_row()` 在表格或 Repeater 属性窗口发起场景定位前检查场景是否已启动、模型是否已加载完成。
 
@@ -579,12 +579,12 @@ Map 表达式通过 `as_number()` 转换操作数。数字编辑字段用 `parse
 Headless 公共设施管理 COM、图形上下文、输出、计时和类型化快照。表格路线基准需要 Map 路径。Map 和 Scenario 写回契约使用临时源副本，夹具由各契约创建。
 
 - **公共设施与参数**：COM RAII、UTF 路径、输出文件、耗时统计、hash、快照 matrix 汇总、日志捕获为无界面模式提供确定输出；该文件也解析各模式参数。独立拆分的编辑基准实现在 `edit_benchmark.cpp`，表格缓存/绘制基准实现在 `src/table/datatable_benchmark.cpp`。
-- **加载/几何/场景检查**：基础 Map load 验证 snapshot 结构和矩阵，Scenario load 验证 v2 快照、编辑 roundtrip、候选选择及解析后地图；plan/scene benchmark 重复构建缓存并输出分阶段时间、数量和 hash；camera-transfer 检查 rebuild 前后姿态；scene 调试读取像素与 fog 状态验证渲染结果。
-- **`typed_edit_headless`**：`Field/Change/Batch/Report` 是公共编辑 ABI 的 RAII 包装，负责字符串 view 生命周期、dry-run/apply/commit 报告复制和失败信息。
+- Map 加载检查类型化快照调用，并报告矩阵尺寸、有限值与哈希。Scenario 加载验证 v2 快照、选中的 Route 和编辑往返。相机迁移构建一次场景，比较起始位姿与跳转后的位姿。场景基准和渲染契约报告缓存、计时、像素与雾数据。
+- `typed_edit_headless::Field`、`Change` 和 `Report` 保存普通数据。`Batch` 持有调用期 ABI 视图所引用的字符串。相关函数在报告寿命内复制试运行、Apply 或提交结果。
 - **距离/自轨道/他轨道批次**：`distance_batch_headless` 使用句柄、编辑目标、边界选择和报告驱动多文件/Include/变量用例；own/other track 模式验证方法与参数形状保留、Apply/Reset/Commit 和几何变化。
 - **列表与关联编辑**：`station_list_edit_headless` 用指定地图验证列表行清空、重排、删除和编码。`repeater_batch_headless` 验证十项关联距离编辑。`section_edit_batch_headless` 检查变长参数、null 和源码表达式。
 - `repeater_key_edit_headless` 和 `other_track_key_edit_headless` 验证整组改名、组缺项、冲突、Apply 和 Reset。
-- **插入与源码锚点**：insert 模式验证允许的模板和距离块。typed edit 契约验证拒绝未知字段。source-anchor/roundtrip 模式检查物理文件、Include stack、行列/span、stable id 和保存后重载一致性。
+- 插入模式检查模板和里程块。source-anchor 与 roundtrip 核对物理源码位置、编辑目标及重读。类型化编辑契约覆盖未声明字段与 Include 栈用例。
 - **UI 与持久化检查**：table-find 验证大小写、exact/step/unused 状态；touch 使用合成输入检查 tap、long press、scroll、pinch 和消费语义；settings-persistence 在临时目录验证规范格式、无效项默认值、读取后的文件字节和 History 边界。各入口输出 PASS/FAIL。
 
 #### `src/main_window/edit_benchmark.cpp`
@@ -642,7 +642,7 @@ App / MapModel
 
 ### 解析、几何与源码保真
 
-支持 BVE Map 2.0+、已有旧式语法、Include、变量、预定义 `distance`、数学函数、注释，以及 UTF-8/BOM、UTF-16LE/BE、CP932/Shift_JIS 输入。解析和预设使用官方 BVE 通用语法。
+支持 BVE Map 2.0+、已有旧式语法、Include、变量、预定义 `distance`、数学函数、注释，以及 UTF-8/BOM、带 BOM 的 UTF-16LE/BE、CP932/Shift_JIS 输入。解析和预设使用官方 BVE 通用语法。
 
 每个 Map 上下文以零里程和本地距离表达式开始。Include 继承普通变量与源码身份；合并时保留父文件里程及表达式，汇入子文件事件、控制点和变量写入。并行预解析结果按变量依赖检查，必要时重解析。
 
@@ -655,9 +655,9 @@ AI 编程工具修改 BVE 地图、列表或 Scenario 的读取、校验、类�
 `scenario_route.cpp/.h` 管理以下流程：
 
 - **读取与预览**：探测文件类型，校验 `BveTs Scenario 2.00` 头部并按声明编码解码，处理 `#`/`;` 注释，保留八个官方字段的最后一项，以及相对路径、权重、源哈希和字段存在位。快照可预览缺少 Route 或目标文件的 Scenario。
-- **打开地图**：`kv_resolve_scenario_routes()` 检查 Route 候选及目标文件，再交给地图加载器验证。Vehicle 数据用于预览；整个 Vehicle 值为空时输出警告，有效 Route 地图继续加载。Route 解析或地图加载失败时，GUI 保留 Scenario 预览。
+- GUI 从用于预览的同一份快照解析 Route 候选，确认所有目标是常规文件后加载选定地图。Vehicle 数据显示在预览中。Vehicle 字段为空时输出警告并继续加载地图。Route 解析或地图加载失败时，GUI 保留 Scenario 预览。
 - **保存草稿**：GUI 通过 Save 直接提交 Scenario。已有 Route 字段至少保留一个候选；Vehicle 支持输入或选择首个候选、补建缺失字段及清空最后候选。空白占位保持草稿干净，候选容器的结构变化在表格绘制结束后执行。非空候选按草稿顺序写回，路径须避开保留语法字符，权重须为有限正数。数量相同时逐项修改，数量变化时重写该字段的候选值。零候选草稿使缺失 Vehicle 保持缺失，或清空已有值。写盘前核对源哈希并完整重解析，事务写入保留原编码、BOM 和行尾。
-- **创建文件**：新建向导通过 `build_new_scenario_file_content()` 按官方键序生成 UTF-8/CRLF 文件，排他创建后重解析验证。Route/Vehicle 初始值为单路径、无权重；多候选和权重在 Scenario 文件标签页编辑。
+- 新建向导用 `build_new_scenario_file_content()` 按官方键顺序生成 UTF-8/CRLF。向导重解析同目录暂存文件后无覆盖发布。Route 和 Vehicle 初始各为单一无权重路径。Scenario File 标签页可编辑多候选与权重。
 
 #### 曲线参数与光照
 
@@ -763,7 +763,7 @@ powershell.exe -NoProfile -File .\tests\cli_contract.ps1 -Executable .\build\kme
 powershell.exe -NoProfile -File .\tests\cli_contract.ps1 -Executable .\build_release\kme-cli.exe
 ```
 
-Win32 优先创建硬件设备，返回 `DXGI_ERROR_UNSUPPORTED` 时使用 WARP。CLI 通过进程级 `SetErrorMode` 抑制系统错误对话框。持久化契约使用隔离的 INI 目录。
+Win32 窗口只在硬件创建设备返回 `DXGI_ERROR_UNSUPPORTED` 时尝试 WARP。离屏渲染在硬件创建失败后尝试 WARP，两次都失败时报告两个 HRESULT。CLI 使用 `SetErrorMode` 抑制系统对话框。持久化契约使用隔离的 INI 目录。
 
 ### 画布 PNG 导出
 
@@ -798,7 +798,7 @@ build\kme-cli.exe debug canvas-export <map-path> --output-dir <existing-director
 
 `edit-stationary`、`edit-drag` 和 `edit-wheel` 记录草稿绘制、输入到预览的延迟、后台计算次数和复用采样行数。拖动基准同时检查 Esc 取消。自轨道编辑命令验证连续输入合并、Include 源码保真，以及预览、内存应用和保存重开的几何一致性。
 
-plan、scene 和 own-track-edit 共用临时 Map/Include 契约，覆盖 Interpolate 的 0/1/2 参数、Apply/Delete/Reset、源码身份及唯一可编辑标记。真实线路按实际存在的目标验证；空的行、事件和标记集合须一致，依赖实例的检查记为不适用。own-track-edit 还检查 Preview→Edit 合并，包括通过 `rand()` 选择源码文件的地图。
+plan、scene 和 own-track-edit 共用临时 Map/Include 契约，覆盖 Interpolate 的 0/1/2 参数、Apply/Delete/Reset、源码身份及唯一可编辑标记。真实线路按实际存在的目标验证，空的行、事件和标记集合须一致，缺少实例时相应检查记为不适用。own-track-edit 还检查 Preview→Edit 合并，包括通过 `rand()` 选择源码文件的地图。使用 `own-track-edit --route-only` 运行指定 Map 的编辑检查。
 
 `kme-cli.exe debug table-cache-bench` 使用 Edit 元数据、为工具栏提供纹理的 D3D11 设备，以及关闭 INI 持久化的 ImGui/ImPlot 上下文。每个样本测量一次冷缓存重建、10 万次热缓存调用的单次平均耗时和全部表格的一帧绘制，并核对行、单元格、身份、动态标题和宽度的指纹。源码字节及哈希在计时区间外检查。默认重复 5 次（范围 1–100），采样间距 25 m。结构模型查找输出 `PASS`、`FAIL` 或带原因的 `SKIP`。
 
@@ -926,7 +926,7 @@ PreTrain 的 `passTime` 接受未加引号的 `hh:mm:ss` 或有限秒数，允�
 
 ## 构建脚本、依赖与分发
 
-- 构建配置以 CMake 为准，批处理脚本负责 Windows 构建流程。
+- Debug 和 Release 的批处理入口通过 `cmake/build_profile.bat` 共用工具链设置、构建、输出检查和通知。各配置执行各自的测试程序检查。
 - 保留 `NINJA_EXE`、`VCPKG_ROOT` 和 `x64-mingw-dynamic` 回退。
 - 两个 EXE 与声明文件位于输出根目录，DLL 位于 `bin`，INI 位于 `settings`。
 - 分发清理保留 `komapedit.exe`、`kme-cli.exe`、`bin`、`settings`、`LICENSE`、`NOTICE` 与 `THIRD_PARTY_NOTICES.md`。

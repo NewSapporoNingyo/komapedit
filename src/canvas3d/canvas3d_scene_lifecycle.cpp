@@ -359,6 +359,7 @@ void Canvas3D::Impl::clear_scene() {
     scene_hover_highlight_batch.clear();
     clear_scene_focus_highlight();
     scene_stats_value = {};
+    reported_render_failures.clear();
     scene_model_worker_count_value.store(0);
     reset_scene_fps_counter();
 }
@@ -377,10 +378,12 @@ bool Canvas3D::Impl::reload_scene_models(std::string& error) {
         const auto& baseline = edit.baseline_instance;
         if (!edit.preview_model_key.empty()) {
             const auto key = scene_model_key_for_instance(baseline, scene_geometry_generation);
-            if (!replace_scene_placement_instance(edit.edit_id, baseline, key)) {
+            auto prepared = prepare_scene_placement(edit.edit_id, baseline, key);
+            if (!prepared) {
                 error = "could not restore the baseline PutBetween instance before model reload";
                 return false;
             }
+            publish_scene_placement(std::move(*prepared));
         }
         edit.completed = put_between_target_from_instance(edit.edit_id, baseline);
         edit.preview_model_key.clear();

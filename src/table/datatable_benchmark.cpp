@@ -348,9 +348,10 @@ int App::run_debug_headless_table_cache_benchmark(
         Microsoft::WRL::ComPtr<ID3D11Device> device;
         Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
         const char* driver = nullptr;
-        require_benchmark(create_headless_d3d_device(
-                              *device.GetAddressOf(), *context.GetAddressOf(), driver),
-                          "D3D11CreateDevice failed");
+        std::string device_error;
+        if (!create_headless_d3d_device(*device.GetAddressOf(), *context.GetAddressOf(), driver, device_error)) {
+            throw std::runtime_error(device_error);
+        }
         const HeadlessGuiContext gui;
         *out << "stage=context-ready\n";
         out->flush();

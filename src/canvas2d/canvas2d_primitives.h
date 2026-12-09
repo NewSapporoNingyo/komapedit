@@ -12,6 +12,9 @@
 
 #include "imgui.h"
 
+#include <algorithm>
+#include <cmath>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -39,13 +42,37 @@ ImU32 color_u32(const ImVec4& color);
 PlanScreenTransform make_plan_transform(const View2D& view, double model_angle,
                                         ImVec2 origin, ImVec2 size);
 
+inline double plan_polyline_distance_step(double scale) {
+    return 0.45 / std::max(std::abs(scale), 1e-9);
+}
+
+template<class Distance, class Append>
+void sample_plan_polyline(size_t first, size_t last, double minimum_step,
+                          Distance distance_at, Append append) {
+    double previous = -std::numeric_limits<double>::infinity();
+    for (size_t index = first; index < last; ++index) {
+        const double distance = distance_at(index);
+        if (index != first && index + 1 != last && distance - previous < minimum_step) continue;
+        append(index, distance);
+        previous = distance;
+    }
+}
+
+inline bool prefer_marker_hit(bool candidate_selected, double candidate_distance,
+                              bool current_selected, double current_distance, bool replace_tie) {
+    if (candidate_selected != current_selected) return candidate_selected;
+    return replace_tie ? candidate_distance <= current_distance : candidate_distance < current_distance;
+}
+
 void draw_polyline_range(ImDrawList* draw, const std::vector<TrackPoint>& points,
                          size_t first, size_t last,
                          const PlanScreenTransform& transform,
-                         ImVec2 origin, ImVec2 size, ImU32 color, float thickness);
+                         ImVec2 origin, ImVec2 size, ImU32 color, float thickness,
+                         bool sampled = false);
 void draw_polyline(ImDrawList* draw, const std::vector<TrackPoint>& points,
                    const PlanScreenTransform& transform,
-                   ImVec2 origin, ImVec2 size, ImU32 color, float thickness);
+                   ImVec2 origin, ImVec2 size, ImU32 color, float thickness,
+                   bool sampled = false);
 void draw_matrix_plan_polyline(ImDrawList* draw, const Matrix& points,
                                double distance_min, double distance_max,
                                const PlanScreenTransform& transform,

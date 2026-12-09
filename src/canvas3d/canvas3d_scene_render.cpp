@@ -127,7 +127,7 @@ void Canvas3D::Impl::bind_scene_instanced_mesh(ID3D11Buffer* vb, ID3D11Buffer* i
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 }
 
-void Canvas3D::Impl::draw_scene_mesh(ID3D11Buffer* vb, ID3D11Buffer* ib, ID3D11Buffer* instance_buffer,
+bool Canvas3D::Impl::draw_scene_mesh(ID3D11Buffer* vb, ID3D11Buffer* ib, ID3D11Buffer* instance_buffer,
                      const std::vector<MeshPart>& mesh_parts,
                      const std::vector<GpuMaterial>& mesh_materials,
                      UINT instance_count,
@@ -136,8 +136,6 @@ void Canvas3D::Impl::draw_scene_mesh(ID3D11Buffer* vb, ID3D11Buffer* ib, ID3D11B
                      bool mask_pass,
                      const SceneFogSample* fog) {
     KME_SCENE_PROFILE(Models);
-    if (!vb || !ib || !instance_buffer || instance_count == 0) return;
-
     bind_scene_instanced_mesh(vb, ib, instance_buffer);
     context->VSSetShader(scene_vertex_shader, nullptr, 0);
     const bool fog_active = !mask_pass && fog && fog->enabled && scene_fog_pixel_shader;
@@ -148,7 +146,9 @@ void Canvas3D::Impl::draw_scene_mesh(ID3D11Buffer* vb, ID3D11Buffer* ib, ID3D11B
 
     const float blend_factor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     if (!base_rasterizer) base_rasterizer = rasterizer_state;
+    bool drawn = false;
     for (const MeshPart& part : mesh_parts) {
+        if (part.index_count == 0) continue;
         const GpuMaterial* material = part.material_index < mesh_materials.size() ? &mesh_materials[part.material_index] : nullptr;
         const bool alpha_masked = scene_material_uses_alpha_mask(material);
         const bool translucent = scene_material_is_translucent(material);
@@ -179,6 +179,7 @@ void Canvas3D::Impl::draw_scene_mesh(ID3D11Buffer* vb, ID3D11Buffer* ib, ID3D11B
         ID3D11ShaderResourceView* texture = material && material->has_texture ? material->texture : nullptr;
         context->PSSetShaderResources(0, 1, &texture);
         context->DrawIndexedInstanced(part.index_count, instance_count, part.start_index, 0, 0);
+        drawn = true;
 #ifndef NDEBUG
         scene_frame_profiler.draw();
         if (fog_active) ++debug_scene_fog_draw_part_count;
@@ -189,18 +190,18 @@ void Canvas3D::Impl::draw_scene_mesh(ID3D11Buffer* vb, ID3D11Buffer* ib, ID3D11B
     context->RSSetState(base_rasterizer);
     context->OMSetDepthStencilState(scene_depth_state, 0);
     context->OMSetBlendState(nullptr, blend_factor, 0xffffffff);
+    return drawn;
 }
 
-void Canvas3D::Impl::draw_scene_model(SceneModelGpu& model,
+bool Canvas3D::Impl::draw_scene_model(SceneModelGpu& model,
                       const std::vector<SceneInstanceData>& instances,
                       const Mat4& view_proj,
-                      const SceneFogSample* fog) {
-    if (model.state != SceneModelGpu::State::Ready || instances.empty()) return;
-    std::string error;
+                      const SceneFogSample* fog, std::string& error) {
+    if (model.state != SceneModelGpu::State::Ready || instances.empty()) return false;
     if (!ensure_instance_buffer(model.instance_buffer, model.instance_capacity, instances, error)) {
-        return;
+        return false;
     }
-    draw_scene_mesh(model.vertex_buffer, model.index_buffer, model.instance_buffer,
+    return draw_scene_mesh(model.vertex_buffer, model.index_buffer, model.instance_buffer,
                     model.parts, model.materials, static_cast<UINT>(instances.size()),
                     view_proj, rasterizer_state, false, fog);
 }
@@ -543,11 +544,12 @@ void Canvas3D::Impl::draw_scene_track_chunk(SceneTrackChunkGpu& track,
     if (!ensure_instance_buffer(track.instance_buffer, track.instance_capacity, track_instance, error)) {
         return;
     }
-    draw_scene_mesh(track.vertex_buffer, track.index_buffer, track.instance_buffer,
-                    hide_draft_tracks ? track.parts_with_draft : track.parts,
-                    track.materials, 1, view_proj,
-                    track_rasterizer_state, false, fog);
-    ++scene_stats_value.drawn_track_chunk_count;
+    if (draw_scene_mesh(track.vertex_buffer, track.index_buffer, track.instance_buffer,
+                        hide_draft_tracks ? track.parts_with_draft : track.parts,
+                        track.materials, 1, view_proj,
+                        track_rasterizer_state, false, fog)) {
+        ++scene_stats_value.drawn_track_chunk_count;
+    }
 }
 
 bool Canvas3D::Impl::scene_object_index_valid(int object_index) const {
@@ -701,14 +703,25 @@ const std::string& Canvas3D::Impl::current_background_path() const {
     return next == scene_data.backgrounds.begin() ? empty : std::prev(next)->model_path;
 }
 
-void Canvas3D::Impl::draw_background_model(const Mat4& view_proj, const SceneFogSample* fog) {
+void Canvas3D::Impl::draw_background_model(const Mat4& view_proj, const SceneFogSample* fog,
+                                          std::string& error) {
     const std::string& path = current_background_path();
     if (path.empty()) return;
     auto it = scene_models.find(path);
     if (it == scene_models.end() || it->second.state != SceneModelGpu::State::Ready) return;
     Mat4 world = identity();
     std::vector<SceneInstanceData> instances{make_instance_data(world)};
-    draw_scene_model(it->second, instances, view_proj, fog);
+    draw_scene_model(it->second, instances, view_proj, fog, error);
+}
+
+void Canvas3D::Impl::report_render_failure(std::string_view stage, std::string_view resource,
+                                         const std::string& error) {
+    std::string key(stage);
+    key += '\n';
+    key += resource;
+    if (reported_render_failures.insert(std::move(key)).second) {
+        log_scene_worker_failure({"[warn]canvas3d_scene_render.cpp: ", stage, " ", resource, ": ", error});
+    }
 }
 
 double Canvas3D::Impl::effective_scene_window_forward_m() const {
@@ -753,18 +766,31 @@ bool Canvas3D::Impl::render_scene_preview_target(const SceneViewProjection& fram
     debug_scene_signature.value = 14695981039346656037ULL;
 #endif
     std::string error;
+    const auto report_failure = [&](std::string_view stage, std::string_view resource, bool core) {
+        if (error.empty()) return;
+        if (render_error) {
+            if (core && render_error->empty()) {
+                *render_error = std::string(stage) + " " + std::string(resource) + ": " + error;
+            }
+        } else {
+            report_render_failure(stage, resource, error);
+        }
+        error.clear();
+    };
+    if (render_error) render_error->clear();
     scene_hovered_object_index = -1;
     scene_hovered_marker_index = -1;
     scene_hovered_mileage.reset();
     scene_hover_highlight_batch.clear();
     if (!ensure_render_target(width, height, error) || !ensure_scene_pipeline(error)) {
-        if (render_error) *render_error = std::move(error);
+        report_failure("Scene render setup", {}, true);
         return false;
     }
     upload_pending_scene_models();
     apply_scene_put_between_preview_result();
     if (!scene_data.markers.empty() && !scene_marker_font_cache_current()) {
         build_scene_marker_chunks(error);
+        report_failure("Scene marker upload", {}, true);
     }
 
 #ifndef NDEBUG
@@ -796,7 +822,8 @@ bool Canvas3D::Impl::render_scene_preview_target(const SceneViewProjection& fram
     const Mat4 background_proj = perspective_fov_lh_reverse_z(
         frame_view.vertical_fov, frame_view.aspect, k_scene_background_near_z, k_scene_background_far_z);
     const Mat4 background_view_proj = multiply(frame_view.view, background_proj);
-    draw_background_model(background_view_proj, fog_ptr);
+    draw_background_model(background_view_proj, fog_ptr, error);
+    report_failure("Background draw", current_background_path(), true);
     context->ClearDepthStencilView(depth_dsv, D3D11_CLEAR_DEPTH, k_scene_depth_clear, 0);
 
     const double effective_window_forward_m = frame_view.window_forward_m;
@@ -859,10 +886,10 @@ bool Canvas3D::Impl::render_scene_preview_target(const SceneViewProjection& fram
     for (auto& kv : visible_instances) {
         auto model_it = scene_models.find(kv.first);
         if (model_it == scene_models.end()) continue;
-        draw_scene_model(model_it->second, kv.second, view_proj, fog_ptr);
-        if (model_it->second.state == SceneModelGpu::State::Ready) {
+        if (draw_scene_model(model_it->second, kv.second, view_proj, fog_ptr, error)) {
             scene_stats_value.drawn_instance_count += kv.second.size();
         }
+        report_failure("Scene model draw", kv.first, true);
     }
 #ifndef NDEBUG
     scene_frame_profiler.result.model_groups = visible_instances.size();
@@ -875,6 +902,7 @@ bool Canvas3D::Impl::render_scene_preview_target(const SceneViewProjection& fram
         begin_scene_pick_at_mouse(
             visible_instances, visible_object_instances, view_proj,
             width, height, mouse_local, error);
+    report_failure("Scene picking setup", {}, false);
     ID3D11RenderTargetView* scene_target = render_rtv;
     context->OMSetRenderTargets(1, &scene_target, depth_dsv);
     context->RSSetViewports(1, &viewport);
@@ -887,14 +915,17 @@ bool Canvas3D::Impl::render_scene_preview_target(const SceneViewProjection& fram
         if (draft && !scene_draft_track_chunk_ready[i]) {
             scene_draft_track_chunk_ready[i] = build_scene_track_chunk(
                 i, scene_draft_track_paths, scene_draft_tracks_ordered, scene_draft_track_chunks[i], error);
+            report_failure("Draft track upload", {}, true);
         }
         const bool draw_draft = draft && scene_draft_track_chunk_ready[i].value_or(false);
         draw_scene_track_chunk(scene_track_chunks[i], render_origin, view_proj,
                                track_instance, error, fog_ptr, draw_draft);
         if (draw_draft) draw_scene_track_chunk(scene_draft_track_chunks[i], render_origin, view_proj,
                                               track_instance, error, fog_ptr);
+        report_failure("Track draw", {}, true);
     }
     draw_scene_mileage_highlight(render_origin, view_proj, error);
+    report_failure("Mileage highlight draw", {}, false);
     ScenePickTarget picked_target;
     if (scene_pick_active) {
         KME_SCENE_PROFILE(Picking);
@@ -905,6 +936,7 @@ bool Canvas3D::Impl::render_scene_preview_target(const SceneViewProjection& fram
             visible_min, visible_max, render_origin, view_proj);
         picked_target = finish_scene_pick_at_mouse(
             width, height, mouse_local, error);
+        report_failure("Scene picking readback", {}, false);
         context->OMSetRenderTargets(1, &scene_target, depth_dsv);
         context->RSSetViewports(1, &viewport);
         context->OMSetDepthStencilState(scene_depth_state, 0);
@@ -975,18 +1007,15 @@ bool Canvas3D::Impl::render_scene_preview_target(const SceneViewProjection& fram
     ID3D11RenderTargetView* null_rtv = nullptr;
     context->OMSetRenderTargets(1, &null_rtv, nullptr);
     update_scene_fps_counter();
-    return true;
+    return !render_error || render_error->empty();
 }
 
-std::optional<Mat4> Canvas3D::Impl::render_model_preview_target(int width, int height,
-                                                               bool show_reference_grid,
-                                                               std::string* render_error) {
-    std::string error;
-    if (!ensure_render_target(width, height, error)) {
-        if (render_error) *render_error = std::move(error);
-        return std::nullopt;
-    }
-    const bool mesh_ready = has_model() && ensure_scene_mesh_pipeline(error);
+Canvas3D::Impl::ModelPreviewRenderResult Canvas3D::Impl::render_model_preview_target(
+    int width, int height, bool show_reference_grid) {
+    ModelPreviewRenderResult result;
+    const bool model = has_model();
+    if (!ensure_render_target(width, height, result.error) ||
+        (model && !ensure_scene_mesh_pipeline(result.error))) return result;
 
     const ImVec4 bg = clamp_theme_color(background_color_value);
     const float clear_color[4] = {bg.x, bg.y, bg.z, 1.0f};
@@ -994,8 +1023,7 @@ std::optional<Mat4> Canvas3D::Impl::render_model_preview_target(int width, int h
     context->ClearRenderTargetView(render_rtv, clear_color);
     context->ClearDepthStencilView(depth_dsv, D3D11_CLEAR_DEPTH, k_scene_depth_clear, 0);
 
-    std::optional<Mat4> reference_projection;
-    if (mesh_ready) {
+    if (model) {
         D3D11_VIEWPORT viewport = {};
         viewport.Width = static_cast<float>(width);
         viewport.Height = static_cast<float>(height);
@@ -1023,18 +1051,23 @@ std::optional<Mat4> Canvas3D::Impl::render_model_preview_target(int width, int h
         model_preview_instances[0] = make_instance_data(world);
         if (ensure_instance_buffer(model_preview_instance_buffer,
                                    model_preview_instance_capacity,
-                                   model_preview_instances, error)) {
-            draw_scene_mesh(vertex_buffer, index_buffer, model_preview_instance_buffer,
-                            parts, materials, 1, view_proj, rasterizer_state);
-            if (show_reference_grid && ensure_scene_marker_pipeline(error)) {
-                reference_projection = multiply(world, view_proj);
-                draw_model_preview_reference_grid(*reference_projection);
+                                   model_preview_instances, result.error)) {
+            if (!draw_scene_mesh(vertex_buffer, index_buffer, model_preview_instance_buffer,
+                                 parts, materials, 1, view_proj, rasterizer_state)) {
+                result.error = "Model preview contains no drawable mesh parts";
+            } else if (!show_reference_grid || ensure_scene_marker_pipeline(result.error)) {
+                result.state = ModelPreviewRenderResult::State::Drawn;
+                if (show_reference_grid) {
+                    result.reference_projection = multiply(world, view_proj);
+                    draw_model_preview_reference_grid(*result.reference_projection);
+                }
             }
         }
+    } else {
+        result.state = ModelPreviewRenderResult::State::Empty;
     }
 
     ID3D11RenderTargetView* null_rtv = nullptr;
     context->OMSetRenderTargets(1, &null_rtv, nullptr);
-    if (render_error) *render_error = std::move(error);
-    return reference_projection;
+    return result;
 }

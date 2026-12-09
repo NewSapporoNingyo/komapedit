@@ -7,6 +7,7 @@
 #include "maploader.h"
 #include "repeater_linkage.h"
 #include "../maploader_tasks.h"
+#include "../../shared/track_event_cursor.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -3229,7 +3230,38 @@ const KvSignalAspectRow* find_signal_aspect_key(const KvMapSnapshot& snapshot,
     return nullptr;
 }
 
+void linear_continue_cursor_contract() {
+    struct Value {
+        bool continuation;
+        size_t* visits;
+        bool is_continue() const {
+            ++*visits;
+            return continuation;
+        }
+    };
+    struct Event {
+        double distance;
+        std::string_view key;
+        Value value;
+    };
+    constexpr size_t run = 4096;
+    size_t visits = 0;
+    std::vector<Event> events;
+    events.reserve(run);
+    for (size_t index = 0; index < run; ++index) {
+        events.push_back({static_cast<double>(index), "radius", {index != 1, &visits}});
+    }
+    own_track_geometry::TrackPointer cursor(events, "radius");
+    cursor.seeknext();
+    check(cursor.last_value() == -1, "leading Continue preserves the initial value");
+    while (cursor.last() < static_cast<int>(run / 2)) cursor.seeknext();
+    own_track_geometry::TrackPointer restored(events, "radius", cursor.last(), cursor.last_value());
+    while (restored.next() >= 0) restored.seeknext();
+    check(restored.last_value() == 1 && visits == run, "Continue checkpoint restores the explicit origin in linear work");
+}
+
 int geometry_projection_contract() {
+    linear_continue_cursor_contract();
     auto write_map = [](TempFixture& fixture, std::string_view body) {
         std::ofstream map(fixture.map_path, std::ios::binary | std::ios::trunc);
         map << "BveTs Map 2.02:utf-8\n" << body;
@@ -13198,6 +13230,57 @@ void clear_diagnostics() {
     diagnostic_logs.clear();
 }
 
+void map_argument_dispatch_contract() {
+    TempFixture fixture;
+    {
+        std::ofstream map(fixture.map_path, std::ios::binary | std::ios::trunc);
+        map << "BveTs Map 2.02:utf-8\n"
+               "0;\n"
+               "Beacon[0].Put(1, 0); Beacon.Put(1, 0);\n"
+               "Irregularity[0].Change(1, 2, 3, 4, 5);\n"
+               "Legacy[0].Fog(100, 200, 0.1, 0.2);\n"
+               "Light[0].Ambient(0.1, 0.2); Light[0].Diffuse(0.1, 0.2);\n"
+               "Light[0].Direction(1);\n"
+               "Train['unused'].Add('train.txt', '0', 1);\n"
+               "Light.Ambient(0.1, 0.2, 0.3); Light.Diffuse(0.4, 0.5, 0.6); Light.Direction(1, 2);\n"
+               "Curve[0].SetGauge(); Curve.SetCenter(null); Curve.Gauge(1.067);\n"
+               "Section[0].SetSpeedLimit(); Section[0].Begin(0, 1); Section.BeginNew(0, 1);\n"
+               "Track['1'].Position(2, 0); Track['1'].X.Interpolate();\n"
+               "20; Beacon.Put(1, 0, 42); Irregularity.Change(1, 2, 3, 4, 5, 6);\n"
+               "Legacy.Fog(100, 200, 0.1, 0.2, 0.3);\n"
+               "100;\n";
+        check(static_cast<bool>(map), "map dispatch fixture write");
+    }
+    kv_set_log_callback(diagnostic_log_callback);
+    for (const auto profile : {KV_LOAD_PREVIEW, KV_LOAD_EDIT_METADATA}) {
+        clear_diagnostics();
+        MapHandle handle(kv_load_map_ex(fixture.path_utf8().c_str(), 25.0, profile));
+        KvMapSnapshot view{};
+        const bool loaded = handle.value &&
+            kv_get_map_snapshot(handle.value, KV_MAP_SNAPSHOT_VERSION, &view, sizeof(view));
+        check(loaded, "map dispatch fixture loads through trailing valid statements");
+        if (!loaded) continue;
+        check(view.beacon_count == 1 && view.beacons[0].send_data.number_value == 42 &&
+                  view.irregularity_count == 1 && view.legacy_fog_count == 1 &&
+                  view.light_ambient_count == 1 && view.light_diffuse_count == 1 &&
+                  view.light_direction_count == 1 && view.other_train_definition_count == 0,
+              "fixed handlers consume only complete real argument lists");
+        check(view.curve_count == 3 && view.curves[0].argument_count == 0 &&
+                  view.curves[0].radius.kind == KV_VALUE_NULL &&
+                  view.curves[1].argument_count == 1 && view.curves[1].radius.kind == KV_VALUE_NULL &&
+                  view.section_speed_limit_count == 1 && view.section_begin_count == 2 &&
+                  view.other_track_change_count == 2,
+              "compatibility slots keep their original shape and official keyed rows load");
+        check(diagnostics_contain("map.txt:3:") &&
+                  diagnostics_contain("Parameter count error") &&
+                  diagnostics_contain("An element key is not allowed") &&
+                  diagnostics_contain("Ignoring an element key retained for compatibility") &&
+                  diagnostics_contain("A null curve parameter is accepted for compatibility"),
+              "dispatch diagnostics distinguish malformed and compatible source with locations");
+    }
+    kv_set_log_callback(nullptr);
+}
+
 void light_contract() {
     kv_set_log_callback(diagnostic_log_callback);
     TempFixture fixture;
@@ -14033,6 +14116,7 @@ int main(int argc, char** argv) {
         snapshot_contract();
         signal_list_column_snapshot_contract();
         include_distance_scope_contract();
+        map_argument_dispatch_contract();
         light_contract();
         return failures == 0 ? 0 : 1;
     }

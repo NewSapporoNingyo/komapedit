@@ -107,7 +107,8 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
         LoadResult initial = load_map_worker(options.path, options.unit_distance,
             false, 0, 0, options.unit_distance, LoadModelOptions{true});
         require_benchmark(initial.ok, "input load failed: " + initial.error);
-        fs::path source_root = benchmark_path(options.path).parent_path().lexically_normal();
+        const fs::path input_map = benchmark_path(initial.model.file_structure.front().absolute_path);
+        fs::path source_root = input_map.parent_path();
         auto include_path = [&](const std::string& text) {
             if (text.empty()) return;
             const fs::path path = benchmark_path(text).lexically_normal();
@@ -122,7 +123,6 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
         }
         for (const auto& row : initial.model.structure_models) include_path(table_cell(row, "resolvedFilePath"));
         for (const auto& row : initial.model.sound_list) include_path(table_cell(row, "resolvedFilePath"));
-        protected_sources.emplace(options.path, benchmark_bytes(benchmark_path(options.path)));
         initial.handle.reset();
         *out << "copy_source_root=" << wide_to_utf8(source_root.wstring()) << "\n";
         out->flush();
@@ -138,6 +138,7 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
             app.cp_interval_ = options.unit_distance;
             app.rebuild_marker_overlay_cache();
             app.reset_marker_visibility();
+            const std::string map_source_path = app.model_.file_structure.front().absolute_path;
             std::map<std::string, std::string> disk_before;
             for (const auto& source : app.model_.edit_files) {
                 if (writable_root) require_benchmark(benchmark_contains(*writable_root, benchmark_path(source.file_path)),
@@ -258,8 +259,8 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
                     }
                     std::this_thread::sleep_until(start + period);
                 }
-                require_benchmark(published && benchmark_bytes(benchmark_path(map_path)) ==
-                    disk_before.at(map_path), "frame benchmark did not publish a memory edit");
+                require_benchmark(published && benchmark_bytes(benchmark_path(map_source_path)) ==
+                    disk_before.at(map_source_path), "frame benchmark did not publish a memory edit");
                 if (options.scene) {
                     require_benchmark(app.sync_scene_placement_edit_from_inspector() &&
                         app.scene_preview_canvas_->scene_placement_gizmo_mode() == GizmoMode::Rotate,
@@ -411,7 +412,7 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
         run(options.path, nullptr, 0);
         BenchmarkCopy copy(source_root);
         copy_root_used = copy.root();
-        const fs::path copied_map = copy.root() / benchmark_path(options.path).lexically_normal().lexically_relative(source_root);
+        const fs::path copied_map = copy.root() / input_map.lexically_relative(source_root);
         const std::string copied_path = wide_to_utf8(copied_map.wstring());
         *out << "copy_root=" << wide_to_utf8(copy.root().wstring()) << "\n";
         for (int iteration = 1; iteration <= options.repeat; ++iteration) {

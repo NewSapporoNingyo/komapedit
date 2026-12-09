@@ -7,6 +7,7 @@
 #include "canvas2d_alignment.h"
 #include "canvas2d_marker_cache.h"
 #include "canvas2d_primitives.h"
+#include "curve_radius_spans.h"
 #include "imgui_internal.h"
 
 #include <iterator>
@@ -178,27 +179,22 @@ AlignmentEditor::CurveSpans AlignmentEditor::build_spans(
         if (event.value.key == "radius") radius_events.push_back(&event);
     }
     CurveSpans spans;
-    double inherited_radius = 0.0;
-    for (std::size_t index = 0; index < radius_events.size(); ++index) {
-        const SourcedEvent& from = *radius_events[index];
-        const SourcedEvent* to = index + 1 < radius_events.size() ? radius_events[index + 1] : nullptr;
-        if (!from.value.value.is_continue()) inherited_radius = from.value.value.number;
-        const bool transition = to && !to->value.value.is_continue() &&
-            (to->value.flag == "i" || from.value.flag == "bt");
-        const SourcedEvent& owner = transition ? *to : from;
-        const double radius = transition ? owner.value.value.number : inherited_radius;
+    visit_curve_radius_spans(radius_events, route_end, [](const SourcedEvent& event) {
+        const auto& value = event.value;
+        return CurveRadiusEvent{value.distance, value.value.number, !value.value.is_continue(), value.flag};
+    }, [&](const CurveRadiusEvent& from, double end, double inherited_radius, double radius,
+           bool transition, const SourcedEvent& owner) {
         const auto draft = drafts.find(owner.edit_id);
         const bool retain_zero = draft != drafts.end() && draft->second.radius.has_value();
-        const double end = to ? to->value.distance : route_end;
-        if (from.value.distance >= end ||
+        if (from.distance >= end ||
             (radius == 0.0 && (!transition || inherited_radius == 0.0) && !retain_zero)) {
-            continue;
+            return;
         }
-        spans.items.push_back({from.value.distance, end, transition,
+        spans.items.push_back({from.distance, end, transition,
                                owner.editable_radius ? owner.edit_id : std::string{},
                                !transition || owner.editable_radius ? format_double(radius, 6) : std::string{}});
         if (!spans.items.back().label.empty()) spans.label_order.push_back(spans.items.size() - 1);
-    }
+    });
     std::stable_sort(spans.label_order.begin(), spans.label_order.end(), [&](std::size_t a, std::size_t b) {
         const auto& lhs = spans.items[a];
         const auto& rhs = spans.items[b];
@@ -814,8 +810,9 @@ bool AlignmentEditor::process_mouse(
         for (const auto& marker : markers) {
             const float distance = distance_squared(transform.plan_to_screen(marker.x, marker.y), mouse);
             const bool preferred = selection.matches(kind, marker.row_index);
-            if (distance > hit_radius * hit_radius || (selected && !preferred) ||
-                (preferred == selected && distance > nearest) || !target(marker.edit_id)) continue;
+            if (distance > hit_radius * hit_radius ||
+                !prefer_marker_hit(preferred, distance, selected, nearest, true) ||
+                !target(marker.edit_id)) continue;
             hovered = {kind, marker.row_index};
             id = marker.edit_id;
             nearest = distance;

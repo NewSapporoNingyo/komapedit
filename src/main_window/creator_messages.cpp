@@ -49,7 +49,7 @@ bool App::set_creator_message_draft(const std::string& edit_id,
     std::string error;
     auto metadata = resolve_inspector_target_metadata(handle_, edit_id, "creator.message", &error);
     if (!metadata) {
-        KME_ADD_LOG("[error]Creator message edit metadata unavailable: " + error);
+        KME_ADD_LOG(LogSeverity::Error, "Creator message edit metadata unavailable: " + error);
         return false;
     }
     auto existing = creator_message_drafts_.find(edit_id);
@@ -169,7 +169,7 @@ bool App::apply_creator_message_drafts() {
         std::string error;
         auto metadata = resolve_inspector_target_metadata(handle_, draft.edit_id, "creator.message", &error);
         if (!metadata) {
-            KME_ADD_LOG("[error]Creator message Apply target unavailable: " + error);
+            KME_ADD_LOG(LogSeverity::Error, "Creator message Apply target unavailable: " + error);
             return false;
         }
         MapElementPendingChange change;

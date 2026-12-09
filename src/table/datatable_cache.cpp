@@ -396,7 +396,7 @@ void App::ensure_table_cache() {
         const TableRow& row = model_.repeaters[segment.begin_source_index];
         CachedRepeaterRow cached;
         copy_table_row_metadata(row, cached);
-        cached.structure_keys = repeater_structure_keys(row);
+        cached.structure_keys = row.repeater_keys;
         cached.cells.resize(IM_ARRAYSIZE(k_repeater_columns));
         cached.invalid_track_key = is_invalid_track_key_row(row);
         cached.repeater_chain_begin_index = segment.chain_begin_index;

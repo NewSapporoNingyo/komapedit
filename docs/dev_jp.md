@@ -93,7 +93,7 @@ ctest --test-dir build --output-on-failure
 
 テスト実行ファイルとヘッドレス検証の実装は Debug でのみビルドします。`build_dev.bat` は `BUILD_TESTING` を有効化し、`build_release.bat` は無効化して出力先に古い `*_tests.exe` が残っていないか確認します。`kme-cli.exe debug` コマンドと PowerShell の CLI 契約テストは別途実行します。診断の契約テストには `tests/` 内の Git 管理対象外のローカルフィクスチャが必要なため、事前に確認してください。
 
-`build\bin\typed_snapshot_tests.exe slop` は、オブジェクトキーの式、疎な Section インデックス、有限の距離程、パッチプレビューの回帰テストを実行します。これらはスナップショット・編集の契約テストにも含まれます。
+`build\bin\typed_snapshot_tests.exe slop` はオブジェクトキー式、Section の疎なインデックス、Repeater/Section の不正項目の拒否、パッチプレビュー、有限の距離程を確認します。スナップショットと編集の契約もこれらのケースを対象とします。
 
 `build\bin\typed_snapshot_tests.exe patch-bench 7` は、100・1,000・10,000 件の決定的な更新を完全に dry run し、`plan.patch_sources` を計測します。各規模で 1 回ウォームアップした後、全サンプルと中央値・p95 を出力します。反復回数の既定値は 7、範囲は 5–50 です。このベンチマークは明示的に実行します。
 
@@ -171,7 +171,7 @@ foreach ($size in 16, 20, 24, 28, 32, 40, 48, 64, 80) {
 - **Scenario スナップショット**：`KvScenarioPathWeightRow` は相対パス、重み、明示的な重みの有無を保持します。v2 の `KvScenarioSnapshot` はソースハッシュと 8 項目の存在ビットを持ちます。`KvScenarioEditDocument`・`KvScenarioEditPathRow` は `kv_save_scenario_document()` の呼び出し中に有効な入力です。
 - **値とソース識別**：`KvValueKind`・`KvValue` は null、数値、文字列、continue を表します。`KvSourceFileRow`、`KvSourceSpanRow`、`KvStatementRow`、`KvElementRow`、`KvRowMetadata` は実ファイル、Include スタック、バイト・行・列の範囲、元の引数、解析順、安定した編集 ID を保持します。
 - **型付き行**：`KvTrack`、`KvStation*`、`KvStructure*`、`KvRepeater*`、`KvSignal*`、`KvSection*`、`KvSound*`、`KvOtherTrain*` と、曲線・勾配・速度制限・環境効果の POD が行の項目を定義します。可変長引数は `KvSpan` で共通の値配列を参照します。
-- **ルートスナップショット**：`KvMapSnapshot` は文字列アリーナ、値、型付き行配列、形状行列、ソース登録情報、機能ビット、内容・形状のリビジョンをまとめます。`KvSceneGeometrySnapshot` はシーン制御点と軌道行列を持ち、独立した無効化周期で管理します。
+- `KvMapSnapshot` は制御点、形状行列、文字列領域、型付きの行、ソース情報、機能ビット、内容・形状リビジョンを保持します。`KvSceneGeometrySnapshot` はシーンの軌道形状を保持し、独立した無効化の周期を持ちます。
 - **編集プロトコル**：`KvEditField`・`KvEditTargetSnapshot` は編集可能な項目、`KvEditOperation`・`KvEditChange`・`KvEditBatch` は挿入・更新・削除要求を表します。距離程解決、パッチプレビュー、保存済みファイル・行、`KvEditReportSnapshot` は検証・保存結果を表します。要求とスナップショットは公開ヘッダーに従ってバージョン・構造体サイズを確認し、項目変更時は EXE/DLL を同時に更新します。
 
 #### `include/model_loader.h`
@@ -272,7 +272,7 @@ Map の式は `as_number()` でオペランドを変換します。数値編集�
 - **字句解析と文のループ**：`Parser::parse()` がファイルを処理し、`eof()`、`peek()`、`skip()`、`accept()`、`expect()` が空白・コメント・区切りを扱います。診断に位置を保持し、`finish_statement()`・`synchronize_statement()` で次の文から処理を再開します。
 - **オブジェクト・関数・式**：`parse_label()`、`parse_variable_name()`、`parse_map_object()`、`parse_map_function()`、`parse_map_args()` が `MapObject`・`MapFunction` を構築します。`parse_expression()`、`parse_prefix()`、`parse_primary()`、`apply_binary()`、`call_function()` が優先順位、変数、文字列、数値、対応する数学関数を実装します。
 - **Include**：`include_path_is_simple_string()` はプレビュー用パスを確認します。`make_child_seed()` は通常変数と Include 識別を継承し、子の距離程を 0、距離式を空で開始します。`parse_include_context()` は並列解析に対応し、`queue_include()`・`flush_pending_includes()` はソース・診断・イベント・変数書き込みを元の順序で結合します。親の距離程を維持し、変数依存が古くなった場合は再解析します。乱数器はプロセスセッションの seed、ソースパス、字句上の Include 順から生成し、再解析でも予約時の seed を維持します。これにより、Preview/Edit 読み込みと作業コピー再解析で、変更していない `rand()` 呼び出しを再現します。
-- **構文検証と振り分け**：`method_rules()` は引数個数・null 規則、`object_path()`・`validate_statement()` は一般構文を検証し、`dispatch()` が種類別ハンドラーへ渡します。`record_deferred_semantics()` はリスト読み込み後に検証するキーを記録します。
+- `method_rules()` はメソッドごとのキーと引数の形を定義します。`validate_statement()` はハンドラーが使うビューを作り、維持する旧形式にはソース位置付きの警告を出します。`record_deferred_semantics()` はリストを読み込んだ後に検証するキーを記録します。Include の処理はルートの読み取り専用ソース上書きを共有します。
 - `dispatch_curve()`、`dispatch_gradient()`、`dispatch_legacy()` は曲線・勾配・旧形式のイベントを記録します。`dispatch_track()` は型付きの他軌道変更を記録し、`other_track_geometry::statement_events()` で位置、補間、軌間、中心、カントのイベントに展開します。
 - **リソースリスト**：`load_resource_list()` と `record_resource_list_load()` は Load の式、評価済みパス、ソース識別を保持します。`parse_station_list()`、`parse_structure_list()`、`parse_signal_aspect_list()`、`parse_sound_list()` は実ファイルの行を型付き編集レコードに変換します。`parse_other_train_file()` は他列車ファイルを読み込みます。
 - **マップ要素の振り分け**：`dispatch_station/speedlimit/section/signal/beacon/pretrain/structure/sound/train/repeater/irregularity/background/adhesion/cab_illuminance/fog/draw_distance()` と 3 種類の noise ハンドラーがメソッド形式を確認し、引数を読んで行を追加します。`add_other_train_definition()` は Train 定義を登録します。
@@ -291,7 +291,7 @@ Map の式は `as_number()` でオペランドを変換します。数値編集�
 
 - **自軌道生成**：`sort_unique()` と `append_arange()` はイベント点と一定間隔の点を統合します。`generate_owntrack()` は距離程、XYZ、向き、半径、勾配、カントなどの列を出力し、`generate_curveradius()` は半径図のデータを作ります。
 - `build_othertrack_buffer()` は解析済みの他軌道イベントを変換して `other_track_geometry::sample()` に渡し、自軌道に沿った行列と有効性データを生成します。共通サンプラーは `relative_position()` で曲線に対する相対オフセットを計算し、`track_event_cursor.h` の `CantProcessor` でカントの遷移を処理します。
-- **座標移動と配置**：`relocate()` は形状を安定した局所座標へ平行移動します。`build_structure_put_buffer()` は距離程でサンプリングした配置用変換を提供します。
+- `relocate()` は解析済みの軌道イベントを並べ替え、他軌道の範囲を更新します。共通の形状サンプラーが座標と投影を計算します。`build_structure_put_buffer()` は距離程でサンプリングした配置用変換を作成します。
 - **適応的なシーン制御点**：角度・行列ヘルパーと `build_scene_adaptive_controlpoints()` は、イベント、モデルの span、曲率、勾配、指定範囲に応じた密度で制御点を作ります。
 #### `src/maploader/maploader_identity.cpp`
 
@@ -312,21 +312,21 @@ Map の式は `as_number()` でオペランドを変換します。数値編集�
 - `changed_field()` と数値・文字列・値・軌道キーの読み取り関数は、スナップショットに `MapEditChange` を重ね、不正な数値や必須値の欠落を拒否します。
 - `write_structure_model()`、`write_sound_list()`、`write_structure_put()`、`write_structure_between()`、`write_station_put/list()`、`write_signal_aspect/put()`、`write_repeater()` と、地上子・サウンド・noise・背景・粘着・霧の `write_*` が、種類ごとに維持・変更すべき項目を定めます。
 - `write_curve()`、`write_gradient()`、`write_other_track_change()` はメソッド、引数個数、対応関係を保持します。`write_section_row()` は可変長の値一覧を扱い、`reject_unknown_target_fields()` は未宣言の項目を拒否します。
-- `build_semantic_map_snapshot()` は保護対象を走査し、編集 ID と意味表現の対応、マップ・環境のフィンガープリントを作ります。`expected_target_semantic()` は更新・削除の期待値、`FakeInsertSnapshotState`、`insert_semantic_container()`、`expected_insert_semantic()` は挿入の期待値を作ります。
+- `build_semantic_map_snapshot()` は保護対象を走査し、編集 ID と意味表現の対応、マップ・環境のフィンガープリントを作ります。`expected_target_semantic()` は更新・削除の期待値、`FakeInsertSnapshotState`、`editable_row_semantic_container()`、`expected_insert_semantic()` は挿入の期待値を作ります。
 
 #### `src/maploader/maploader_edits.cpp`
 
-- `copy_utf8_view()` と `copy_edit_batch()` はポインターと長さ、操作、重複項目を検証し、対応するオプションビットと呼び出し中のデータを `MapEditChange` に取り込みます。
+- `copy_utf8_view()` と `copy_edit_batch()` は呼び出し中のビュー、操作、項目名を検証して `MapEditChange` にコピーします。`KvEditChange.flags` は環境の不一致と Repeater 変更点の確認ビットを保持します。
 - **パッチ位置**：`load_source_patch()` が作業コピーを読み、`source_range_in_text()`、`safe_statement_removal_range()`、プレビューヘルパーが、隣接するコメント・文を保って `SourceSpan` を UTF-8 テキスト範囲へ変換します。
-- **距離式**：走査処理は定義済みの `distance`、最上位の加減算、安全に変更できる数値項を識別します。`find_safe_numeric_distance_addend()`、`apply_delta_to_distance_addend()`、`adjust_distance_expression_by_delta()` は変数式を保ち、可能なら定数だけを変更します。それ以外は距離程解決を要求します。
+- `suggested_distance_expression_for_target()` は元の式を保ち、安全に変更できる数値項を調整するか差分を追加します。定義済みの `distance` を参照する式では手動の距離程解決を使います。
 - **引数と CSV**：BVE 引数の分割・引用、数値・省略値・値・キーのヘルパーは未変更の生引数を保持します。CSV 解析、等価性検証、`build_editable_csv_list_statement()` は区切り、末尾フィールド、文字コードでの表現可能性を維持します。
 - **文の生成**：`build_structure_model/sound_list/station_list/signal_aspect_statement()` はリスト行、`build_station_put/structure_put/signal_put/repeater_statement()` は明示的なメソッド・引数形式の変換を扱います。Structure/Repeater の通常形とオフセットなし形式の相互変換も含みます。他の `build_*` は曲線、勾配、他軌道、Section、速度制限、地上子、サウンド・noise、効果を、メソッドと引数形式を維持して生成します。
 - **対象と対象スナップショット**は MapContext が最初の検索時に構築する索引を使用します。編集 ID ごとに型付きの行または文の位置を保持します。`build_edit_target_snapshot()` は項目、元の値、生引数、制約、`sourceHash`、`expectedSourceHash` を返します。
-- **挿入検証**：`validate_insert_field_names()`、`validate_insert_method()`、`validate_insert_change()` は行種別、メソッド、構造化項目を確認し、`build_insert_statement()` が通常の BVE 文を生成します。
+- `validate_insert_field_names()`、`validated_insert_method()`、`validate_insert_change()` は行種別、メソッド、構造化された項目を検証します。メソッドを省略した場合は `insert_method_or_default()` が選びます。`build_insert_statement()` は通常の BVE 文を生成します。
 - **距離程区間の配置計画**：`DistanceSectionAnalysis/PlanningIndex` は実ファイル、Include 呼び出し、距離程区間を索引化し、先頭ブロック、隙間、最終ブロック、EOF への配置を計画します。明確な最終区間内の移動はその方向へ延長できます。挿入は既存の一意な位置を優先し、曖昧な場合は候補をユーザーに示します。候補絞り込みは変数・実ファイル出現単位の検証を共有し、選択後は適用・書き込み前に完全な意味検証を行います。
-- **レポートとトランザクション書き込み**：`build_edit_report_snapshot()` はパッチ・解決・保存結果を ABI に展開します。ハッシュ・一時ファイルのヘルパーは対象と同じディレクトリに準備用ファイルを作ります。`replace_files_transactionally()` は段階的に置換し、失敗時に戻します。`TransactionalWriteError` は元のエラーとロールバックのエラーを保持します。
+- `build_edit_report_snapshot()` はパッチ、位置解決、コミットの情報を公開します。`replace_files_transactionally()` はファイルを一時保存して置換し、失敗時にロールバックします。`TransactionalWriteError` は元のエラーと利用可能なロールバックの詳細を一つのメッセージで報告し、完了状態を記録します。
 - **完全な意味検証**：`parse_report_candidate()` はパッチ上書きで再解析します。`validate_non_target_derived_state()`、`own_track_transition_state()`、`validate_edit_report()` は非対象要素、最終変数束縛、停車場の所有関係、移行区間の対応、各対象の期待する意味を比較します。有効な編集では、最終的な現在の `distance` は変わり得ます。
-- **バッチ処理**：`build_edit_report()` は対象の準備、実ファイルのコンテキスト・対象距離程のグループ化、境界解決、更新・削除・挿入の生成、重複検証、再解析、意味検証を行います。dry run、メモリ適用、直接適用で共有します。
+- `plan_staged_edit_batch()` はリソースリストの Load 変更を候補に適用した後、残りの変更を再生します。`build_edit_report()` は `plan_source_patches()` で物理ファイル上の対象と距離程の境界を決めます。`apply_source_patches()` は重複を検査して書き込み用のバイト列を作ります。その後、候補を再解析して検証します。Save は検証済みの作業コピーを確定します。
 - **作業コピーと保存**：`apply_patched_files_to_overrides()`、`reparse_context_with_overrides()`、`apply_edit_report_to_memory()` はディスク基準を保って上書きを更新します。`reset_memory_edits()` はディスク状態に戻し、`populate_committed_edit_state()` は保存済みの識別情報を記録します。`commit_memory_edits()` は全上書きを再検証し、トランザクションで書き込みます。
 
 #### `src/maploader/maploader.cpp`
@@ -344,7 +344,7 @@ Map の式は `as_number()` でオペランドを変換します。数値編集�
 - `probe_bve_file_kind()` は先頭を読み、Map・Scenario・Unknown を判別します。読めないファイルは Unknown とし、通常の読み込み経路で詳細エラーを報告します。
 - `load_scenario_document()` は宣言された文字コードで `BveTs Scenario 2.00` を解析し、`#`・`;` コメントと、重複項目の後勝ちを扱います。公式 8 項目、ソースハッシュ・存在ビット、ソース基準の Route/Vehicle パス、重み、その明示状態を保持します。Vehicle 値が完全に空の場合は警告を出し、候補 0 件と存在ビットを保持して、有効な Route マップの読み込みを続けます。
 - `save_scenario_document()` はディスクを読み直し、期待するソースハッシュを確認します。候補数が同じなら最後に有効な項目の各候補に最小限の修正を加えます。件数が変わる場合はその項目の候補値全体を書き換えます。候補には予約構文文字を含まない空でないパスと、有限の正の重みが必要です。既存の Route には候補を最低 1 件残します。Vehicle は 0 件以上を受け付け、候補のある下書きから欠けている項目を作成し、候補 0 件なら既存の値を空にします。完全再解析後に共通のトランザクション書き戻しを行います。
-- `resolve_scenario_route_candidates()` は解析済み Scenario を再利用し、そのディレクトリを基準に Route パスを解決して参照先の存在を確認します。スナップショットの読み込みでは宣言されたデータを保持します。
+- Scenario を開くと、一つのスナップショットからプレビューと順序付きの Route 候補を作ります。各 Route を Scenario からの相対パスとして解決し、すべて通常のファイルであることを確認します。`kv_resolve_scenario_routes()` は外部向けの候補取得を提供します。
 
 #### `src/maploader/diagnostics.h` と `src/maploader/diagnostics.cpp`
 
@@ -378,8 +378,8 @@ Map の式は `as_number()` でオペランドを変換します。数値編集�
 
 #### `src/main_window/maploader_runtime.cpp`
 
-- `KME_MAPLOADER_FUNCTIONS` はシンボル一覧です。`MaploaderRuntime` は `runtime_paths::dll_path()` から `maploader.dll` を読み、唯一の読み込み入口 `kv_load_map_ex()` を含む全関数を解決して、`kv_api_version()==KV_MAPLOADER_API_VERSION` を確認します。失敗時には Win32 エラー文字列も含めます。
-- グローバルの `kv_*` 関数は `MaploaderRuntime::available()` で DLL を確認し、解決済みの関数を呼び出します。失敗は既存の last-error API で報告します。
+- `KME_MAPLOADER_FUNCTIONS` は必須シンボルの一覧です。`MaploaderRuntime` は `runtime_paths::dll_path()` から `maploader.dll` を読み込み、ABI バージョンの一致を確認します。診断では Win32 の読み込みエラー、欠けているシンボル、またはバージョン不一致を表示します。
+- グローバルの `kv_*` ラッパーは最後のエラーを取得する API でバインド障害を報告します。DLL が返した有効なハンドル、文字列、スナップショットは対応するバインド済み関数で解放します。
 
 #### `src/main_window/runtime_paths.h` と `src/main_window/runtime_paths.cpp`
 
@@ -402,7 +402,7 @@ Map の式は `as_number()` でオペランドを変換します。数値編集�
 - `gui_common_utils.cpp` はフォント、テーマ・ログ色、文字コード変換、数値書式、パス、距離程ジャンプを集約します。`background_image.cpp` は WIC デコード、背景テクスチャ再構築、履歴への背景保存を担当します。
 - `toolbar_icons.cpp` は共通アイコンボタンの DPI に合わせたサイズ調整と描画、および埋め込みテクスチャの WIC/D3D11 キャッシュを担当します。
 - `map_snapshot_hydration.cpp` は型付きスナップショットから `MapModel`、行メタデータ、Station 編集 ID、速度制限キャッシュ、移行区間の対応を構築し、読み込みと保存の両方で使う Scenario スナップショットのコピーも担当します。`map_load_pipeline.cpp` は Map/Scenario 判別、Scenario 下書き基準、Route 候補、非同期マップ読み込み、入口の履歴、結果適用、メタデータ結合、読み込み計時、形状再生成を扱います。
-- `map_edit_queue.cpp` は型付き編集、元に戻す、やり直す、すべて元に戻す、保存を順番に処理します。`edit_ledger.cpp` はワーカーの結果を準備し、作業コピーとビューに反映します。`distance_resolution_workflow.cpp` はキューに入った編集トランザクションのソース境界の選択を扱います。
+- `map_edit_queue.cpp` は型付き編集、元に戻す、やり直す、すべて元に戻す、保存を順番に処理します。`edit_ledger.cpp` はワーカーの結果を準備し、作業コピーとビューに反映します。線形の更新では、候補の駅座標とジャンプ一覧を軌道形状と同時に反映します。`distance_resolution_workflow.cpp` はキューに入った編集トランザクションのソース境界の選択を扱います。
 - `edit_benchmark.cpp` は独立した Debug 編集ベンチマークです。実入力をバイト単位で保護してメモリ内 Apply/Delete/Revert を測り、Save は相対依存関係を保った通常ファイルのコピーを専用一時ディレクトリで使います。更新の集約、ロールバック、段階別計時の契約も確認します。
 - `element_inspector_data.cpp` は Inspector の開始・対象移動、項目・シーン編集データ、Apply を管理します。`element_inspector_render.cpp` は項目と可変長の Repeater/Section 入力を描画し、オプションの挿入引数の有効状態を正規化します。
 - `editable_list_drafts.cpp` はリソースリスト下書き、`new_element_wizard.cpp` はテンプレート、要素追加、構造化挿入、新規ファイルウィザードの状態・描画を担当します。`headless_entrypoints.cpp` は実際の App 操作経路を使い、要素追加、リスト置換・挿入、新規ファイル、Scenario 作成を検証します。
@@ -438,7 +438,7 @@ Map の式は `as_number()` でオペランドを変換します。数値編集�
 
 #### `src/canvas2d/canvas2D.cpp`
 
-- `nearest_own_index()`、`sample_matrix_track_point()`、`track_info_at()`、`speed_at()`、`curve_sections()` は計測やオーバーレイに使う値をサンプリングします。`current_plan_data()` は自軌道のサンプル、停車場、速度制限、マーカーを形状と表示設定別にキャッシュします。`fit_plan_view()` はキャッシュした範囲に表示中の他軌道と Repeater の端点・ブロックの角を加え、その長辺の 5% を四辺の余白とします。縦断面データも構築と取得を分けます。
+- `nearest_own_index()`、`track_info_at()`、`speed_at()`、`build_plan_curve_sections()` は計測やオーバーレイに使う値をサンプリングします。`current_plan_data()` は自軌道のサンプル、停車場、速度制限、マーカーを形状と表示設定別にキャッシュします。`fit_plan_view()` はキャッシュした範囲に表示中の他軌道と Repeater の端点・ブロックの角を加え、その長辺の 5% を四辺の余白とします。縦断面データも構築と取得を分けます。
 - **操作と描画**：計測、フォーカス、座標変換、`jump_to_distance()` は位置移動を共有します。`render_plan_canvas()` はマウス・タッチ、可視距離程の計算、背景・グリッド・軌道・Repeater・停車場・マーカー・ラベル・3D 位置・フォーカスの描画をまとめます。
 
 #### `src/canvas2d/canvas2d_alignment.cpp` と `src/shared/own_track_geometry.cpp`
@@ -457,7 +457,7 @@ Map の式は `as_number()` でオペランドを変換します。数値編集�
 
 #### `src/canvas2d/canvas2d_marker_cache.h` と `src/canvas2d/canvas2d_marker_cache.cpp`
 
-- 行・サンプル・下限・上限の関数で自軌道・他軌道行列を距離程から取得し、局所オフセットでマーカーを配置します。Repeater の LOD、境界、チャンク構築が連続ストラクチャーの表示範囲を定めます。
+- 行・サンプル・下限・上限の関数で自軌道・他軌道行列を距離程から取得し、局所オフセットでマーカーを配置します。Repeater の LOD、境界、チャンク構築が連続ストラクチャーの表示範囲を定めます。 `sample_matrix_track_point()` が平面図ナビゲーションのための位置をサンプリングします。
 - `rebuild_speed_limit_marker_overlay_cache()` と `rebuild_marker_overlay_cache()` は、編集 ID、ソース行、軌道位置から平面マーカー、Repeater 区間、他列車経路を作ります。キャッシュと無効化は `App` が所有します。 表示配列のサイズは `table_navigation.cpp` が管理します。
 
 #### `src/canvas2d/canvas2d_interaction.h` と `src/canvas2d/canvas2d_interaction.cpp`
@@ -478,7 +478,7 @@ Map の式は `as_number()` でオペランドを変換します。数値編集�
 
 - ヘルパーはベクトル曲線、タイトル・単位、軸端のマスク、左右の半径符号、下端基準ラベル、縦断面マーカーを描きます。RAII クラスは ImPlot の全体表示ボタンとホイール拡大縮小を一時的に変更します。
 - タッチ拡大縮小は `TouchFrame` を X・XY 軸の範囲へ変換し、`preserved_plot_span()` でデータが空または再構築中でも適切な幅を保ちます。
-- `render_profile_plot()` は距離程・標高、勾配の塗り・ラベル、停車場、速度制限、編集用の曲線・勾配マーカーを描画し、共通フォーカス、ダブルクリック計測、ホバー、右クリック操作を扱います。
+- `render_profile_plot()` は距離程と標高、勾配の注記、停車場、編集用マーカーを描画します。フォーカス、ダブルクリック計測、ホバー、右クリック操作を共有します。
 - `render_radius_plot()` は左右を分けた距離程・曲線半径を描き、移行区間マーカーの対応を共有します。`render_plots()` は現在の 2D モードに応じて領域を配分し、キャッシュ済み `ProfileData` を使います。
 
 ### 3D 描画とシーン構築
@@ -547,10 +547,10 @@ FPS はシーン描画の呼び出し頻度です。`canvas3d_scene_ui.cpp` は 
 
 | モジュール | 役割 |
 | --- | --- |
-| `datatable.cpp` | 共通セル・数値変換、基本 UI ヘルパー、シーン軌道キーの意味情報 |
+| `datatable.cpp` | 共通テーブルウィンドウ、セルメニューと折り返し、`TableFindState` のテキスト検索、セル変換、シーン軌道キーの注記 |
 | `datatable_internal.h` | 非公開のインライン列定義、内部操作・ビュー・ヘルパー宣言。ウィンドウ、キャッシュ構築、専用テンプレートは各 `.cpp` が担当 |
 | `datatable_cache.cpp` | `TableUiCache` 全体の構築、動的な Section/Signal 列、Repeater 表示行の統合、列幅計測、実行時の速度制限キャッシュ更新 |
-| `datatable_find.cpp` | 大文字・小文字を区別しない検索・リセット・結果移動、未使用キー検索、Structure/Signal/Sound 用 App 検索 API |
+| `datatable_find.cpp` | 未使用キーの検索と Structure、Signal、Sound 専用検索 API |
 | `datatable_resource_lists.cpp` | Station.Put 画面、共通の編集リスト描画と、Station・Structure モデル・Signal 現示・Sound・Sound3D のリソース画面 |
 | `datatable_route_tables.cpp` | 他軌道、Structure、他列車、Repeater、Signal.Put、Section、変数の画面 |
 | `datatable_effect_tables.cpp` | Beacon、Irregularity、サウンド・noise、Background、Adhesion、CabIlluminance、Fog、Lighting、DrawDistance、SpeedLimit の画面 |
@@ -563,7 +563,7 @@ FPS はシーン描画の呼び出し頻度です。`canvas3d_scene_ui.cpp` は 
 #### `src/table/table_navigation.cpp`
 
 - `invalidate_table_cache()` はリビジョンと派生行を消去し、`reset_marker_visibility()`・`sync_marker_visibility_sizes()` は 2D 表示フラグをモデルの行数に合わせます。
-- Structure・Repeater・Signal の `locate_*_on_plan/in_list/in_scene_preview()` は、平面フォーカス、テーブル強調・表示、Canvas3D ジャンプを更新します。Repeater は End と変化点の境界も扱います。
+- Structure、Repeater、Signal のナビゲーション関数はテーブル、平面図、シーンで対象を探して強調します。Repeater の End と変更点はリンク情報とキャッシュで対応付けます。削除メニューは `datatable_route_tables.cpp` が担当します。
 - `standard_marker_navigation()` は各標準マーカーを平面図キャッシュ、表示設定、一覧画面、フォーカス、スクロール、強調表示に対応付けます。`None` と `Count` の間の各種類に定義が一つあることをコンパイル時に検証します。平面図、テーブル、シーンがこの対応を共有します。
 - 他列車の停止位置へ移動すると、対応グループと停止行を開きます。`can_locate_scene_preview_row()` はシーンの準備完了を確認し、テーブルと Repeater のプロパティが共有します。
 
@@ -579,12 +579,12 @@ FPS はシーン描画の呼び出し頻度です。`canvas3d_scene_ui.cpp` は 
 Headless の共通処理は COM、描画コンテキスト、出力、計測、型付きスナップショットを管理します。表ベンチマークには Map のパスが必要です。Map と Scenario の書き戻し確認には一時コピーを使用し、各テストでフィクスチャーを作ります。
 
 - **共通処理とオプション**：COM RAII、UTF パス、出力ファイル、統計、ハッシュ、スナップショット行列の要約、ログ収集で決定的な出力を作ります。各モードの引数も解析します。編集計測は `edit_benchmark.cpp`、テーブル計測は `src/table/datatable_benchmark.cpp` に分離しています。
-- **読み込み・形状・シーン**：Map 読み込みはスナップショット構造と行列、Scenario は v2 スナップショット、往復編集、候補選択、解決したマップを検証します。平面・シーン計測はキャッシュ構築を繰り返して段階時間・件数・ハッシュを出し、カメラ転送は再構築前後の姿勢、シーン検証はピクセルと霧の状態を確認します。
-- **`typed_edit_headless`**：`Field/Change/Batch/Report` は公開編集 ABI の RAII ラッパーです。文字列ビューの寿命、dry run・apply・commit レポートのコピー、失敗情報を管理します。
+- Map の読み込みでは型付きスナップショットの取得を確認し、行列の寸法、有限値、ハッシュを報告します。Scenario では v2 スナップショット、選択された Route、編集の往復を確認します。カメラ移動は一度シーンを作り、初期姿勢とジャンプ後の姿勢を比較します。シーンの計測と描画の契約はキャッシュ、時間、ピクセル、霧の情報を報告します。
+- `typed_edit_headless::Field`、`Change`、`Report` は通常のデータを保持します。`Batch` は呼び出し中の ABI ビューが参照する文字列を所有します。ヘルパーは有効期間内に dry run、Apply、コミットの結果をコピーします。
 - **距離程・自軌道・他軌道バッチ**：`distance_batch_headless` はハンドル、対象、境界選択、レポートで複数ファイル・Include・変数のケースを実行します。自軌道・他軌道はメソッドと引数形式、Apply/Reset/Commit、形状変化を確認します。
 - **リストと関連編集**：`station_list_edit_headless` は指定マップでクリア、並べ替え、削除、文字コードを検証します。`repeater_batch_headless` は連動する十件の距離程編集を検証します。`section_edit_batch_headless` は可変引数、null、式を確認します。
 - `repeater_key_edit_headless` と `other_track_key_edit_headless` は一括変更、行の不足、競合、Apply、Reset を検証します。
-- **挿入とソース位置**：挿入モードはテンプレートと距離程ブロックを確認します。typed edit 契約は未知のフィールドが拒否されることを確認します。位置・往復編集モードは実ファイル、Include スタック、行・列・範囲、安定 ID、保存・再読込後の整合を確認します。
+- 挿入モードはテンプレートと距離程ブロックを確認します。source-anchor と roundtrip は物理ファイル上の位置、編集対象、再読み込みを検査します。型付き編集の契約は未宣言項目と Include スタックのケースを扱います。
 - **UI と永続化**：検索は大文字小文字、完全一致、結果移動、未使用状態を、タッチは合成入力でタップ・長押し・スクロール・ピンチ・消費を検証します。設定保存は一時ディレクトリで正規書式、不正値の既定動作、読み込み後のファイルバイト列、History の境界を確認します。各入口は PASS/FAIL を出力します。
 
 #### `src/main_window/edit_benchmark.cpp`
@@ -642,7 +642,7 @@ App / MapModel
 
 ### 解析・形状・元のソース形式の維持
 
-BVE Map 2.0 以降、既存の旧形式、Include、変数、定義済み `distance`、数学関数、コメント、UTF-8/BOM、UTF-16LE/BE、CP932/Shift_JIS を扱います。解析とプリセットには公式の一般的な BVE 構文を使います。
+BVE Map 2.0 以降、既存の旧形式、Include、変数、定義済み `distance`、数学関数、コメント、UTF-8/BOM、BOM 付き UTF-16LE/BE、CP932/Shift_JIS を扱います。解析とプリセットには公式の一般的な BVE 構文を使います。
 
 各 Map コンテキストは距離程 0 と、そのファイル固有の距離式から始めます。Include は通常変数とソース識別を継承し、結合時は親の距離程・式を保持して子のイベント・制御点・変数書き込みを取り込みます。並列の事前解析結果は変数依存を検証し、必要に応じて再解析します。
 
@@ -655,9 +655,9 @@ AI ツールで BVE の Map・リスト・Scenario の読み込み、検証、�
 `scenario_route.cpp/.h` が次の処理を管理します。
 
 - **読み込み・表示**：種別、`BveTs Scenario 2.00` ヘッダー、宣言文字コード、`#`・`;` コメントを処理し、公式 8 項目の最後の出現、相対パス、重み、ソースハッシュ、存在ビットを保持します。Route 項目や参照先がない Scenario も表示できます。
-- マップを開くときは、`kv_resolve_scenario_routes()` が Route 候補と参照先ファイルを確認し、マップローダーに検証を引き継ぎます。Vehicle はプレビューに使います。Vehicle 値が完全に空の場合は警告を出し、有効な Route マップの読み込みを続けます。Route の解決やマップの読み込みに失敗した場合は、GUI が Scenario のプレビューを保持します。
+- GUI はプレビューと同じスナップショットから Route 候補を解決します。参照先がすべて通常のファイルであることを確認してから、選択したマップを読み込みます。Vehicle はプレビューに表示します。Vehicle 項目が空の場合は警告を出してマップの読み込みを続けます。Route の解決やマップの読み込みに失敗した場合も Scenario のプレビューを保持します。
 - GUI の Save で Scenario を直接保存します。既存の Route には候補を最低 1 件残します。Vehicle は最初の候補の入力やファイル選択、欠けている項目の作成、最後の候補の削除に対応します。空のプレースホルダーでは下書きは変わらず、候補の構造変更はテーブルの描画後に処理します。値のある候補は下書き順に保存し、パスは予約構文文字を避け、重みは有限の正数とします。候補数が同じなら項目ごとに修正し、変わる場合は項目の候補値全体を書き換えます。候補 0 件の下書きでは、Vehicle が元からない場合はその状態を保ち、既存項目がある場合は値を空にします。ソースハッシュを確認して完全再解析し、文字コード、BOM、改行を保ってトランザクションとして書き込みます。
-- **ファイル作成**：新規ファイルウィザードは `build_new_scenario_file_content()` で公式のキー順に UTF-8/CRLF を生成し、排他的に作成して再解析します。Route/Vehicle は重みを省略した単一パスから始め、複数候補と重みは Scenario File タブで編集します。
+- 新規ファイルウィザードは `build_new_scenario_file_content()` で公式のキー順に UTF-8/CRLF を生成します。同じディレクトリの一時ファイルを再解析してから排他的に確定します。Route と Vehicle は一つずつの重みなしパスで始まり、Scenario File タブで候補と重みを編集できます。
 
 #### 曲線パラメーターと光源
 
@@ -763,7 +763,7 @@ powershell.exe -NoProfile -File .\tests\cli_contract.ps1 -Executable .\build\kme
 powershell.exe -NoProfile -File .\tests\cli_contract.ps1 -Executable .\build_release\kme-cli.exe
 ```
 
-Win32 はハードウェアデバイスを優先し、作成が `DXGI_ERROR_UNSUPPORTED` を返した場合に WARP を使用します。CLI はプロセス全体の `SetErrorMode` でシステムエラーダイアログを抑止します。永続化の契約テストには独立した INI ディレクトリーを使います。
+Win32 ウィンドウはハードウェアの作成が `DXGI_ERROR_UNSUPPORTED` を返した場合だけ WARP を試します。オフスクリーン描画はハードウェアの作成に失敗すると WARP を試し、それも失敗した場合は両方の HRESULT を報告します。CLI は `SetErrorMode` でシステムダイアログを抑止します。永続化の契約テストは独立した INI ディレクトリを使用します。
 
 ### キャンバスの PNG 出力
 
@@ -798,7 +798,7 @@ build\kme-cli.exe debug canvas-export <map-path> --output-dir <existing-director
 
 `edit-stationary`、`edit-drag`、`edit-wheel` は下書きの描画、入力からプレビューまでの遅延、ワーカーの実行回数、再利用した行を計測します。ドラッグのベンチマークでは Esc によるキャンセルも確認します。自軌道編集コマンドでは下書きの集約、Include ソースの保持、共通プレビューの形状とメモリ内 Apply および保存後の再読み込み結果との一致を確認します。
 
-平面、シーン、自軌道編集は、Interpolate の引数 0・1・2 個、Apply/Delete/Reset、ソース識別、一意な編集マーカーの一時 Map/Include 契約を共有します。実路線は存在する対象に応じて確認し、行・イベント・マーカーが空の場合はそれらが一致することを要求します。インスタンスに依存する項目は対象外として報告します。自軌道編集は、`rand()` でソースを選ぶマップも含めて Preview→Edit 結合を確認します。
+平面、シーン、自軌道編集は、Interpolate の引数 0・1・2 個、Apply/Delete/Reset、ソース識別、一意な編集マーカーの一時 Map/Include 契約を共有します。実路線の検証には使用可能な対象を使い、行・イベント・マーカーが空の場合はそれらの一致を確認します。インスタンスが必要な項目は、該当するものがなければ対象外として報告します。自軌道編集は、`rand()` でソースを選ぶマップも含めて Preview→Edit 結合を確認します。指定した Map の編集を検証するには `own-track-edit --route-only` を使います。
 
 `kme-cli.exe debug table-cache-bench` は Edit メタデータ、ツールバーのテクスチャ用の D3D11 デバイス、INI 保存を無効にした ImGui/ImPlot コンテキストを使います。各サンプルでコールドキャッシュの再構築、ウォームキャッシュ 10 万回の呼び出しにおける 1 回あたりの平均時間、全テーブルを描く 1 フレームを測ります。行、セル、識別、動的見出し、幅のフィンガープリントを確認します。ソースのバイト列とハッシュは計測範囲外で確認します。既定は 5 回（1–100）、25 m 間隔です。ストラクチャーモデルの検索は `PASS`、`FAIL`、または理由付きの `SKIP` を出力します。
 
@@ -926,7 +926,7 @@ PreTrain の `passTime` は引用符なしの `hh:mm:ss` または有限の秒�
 
 ## ビルドスクリプト・依存関係・配布
 
-- 構成は CMake、Windows のビルド手順はバッチスクリプトが担当します。
+- Debug と Release のバッチ入口は `cmake/build_profile.bat` を使い、ツールチェーン設定、ビルド、出力検査、通知を共有します。テストバイナリの検査は各構成で行います。
 - `NINJA_EXE`、`VCPKG_ROOT`、未指定時の `x64-mingw-dynamic` を維持します。
 - 2 本の EXE と権利表記ファイルは出力先直下、DLL は `bin`、INI は `settings` に配置します。
 - 配布用整理では `komapedit.exe`、`kme-cli.exe`、`bin`、`settings`、`LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md` を保持します。

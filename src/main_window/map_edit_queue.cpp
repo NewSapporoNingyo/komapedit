@@ -194,7 +194,7 @@ bool App::apply_edit_ledger_to_preview(const MapEditLedger& changes,
     EditTimingScope timing(*this, deleting ? "delete" : "apply");
     if (!map_edit_replay_) map_edit_replay_.reset(kv_edit_replay_create(handle_), kv_edit_replay_free);
     if (!map_edit_replay_) {
-        KME_ADD_LOG("[error]" + std::string(kv_get_last_error()));
+        KME_ADD_LOG(LogSeverity::Error, kv_get_last_error());
         return false;
     }
     prepare_distance_resolution_operation(changes);
@@ -218,7 +218,7 @@ bool App::apply_other_track_draft(const std::string& edit_id) {
         std::string error;
         const auto target = resolve_inspector_target_metadata(handle_, edit_id, kind, &error);
         if (!target) {
-            KME_ADD_LOG("[error]Other-track edit target unavailable: " + error);
+            KME_ADD_LOG(LogSeverity::Error, "Other-track edit target unavailable: " + error);
             set_program_status("status.edit.resolve_before_save");
             return false;
         }
@@ -310,7 +310,7 @@ bool App::consume_map_edit(ActiveMapEdit active, PreparedMapEdit result) {
     for (const auto& log : result.logs) add_forwarded_log(log);
     auto& edit = active.intent;
     if (!result.error.empty()) {
-        KME_ADD_LOG("[error]map edit failed: " + result.error);
+        KME_ADD_LOG(LogSeverity::Error, "map edit failed: " + result.error);
         set_program_status("status.edit.distance_resolution_blocked");
         reject_map_edit(edit);
         return false;
@@ -372,7 +372,7 @@ bool App::consume_map_edit(ActiveMapEdit active, PreparedMapEdit result) {
     if (live_map_edits_) {
         const double seconds = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - edit.submitted).count();
-        KME_ADD_LOG("[info]map edit queue to publication: " + format_double(seconds, 3) + " s");
+        KME_ADD_LOG(LogSeverity::Info, "map edit queue to publication: " + format_double(seconds, 3) + " s");
     }
     if (edit.completed) edit.completed(true);
     if (edit_timing_) edit_timing_status_key_ = program_status_key_;
@@ -459,7 +459,7 @@ void App::poll_map_edit_queue() {
                 set_ledger_entry(ledger, entry.id, entry.after);
             }
         } else if (!rebase_edit_step(ledger, intent.step)) {
-            KME_ADD_LOG("[error]map edit targets a row deleted by an earlier edit");
+            KME_ADD_LOG(LogSeverity::Error, "map edit targets a row deleted by an earlier edit");
             set_program_status("status.edit.distance_resolution_blocked");
             reject_map_edit(intent);
             continue;
@@ -482,7 +482,7 @@ void App::poll_map_edit_queue() {
         }
         if (!map_edit_replay_) map_edit_replay_.reset(kv_edit_replay_create(handle_), kv_edit_replay_free);
         if (!map_edit_replay_) {
-            KME_ADD_LOG("[error]" + std::string(kv_get_last_error()));
+            KME_ADD_LOG(LogSeverity::Error, kv_get_last_error());
             reject_map_edit(intent);
             continue;
         }
@@ -500,7 +500,7 @@ void App::poll_map_edit_queue() {
                 wake_main_window();
             });
         } catch (const std::system_error& error) {
-            KME_ADD_LOG("[error]failed to start map edit worker: " + std::string(error.what()));
+            KME_ADD_LOG(LogSeverity::Error, "failed to start map edit worker: " + std::string(error.what()));
             reject_map_edit(active_map_edit_->intent);
             active_map_edit_.reset();
             continue;
@@ -544,7 +544,7 @@ void App::start_map_commit(bool refresh_inspector) {
         active_map_edit_.reset();
         queued_document_save_.reset();
         set_program_status("status.edit.save_failed");
-        KME_ADD_LOG("[error]failed to start map save worker: " + std::string(message));
+        KME_ADD_LOG(LogSeverity::Error, "failed to start map save worker: " + std::string(message));
     };
     try {
         working = std::make_shared<MapHandle>();
@@ -581,7 +581,7 @@ void App::finish_map_commit(ActiveMapEdit active, PreparedMapEdit result) {
     for (const auto& log : result.logs) add_forwarded_log(log);
     const bool refresh_inspector = action != PendingEditUiOperation::SaveAndResolveClose;
     if (!result.error.empty()) {
-        KME_ADD_LOG("[error]map save failed: " + result.error);
+        KME_ADD_LOG(LogSeverity::Error, "map save failed: " + result.error);
         set_program_status("status.edit.save_failed");
         return;
     }

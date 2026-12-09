@@ -10,68 +10,18 @@
 #endif
 
 #include "kme.h"
-#include "app_settings.h"
-#include "debug_headless.h"
-#include "touch_input.h"
-
-#include "canvas3D.h"
-#include "maploader.h"
-#include "numeric_safety.h"
-#include "own_track_transition_linkage.h"
-#include "repeater_linkage.h"
-#include "text_decoder.h"
-#include "resource.h"
-
-#include "imgui.h"
-#include "imgui_internal.h"
-#include "misc/cpp/imgui_stdlib.h"
-#include "imgui_impl_dx11.h"
-#include "imgui_impl_win32.h"
-#include "implot.h"
-
-#include <windows.h>
-#if defined(_MSC_VER) && !defined(NDEBUG)
-#include <crtdbg.h>
-#endif
-#include <commdlg.h>
-#include <d3d11.h>
-#include <shellapi.h>
-#include <shlobj.h>
-#include <wincodec.h>
 
 #include <algorithm>
-#include <array>
-#include <cerrno>
-#include <chrono>
-#include <cmath>
 #include <cctype>
-#include <cstdio>
-#include <cstdint>
-#include <cstdlib>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
-#include <iomanip>
-#include <iostream>
-#include <iterator>
-#include <limits>
 #include <map>
-#include <memory>
-#include <mutex>
-#include <new>
 #include <optional>
 #include <set>
 #include <sstream>
-#include <stdexcept>
 #include <string>
 #include <string_view>
-#include <tuple>
-#include <thread>
-#include <type_traits>
 #include <utility>
 #include <vector>
-
-extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 namespace {
 
@@ -424,7 +374,7 @@ void App::begin_distance_resolution_workflow(
         (!needs_expression &&
          distance_resolution_workflow_.request.allowed_boundaries.empty() &&
          !distance_resolution_workflow_.request.can_confirm_reuse)) {
-        KME_ADD_LOG("[error]distance resolution has no actionable source choice: reason=" +
+        KME_ADD_LOG(LogSeverity::Error, "distance resolution has no actionable source choice: reason=" +
                     distance_resolution_workflow_.request.reason);
         distance_resolution_workflow_ = DistanceResolutionWorkflowState{};
         text_preview_.placement = TextPreviewPlacementState{};
@@ -473,7 +423,7 @@ bool App::apply_distance_resolution_choice(const DistanceResolutionChoice& choic
     }
     if (!applied && !workflow.origin_edit_id.empty()) apply_to_edit(workflow.origin_edit_id);
     if (!applied) {
-        KME_ADD_LOG("[error]distance resolution does not reference a change in the current batch");
+        KME_ADD_LOG(LogSeverity::Error, "distance resolution does not reference a change in the current batch");
         set_program_status("status.edit.distance_resolution_blocked");
         return false;
     }

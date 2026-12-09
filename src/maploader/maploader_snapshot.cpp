@@ -119,9 +119,10 @@ private:
         out.source_file_index = source_file_index == k_no_source_ref
             ? KV_INDEX_NONE
             : static_cast<std::uint64_t>(source_file_index);
-        if (!ref.valid() || ref.statement_index >= ctx_.parsed_statements.size()) return out;
-        const ParsedStatement& statement = ctx_.parsed_statements[ref.statement_index];
-        out.edit_id = string_ref(element_edit_id(ctx_, ref, row_kind));
+        const auto* source = edit_source_statement(ctx_, ref);
+        if (!source) return out;
+        const auto& statement = *source;
+        out.edit_id = string_ref(element_edit_id(ctx_, ref, statement, row_kind));
         out.raw_text_preview = string_ref(statement.raw_text_preview);
         out.source_file_index = static_cast<std::uint64_t>(statement.source.source_file_index);
         out.line = statement.source.line;
@@ -691,11 +692,11 @@ private:
 
     void add_element(const std::string& row_kind, size_t row_index,
                      const EditSourceRef& ref) {
-        if (!ref.valid() || ref.statement_index >= ctx_.parsed_statements.size()) return;
-        const ParsedStatement& statement = ctx_.parsed_statements[ref.statement_index];
+        const auto* source = edit_source_statement(ctx_, ref);
+        if (!source) return;
+        const auto& statement = *source;
         KvElementRow row{};
-        row.edit_id = string_ref(element_edit_id(ctx_, ref, row_kind));
-        if (row.edit_id.length == 0) return;
+        row.edit_id = string_ref(element_edit_id(ctx_, ref, statement, row_kind));
         row.row_kind = string_ref(row_kind);
         row.row_index = static_cast<std::uint64_t>(row_index);
         row.source_file_index = static_cast<std::uint64_t>(statement.source.source_file_index);

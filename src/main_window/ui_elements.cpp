@@ -90,63 +90,27 @@ std::string_view source_file_name(std::string_view source_path) noexcept {
     return separator == std::string_view::npos ? source_path : source_path.substr(separator + 1);
 }
 
-bool ends_with_cpp(std::string_view text) noexcept {
-    constexpr std::string_view suffix = ".cpp";
-    return text.size() >= suffix.size() && text.substr(text.size() - suffix.size()) == suffix;
-}
-
 std::string format_console_log(std::string_view source_path, LogSeverity severity,
-                               std::string text) {
-    std::string_view source_name = source_file_name(source_path);
-    if (source_name.empty()) source_name = "unknown";
-
-    const size_t closing_bracket = text.find(']');
-    if (closing_bracket == std::string::npos) {
-        const char* severity_prefix = severity == LogSeverity::Warning ? "[WARN]"
-            : severity == LogSeverity::Error ? "[ERROR]" : "[INFO]";
-        std::string formatted(severity_prefix);
-        formatted.reserve(formatted.size() + source_name.size() + 2 + text.size());
-        formatted.append(source_name.data(), source_name.size());
-        formatted.append(": ");
-        formatted.append(text);
-        return formatted;
-    }
-
-    size_t payload_begin = closing_bracket + 1;
-    while (payload_begin < text.size() &&
-           (text[payload_begin] == ' ' || text[payload_begin] == '\t')) {
-        ++payload_begin;
-    }
-    const size_t colon = text.find(':', payload_begin);
-    const size_t whitespace = text.find_first_of(" \t\r\n", payload_begin);
-    if (colon != std::string::npos &&
-        (whitespace == std::string::npos || colon < whitespace) &&
-        ends_with_cpp(std::string_view(text).substr(payload_begin, colon - payload_begin))) {
-        payload_begin = colon + 1;
-        while (payload_begin < text.size() &&
-               (text[payload_begin] == ' ' || text[payload_begin] == '\t')) {
-            ++payload_begin;
-        }
-    }
-
-    std::string formatted;
-    formatted.reserve(closing_bracket + 1 + source_name.size() + 2 + text.size() - payload_begin);
-    formatted.append(text.data(), closing_bracket + 1);
-    formatted.append(source_name.data(), source_name.size());
-    formatted.append(": ");
-    formatted.append(text.data() + payload_begin, text.size() - payload_begin);
+                               std::string_view text) {
+    const std::string_view source_name = source_file_name(source_path);
+    const char* severity_prefix = severity == LogSeverity::Warning ? "[WARN]"
+        : severity == LogSeverity::Error ? "[ERROR]" : "[INFO]";
+    std::string formatted(severity_prefix);
+    formatted.reserve(formatted.size() + source_name.size() + 2 + text.size());
+    formatted.append(source_name);
+    formatted += ": ";
+    formatted.append(text);
     return formatted;
 }
 
 } // namespace
 
 void App::add_log_at(std::string_view source_path, std::string text) {
-    const LogSeverity severity = classify_log_severity(text);
-    add_log_at(source_path, severity, std::move(text));
+    add_log_at(source_path, LogSeverity::Info, std::move(text));
 }
 
 void App::add_log_at(std::string_view source_path, LogSeverity severity, std::string text) {
-    append_log(severity, format_console_log(source_path, severity, std::move(text)));
+    append_log(severity, format_console_log(source_path, severity, text));
 }
 
 void App::add_forwarded_log(std::string text) {
@@ -524,7 +488,7 @@ bool App::persist_user_settings() {
 
 bool App::write_runtime_settings() {
     if (!save_user_settings(settings_)) {
-        if (!settings_save_pending_) KME_ADD_LOG(LogSeverity::Warning, "[WARN]Failed to save settings; retrying.");
+        if (!settings_save_pending_) KME_ADD_LOG(LogSeverity::Warning, "Failed to save settings; retrying.");
         settings_save_pending_ = true;
         settings_save_retry_at_ = std::chrono::steady_clock::now() + std::chrono::seconds(1);
         return false;
@@ -1269,7 +1233,7 @@ void App::handle_shortcuts() {
 void App::render() {
     process_pending_edit_ui_operation();
     const std::string plan_preview_error = plan_alignment_->poll();
-    if (!plan_preview_error.empty()) KME_ADD_LOG("[error]2D alignment preview: " + plan_preview_error);
+    if (!plan_preview_error.empty()) KME_ADD_LOG(LogSeverity::Error, "2D alignment preview: " + plan_preview_error);
     touch_input::new_frame();
     poll_loader();
     poll_map_edit_queue();

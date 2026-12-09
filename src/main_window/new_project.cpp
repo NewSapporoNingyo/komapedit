@@ -388,6 +388,20 @@ int App::run_debug_headless_new_project(const HeadlessNewProjectOptions& options
                 !app.new_file_wizard_.open && !app.has_model_ && !app.load_state_.running);
         require("confirm_writes_expected_bytes", matches_initial_bytes(create_only));
 
+        const fs::path staging_directory = case_directory("staging");
+        const fs::path staged_scenario = staging_directory / "scenario.txt";
+        std::string staging_error;
+        require("invalid_scenario_is_never_published",
+                !create_utf8_bve_file_exclusive(staged_scenario, "bad header\r\n", staging_error, true) &&
+                fs::is_empty(staging_directory));
+        require("exclusive_publication_writes_expected_bytes",
+                create_utf8_bve_file_exclusive(staged_scenario, "existing data\r\n", staging_error));
+        require("publication_conflict_preserves_existing_file",
+                !create_utf8_bve_file_exclusive(staged_scenario, "replacement\r\n", staging_error) &&
+                staging_error.find("publish") != std::string::npos &&
+                read_file(staged_scenario) == "existing data\r\n" &&
+                std::distance(fs::directory_iterator(staging_directory), fs::directory_iterator{}) == 1);
+
         const fs::path load_directory = case_directory(fs::u8path(u8"中文 目录"));
         submit(load_directory, name, true);
         require("confirm_and_load_opens_map", wait_for_editable_map() &&
@@ -433,16 +447,33 @@ int App::run_debug_headless_new_project(const HeadlessNewProjectOptions& options
                 app.model_.station_positions.front().distance == 100.0 &&
                 app.model_.station_positions.front().key == "start");
         require("apply_leaves_all_files_unchanged", matches_initial_bytes(load_directory));
+        require("clean_resource_draft_opened_before_save",
+                app.initialize_editable_list_draft_rows(station_draft, k_station_definition_edit_spec) &&
+                station_draft.rows.size() == 1);
+        station_draft.editing_edit_id = station_draft.rows.front().target_edit_id;
+        station_draft.editing_column = 1;
+        station_draft.editing_baseline = station_draft.rows.front().values[1];
+        station_draft.edit_buffer = station_draft.editing_baseline;
         require("save_commits_first_row_and_element", app.save_pending_document_changes(false) &&
                 !app.has_pending_edits() &&
                 read_file(load_directory / stations).find(u8"start,验收站") != std::string::npos &&
                 read_file(load_directory / map).find("Station['start'].Put(") != std::string::npos);
+        require("clean_resource_draft_survives_save", station_draft.rows.size() == 1 &&
+                station_draft.editing_edit_id == station_draft.rows.front().target_edit_id &&
+                station_draft.editing_column == 1);
+        station_draft.edit_buffer = u8"更新站名";
+        app.apply_editable_list_drafts(station_draft, k_station_definition_edit_spec);
+        require("resource_draft_reapplies_against_saved_baseline",
+                table_cell(app.model_.station_definition_rows.front(), "stationName") == u8"更新站名" &&
+                read_file(load_directory / stations).find(u8"start,验收站") != std::string::npos);
+        require("resource_draft_second_save", app.save_pending_document_changes(false) &&
+                read_file(load_directory / stations).find(u8"start,更新站名") != std::string::npos);
         const fs::path scenario = load_directory / layout.scenario;
         app.open_document(scenario.u8string(), false);
         require("reopen_preserves_first_edits", wait_for_editable_map() &&
                 app.scenario_source_path_ == scenario.u8string() &&
                 app.model_.station_definition_rows.size() == 1 &&
-                table_cell(app.model_.station_definition_rows.front(), "stationName") == u8"验收站" &&
+                table_cell(app.model_.station_definition_rows.front(), "stationName") == u8"更新站名" &&
                 app.model_.station_positions.size() == 1 && app.model_.station_positions.front().distance == 100.0 &&
                 app.model_.station_positions.front().key == "start" && lists_connected(load_directory));
         require("save_preserves_other_files", std::all_of(contents.begin(), contents.end(), [&](const auto& file) {
@@ -469,7 +500,8 @@ int App::run_debug_headless_new_project(const HeadlessNewProjectOptions& options
                     app.scenario_source_path_ == scenario.u8string());
         }
         const fs::path invalid = case_directory("invalid");
-        for (const char* bad_name : {"..", "README.md", "ends.", "with#comment", "with;comment"}) {
+        for (const char* bad_name : {"..", "README.md", "ends.", "with#comment", "with;comment",
+                                     "con", "Aux.txt", u8"COM¹", "LPT4.test"}) {
             submit(invalid, bad_name, false);
             require(std::string("invalid_name_") + bad_name,
                     std::string_view(app.program_status_key_) == "status.new_project.invalid_path" &&

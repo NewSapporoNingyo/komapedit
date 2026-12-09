@@ -85,11 +85,23 @@ const T* snapshot_span(const T* storage, std::uint64_t size, KvSpan span,
     return span.count ? storage + span.offset : nullptr;
 }
 
+std::optional<std::string_view> snapshot_string_view(
+    const char* data, std::uint64_t size, KvStringRef reference) {
+    constexpr auto max_size = static_cast<std::uint64_t>(
+        std::numeric_limits<std::ptrdiff_t>::max());
+    if (size > max_size || reference.offset > size ||
+        reference.length > size - reference.offset || (reference.length && !data)) {
+        return std::nullopt;
+    }
+    if (!reference.length) return std::string_view("");
+    return std::string_view(data + reference.offset, static_cast<size_t>(reference.length));
+}
+
 template <typename Snapshot>
 std::string typed_snapshot_string(const Snapshot& snapshot, KvStringRef ref) {
-    const char* data = snapshot_span(snapshot.string_data, snapshot.string_size,
-        {ref.offset, ref.length}, "typed snapshot has an invalid string reference");
-    return data ? std::string(data, static_cast<size_t>(ref.length)) : std::string{};
+    const auto text = snapshot_string_view(snapshot.string_data, snapshot.string_size, ref);
+    if (!text) throw std::runtime_error("typed snapshot has an invalid string reference");
+    return std::string(*text);
 }
 
 std::optional<InspectorTargetMetadata> resolve_inspector_target_metadata(
@@ -410,7 +422,7 @@ std::vector<TableRow> hydrate_repeater_rows(const KvMapSnapshot& snapshot) {
             structure_keys.push_back(map_snapshot_value_text(
                 snapshot, keys[key_index]));
         }
-        set_repeater_structure_keys(row, structure_keys);
+        set_repeater_structure_keys(row, std::move(structure_keys));
         apply_map_row_metadata(row, snapshot, input.metadata);
         rows.push_back(std::move(row));
     }

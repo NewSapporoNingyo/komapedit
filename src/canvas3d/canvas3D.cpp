@@ -54,10 +54,15 @@ bool Canvas3D::render_model_image(ImVec2 size, float yaw, float pitch, float dis
     impl_->yaw = yaw;
     impl_->pitch = pitch;
     impl_->distance_factor = distance_factor;
-    const auto projection = impl_->render_model_preview_target(
-        static_cast<int>(size.x), static_cast<int>(size.y), show_reference_grid, &error);
-    if (!error.empty()) return false;
-    impl_->draw_model_image(ImGui::GetCursorScreenPos(), size, projection);
+    const auto result = impl_->render_model_preview_target(
+        static_cast<int>(size.x), static_cast<int>(size.y), show_reference_grid);
+    if (result.state != Impl::ModelPreviewRenderResult::State::Drawn) {
+        error = result.state == Impl::ModelPreviewRenderResult::State::Empty
+            ? "Model export requires a loaded model" : result.error;
+        return false;
+    }
+    error.clear();
+    impl_->draw_model_image(ImGui::GetCursorScreenPos(), size, result.reference_projection);
     return true;
 }
 

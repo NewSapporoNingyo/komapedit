@@ -29,7 +29,6 @@ struct MapFunction {
     std::string label;
     std::vector<Value> args;
     std::string raw_arguments;
-    size_t explicit_argument_count = 0;
 };
 
 struct ParsedMapElement {
@@ -39,8 +38,8 @@ struct ParsedMapElement {
 
 class Parser {
 public:
-    Parser(MapContext& context, LoadedText loaded)
-        : ctx_(context), loaded_(std::move(loaded)), src_(loaded_.body) {
+    Parser(MapContext& context, LoadedText loaded, const SourceTextOverrides& overrides)
+        : ctx_(context), source_overrides_(overrides), loaded_(std::move(loaded)), src_(loaded_.body) {
         if (loaded_.line_starts.empty()) loaded_.line_starts = build_line_starts(src_);
         register_source_file_index(ctx_, loaded_);
         ctx_.current_file_path = loaded_.normalized_path;
@@ -107,6 +106,7 @@ private:
 
     struct PendingInclude {
         std::filesystem::path path;
+        std::string source_path;
         std::string include_path;
         std::string include_invocation_key;
         std::uint64_t random_seed = 0;
@@ -116,6 +116,7 @@ private:
     };
 
     MapContext& ctx_;
+    const SourceTextOverrides& source_overrides_;
     LoadedText loaded_;
     const std::string& src_;
     size_t pos_ = 0;
@@ -350,7 +351,7 @@ private:
                 add_parsed_statement(ctx_, "Variable.Assign",
                                      make_source_span(ctx_, loaded_, statement_start, pos_, ctx_.include_stack),
                                      src_.substr(statement_start, pos_ - statement_start),
-                                     trim_field_copy(src_.substr(args_start, args_end - args_start)),
+                                     ctx_.variable_assignments.back().expression,
                                      {value}, ctx_.distance_expression, ctx_.distance);
             }
             ctx_.variables[name] = value;
@@ -438,7 +439,7 @@ private:
         return p < src_.size() && src_[p] == ';';
     }
 
-    MapContext make_child_seed(const std::filesystem::path& child,
+    MapContext make_child_seed(const std::string& child_path,
                                const std::string& include_path,
                                const std::string& include_invocation_key,
                                std::uint64_t random_seed) {
@@ -446,19 +447,14 @@ private:
         seed.rootpath = ctx_.rootpath;
         seed.rootpath_utf8 = ctx_.rootpath_utf8;
         seed.entry_file_path = ctx_.entry_file_path;
-        seed.current_file_path = normalized_source_path(child);
+        seed.current_file_path = child_path;
         seed.include_stack = ctx_.include_stack;
         seed.current_include_invocation_key = include_invocation_key;
-        seed.source_overrides = ctx_.source_overrides;
         seed.parse_options = ctx_.parse_options;
         seed.parse_options.random_seed = random_seed;
         seed.unit_distance = ctx_.unit_distance;
-        std::string child_path = normalized_source_path(child);
         seed.file_structure.push_back({k_no_source_ref, include_path, child_path});
-        if (seed.include_stack.empty() ||
-            normalized_source_key(seed.include_stack.back()) != normalized_source_key(child_path)) {
-            seed.include_stack.push_back(child_path);
-        }
+        seed.include_stack.push_back(child_path);
         // Each Map file owns its distance; only ordinary variables cross Includes.
         // Keep the fresh context's zero distance and empty distance expression.
         seed.variables = ctx_.variables;
@@ -468,20 +464,22 @@ private:
         return seed;
     }
 
-    static IncludeResult parse_include_context(MapContext seed, std::filesystem::path child) {
+    static IncludeResult parse_include_context(MapContext seed, const std::filesystem::path& child,
+                                               const SourceTextOverrides& overrides) {
         IncludeResult result;
         result.context = std::move(seed);
         bool child_header_loaded = false;
         try {
             ActiveTimingScope active(result.context.timing);
-            LoadedText loaded = load_header_text(result.context, child, "BveTs Map ", 2.0);
+            LoadedText loaded = load_header_text(child, "BveTs Map ", 2.0, &overrides,
+                                                 result.context.parse_options.collect_edit_metadata);
             child_header_loaded = true;
             register_source_file_index(result.context, loaded);
             result.context.current_file_path = loaded.normalized_path;
             if (!result.context.file_structure.empty()) {
                 result.context.file_structure.front().absolute_path = loaded.normalized_path;
             }
-            Parser nested(result.context, std::move(loaded));
+            Parser nested(result.context, std::move(loaded), overrides);
             nested.parse();
         } catch (const FatalParseError& e) {
             result.error = e.what();
@@ -527,17 +525,18 @@ private:
             loaded_.normalized_key + "\n" +
             std::to_string(include_random_ordinal_++));
         MapContext seed = make_child_seed(
-            child, path_text, include_invocation_key, random_seed);
+            child_path, path_text, include_invocation_key, random_seed);
         PendingInclude pending;
         pending.path = child;
+        pending.source_path = child_path;
         pending.include_path = path_text;
         pending.include_invocation_key = std::move(include_invocation_key);
         pending.random_seed = random_seed;
         pending.seed_variables = seed.variables;
         pending.source = diagnostic_source(body_start, "Include");
         pending.future = launch_bounded_maploader_task(
-            [seed = std::move(seed), child]() mutable {
-                return parse_include_context(std::move(seed), child);
+            [seed = std::move(seed), child, &overrides = source_overrides_]() mutable {
+                return parse_include_context(std::move(seed), child, overrides);
             });
         pending_includes_.push_back(std::move(pending));
     }
@@ -715,9 +714,9 @@ private:
             }
             if (include_result_is_stale(pending, result.context)) {
                 result = parse_include_context(
-                    make_child_seed(pending.path, pending.include_path,
+                    make_child_seed(pending.source_path, pending.include_path,
                                     pending.include_invocation_key,
-                                    pending.random_seed), pending.path);
+                                    pending.random_seed), pending.path, source_overrides_);
             }
             if (!result.error.empty()) {
                 for (auto& diagnostic : result.context.diagnostics) {
@@ -789,18 +788,15 @@ private:
         function.label = parse_label();
         expect('(');
         size_t args_start = pos_;
-        function.explicit_argument_count = parse_map_args(function.args);
+        parse_map_args(function.args);
         size_t args_end = pos_ > args_start ? pos_ - 1 : args_start;
         function.raw_arguments = src_.substr(args_start, args_end - args_start);
         return function;
     }
 
-    size_t parse_map_args(std::vector<Value>& args) {
+    void parse_map_args(std::vector<Value>& args) {
         skip();
-        if (accept(')')) {
-            args.push_back(Value::null());
-            return 0;
-        }
+        if (accept(')')) return;
         while (true) {
             skip();
             if (peek() == ',' || peek() == ')') {
@@ -813,7 +809,6 @@ private:
             expect(')');
             break;
         }
-        return args.size();
     }
 
     Value parse_expression(int min_prec = 0) {
@@ -983,9 +978,10 @@ private:
     };
 
     enum class RuleKeyUse {
-        Any,
-        Required,
         Forbidden,
+        Required,
+        KeyOrFirstArgument,
+        IgnoredLegacyKey,
     };
 
     struct MethodRule {
@@ -994,13 +990,13 @@ private:
         size_t maximum_count = 0;
         std::vector<RuleArgumentKind> argument_kinds;
         RuleArgumentKind tail_kind = RuleArgumentKind::Any;
-        RuleKeyUse key_use = RuleKeyUse::Any;
+        RuleKeyUse key_use;
 
         MethodRule(std::vector<size_t> counts = {}, size_t minimum = 0,
                    size_t maximum = 0,
                    std::vector<RuleArgumentKind> kinds = {},
                    RuleArgumentKind tail = RuleArgumentKind::Any,
-                   RuleKeyUse key = RuleKeyUse::Any)
+                   RuleKeyUse key = RuleKeyUse::Forbidden)
             : allowed_counts(std::move(counts)),
               minimum_count(minimum),
               maximum_count(maximum),
@@ -1013,29 +1009,29 @@ private:
         using A = RuleArgumentKind;
         using K = RuleKeyUse;
         static const std::unordered_map<std::string, MethodRule> rules = {
-            {"curve.gauge", {{1}, 0, 0, {A::Number}}},
-            {"curve.setgauge", {{1}, 0, 0, {A::Number}}},
-            {"curve.setcenter", {{1}, 0, 0, {A::Number}}},
-            {"curve.setfunction", {{1}, 0, 0, {A::Number}}},
+            {"curve.gauge", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"curve.setgauge", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"curve.setcenter", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"curve.setfunction", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
             {"curve.begintransition", {{0}}},
-            {"curve.begin", {{1, 2}, 0, 0, {A::Number, A::Number}}},
-            {"curve.begincircular", {{2}, 0, 0, {A::Number, A::Number}}},
-            {"curve.change", {{1, 2}, 0, 0, {A::Number, A::Number}}},
+            {"curve.begin", {{1, 2}, 0, 0, {A::Number, A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"curve.begincircular", {{2}, 0, 0, {A::Number, A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"curve.change", {{1, 2}, 0, 0, {A::Number, A::Number}, A::Any, K::IgnoredLegacyKey}},
             {"curve.end", {{0}}},
-            {"curve.interpolate", {{0, 1, 2}, 0, 0, {A::Number, A::Number}}},
+            {"curve.interpolate", {{0, 1, 2}, 0, 0, {A::Number, A::Number}, A::Any, K::IgnoredLegacyKey}},
             {"gradient.begintransition", {{0}}},
-            {"gradient.begin", {{1}, 0, 0, {A::Number}}},
-            {"gradient.beginconst", {{1}, 0, 0, {A::Number}}},
+            {"gradient.begin", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"gradient.beginconst", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
             {"gradient.end", {{0}}},
-            {"gradient.interpolate", {{0, 1}, 0, 0, {A::Number}}},
-            {"legacy.turn", {{1}, 0, 0, {A::Number}}},
-            {"legacy.curve", {{1, 2}, 0, 0, {A::Number, A::Number}}},
-            {"legacy.pitch", {{1}, 0, 0, {A::Number}}},
+            {"gradient.interpolate", {{0, 1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"legacy.turn", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"legacy.curve", {{1, 2}, 0, 0, {A::Number, A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"legacy.pitch", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
             {"legacy.fog", {{5}, 0, 0,
                             {A::Number, A::Number, A::Number, A::Number, A::Number}}},
             {"station.load", {{1}, 0, 0, {A::Text}, A::Any, K::Forbidden}},
             {"station.put", {{1, 2, 3, 4}, 0, 0,
-                             {A::Any, A::Number, A::Number, A::Number}}},
+                             {A::Any, A::Number, A::Number, A::Number}, A::Any, K::KeyOrFirstArgument}},
             {"track.position", {{3, 4, 5}, 0, 0,
                                 {A::Any, A::Number, A::Number, A::Number, A::Number},
                                 A::Any, K::Required}},
@@ -1052,14 +1048,14 @@ private:
             {"track.cant.begin", {{2}, 0, 0, {A::Any, A::Number}, A::Any, K::Required}},
             {"track.cant.end", {{1}, 0, 0, {}, A::Any, K::Required}},
             {"track.cant.interpolate", {{1, 2}, 0, 0, {A::Any, A::Number}, A::Any, K::Required}},
-            {"speedlimit.begin", {{1}, 0, 0, {A::Number}}},
+            {"speedlimit.begin", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
             {"speedlimit.end", {{0}}},
             {"section.begin", {{}, 1, std::numeric_limits<size_t>::max(), {},
-                               A::Number}},
+                                A::Number, K::IgnoredLegacyKey}},
             {"section.beginnew", {{}, 1, std::numeric_limits<size_t>::max(), {},
-                                  A::Number}},
+                                   A::Number, K::IgnoredLegacyKey}},
             {"section.setspeedlimit", {{}, 1, std::numeric_limits<size_t>::max(), {},
-                                       A::Number}},
+                                        A::Number, K::IgnoredLegacyKey}},
             {"signal.load", {{1}, 0, 0, {A::Text}, A::Any, K::Forbidden}},
             {"signal.speedlimit", {{}, 1, std::numeric_limits<size_t>::max(), {},
                                    A::Number, K::Forbidden}},
@@ -1071,13 +1067,14 @@ private:
             {"structure.load", {{1}, 0, 0, {A::Text}, A::Any, K::Forbidden}},
             {"structure.put", {{10}, 0, 0,
                                {A::Any, A::Any, A::Number, A::Number, A::Number,
-                                A::Number, A::Number, A::Number, A::Number, A::Number}}},
+                                 A::Number, A::Number, A::Number, A::Number, A::Number},
+                               A::Any, K::KeyOrFirstArgument}},
             {"structure.put0", {{4}, 0, 0,
-                                {A::Any, A::Any, A::Number, A::Number}}},
+                                 {A::Any, A::Any, A::Number, A::Number}, A::Any, K::KeyOrFirstArgument}},
             {"structure.putbetween", {{3, 4}, 0, 0,
-                                      {A::Any, A::Any, A::Any, A::Number}}},
+                                       {A::Any, A::Any, A::Any, A::Number}, A::Any, K::KeyOrFirstArgument}},
             {"beacon.put", {{3}, 0, 0, {A::Number, A::Number, A::Number}}},
-            {"pretrain.pass", {{1}}},
+            {"pretrain.pass", {{1}, 0, 0, {}, A::Any, K::IgnoredLegacyKey}},
             {"sound.load", {{1}, 0, 0, {A::Text}, A::Any, K::Forbidden}},
             {"sound.play", {{1}, 0, 0, {}, A::Any, K::Required}},
             {"sound3d.load", {{1}, 0, 0, {A::Text}, A::Any, K::Forbidden}},
@@ -1092,9 +1089,9 @@ private:
             {"train.stop", {{5}, 0, 0,
                             {A::Any, A::Number, A::Number, A::Number, A::Number},
                             A::Any, K::Required}},
-            {"rollingnoise.change", {{1}, 0, 0, {A::Number}}},
-            {"flangenoise.change", {{1}, 0, 0, {A::Number}}},
-            {"jointnoise.play", {{1}, 0, 0, {A::Number}}},
+            {"rollingnoise.change", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"flangenoise.change", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"jointnoise.play", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
             {"repeater.begin", {{}, 12, std::numeric_limits<size_t>::max(),
                                 {A::Any, A::Any, A::Number, A::Number, A::Number,
                                  A::Number, A::Number, A::Number, A::Number, A::Number,
@@ -1107,16 +1104,16 @@ private:
             {"irregularity.change", {{6}, 0, 0,
                                      {A::Number, A::Number, A::Number, A::Number,
                                       A::Number, A::Number}}},
-            {"background.change", {{1}}},
+            {"background.change", {{1}, 0, 0, {}, A::Any, K::IgnoredLegacyKey}},
             {"adhesion.change", {{1, 3}, 0, 0,
-                                 {A::Number, A::Number, A::Number}}},
-            {"cabilluminance.interpolate", {{0, 1}, 0, 0, {A::Number}}},
-            {"cabilluminance.set", {{1}, 0, 0, {A::Number}}},
+                                 {A::Number, A::Number, A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"cabilluminance.interpolate", {{0, 1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"cabilluminance.set", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
             {"fog.interpolate", {{0, 1, 4}, 0, 0,
-                                 {A::Number, A::Number, A::Number, A::Number}}},
+                                 {A::Number, A::Number, A::Number, A::Number}, A::Any, K::IgnoredLegacyKey}},
             {"fog.set", {{4}, 0, 0,
-                         {A::Number, A::Number, A::Number, A::Number}}},
-            {"drawdistance.change", {{1}, 0, 0, {A::Number}}},
+                          {A::Number, A::Number, A::Number, A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"drawdistance.change", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
             {"light.ambient", {{3}, 0, 0, {A::Number, A::Number, A::Number}}},
             {"light.diffuse", {{3}, 0, 0, {A::Number, A::Number, A::Number}}},
             {"light.direction", {{2}, 0, 0, {A::Number, A::Number}}},
@@ -1136,14 +1133,15 @@ private:
     struct StatementArguments {
         const MapFunction& function;
         const Value* key;
+        const std::vector<Value>& parameters;
 
         size_t size() const {
-            return function.explicit_argument_count + (key != nullptr);
+            return parameters.size() + (key != nullptr);
         }
 
         const Value& operator[](size_t index) const {
-            if (!key) return function.args[index];
-            return index == 0 ? *key : function.args[index - 1];
+            if (!key) return parameters[index];
+            return index == 0 ? *key : parameters[index - 1];
         }
 
         const Value& or_null(size_t index) const {
@@ -1152,9 +1150,9 @@ private:
         }
     };
 
-    bool validate_statement(const StatementArguments& arguments, const std::string& method,
-                            const std::vector<std::string>& labels,
-                            std::string& rule_key) {
+    std::optional<StatementArguments> validate_statement(
+        const StatementArguments& arguments, const std::string& method,
+        const std::vector<std::string>& labels, bool has_nested_key, std::string& rule_key) {
         const std::string path = object_path(labels);
         rule_key = path + "." + method;
         const auto& rules = method_rules();
@@ -1175,7 +1173,7 @@ private:
                 add_warning(current_statement_start_, rule_key,
                             "Unknown element name '" + path + "'.");
             }
-            return false;
+            return std::nullopt;
         }
 
         const MethodRule& rule = rule_it->second;
@@ -1183,12 +1181,12 @@ private:
         if (rule.key_use == RuleKeyUse::Required && !has_key) {
             add_warning(current_statement_start_, rule_key,
                         "An element key is required.");
-            return false;
+            return std::nullopt;
         }
         if (rule.key_use == RuleKeyUse::Forbidden && has_key) {
             add_warning(current_statement_start_, rule_key,
                         "An element key is not allowed.");
-            return false;
+            return std::nullopt;
         }
 
         const size_t count = arguments.size();
@@ -1213,7 +1211,7 @@ private:
                 throw FatalParseError("Curve.SetFunction " + message);
             }
             add_warning(current_statement_start_, rule_key, message);
-            return false;
+            return std::nullopt;
         }
 
         for (size_t i = 0; i < count; ++i) {
@@ -1235,10 +1233,29 @@ private:
                 }
                 add_warning(
                     current_statement_start_, rule_key, message);
-                return false;
+                return std::nullopt;
             }
         }
-        return true;
+
+        const bool ignored_key = has_key && rule.key_use == RuleKeyUse::IgnoredLegacyKey;
+        const bool positional_key = !has_key && rule.key_use == RuleKeyUse::KeyOrFirstArgument;
+        const bool null_curve_value = !arguments.parameters.empty() &&
+            arguments.parameters.front().is_null() &&
+            (rule_key == "curve.gauge" || rule_key == "curve.setgauge" || rule_key == "curve.setcenter");
+        if (ignored_key || has_nested_key) {
+            add_warning(current_statement_start_, rule_key, "Ignoring an element key retained for compatibility.");
+        } else if (positional_key) {
+            add_warning(current_statement_start_, rule_key, "The first argument supplies the element key for compatibility.");
+        } else if (null_curve_value) {
+            add_warning(current_statement_start_, rule_key, "A null curve parameter is accepted for compatibility.");
+        }
+        // These legacy rules have defined handler behavior for an empty argument list.
+        const std::vector<Value>* parameters = &arguments.parameters;
+        if (ignored_key && parameters->empty()) {
+            static const std::vector<Value> legacy_empty_arguments{Value::null()};
+            parameters = &legacy_empty_arguments;
+        }
+        return StatementArguments{arguments.function, ignored_key ? nullptr : arguments.key, *parameters};
     }
 
     void add_deferred_key(DeferredKeyKind kind, const Value& value,
@@ -1277,7 +1294,7 @@ private:
         auto add_transition = [&](TransitionEventKind event_kind) {
             TransitionEvent event;
             event.kind = event_kind;
-            event.argument_count = static_cast<int>(arguments.function.explicit_argument_count);
+            event.argument_count = static_cast<int>(arguments.function.args.size());
             event.source = diagnostic_source(current_statement_start_, kind);
             ctx_.transition_events.push_back(std::move(event));
         };
@@ -1318,68 +1335,70 @@ private:
         labels.reserve(objects.size());
         for (const auto& object : objects) labels.push_back(ascii_lower(object.label));
         const auto& object = objects.front();
-        const StatementArguments arguments{function, object.has_key ? &object.key : nullptr};
+        const StatementArguments parsed{function, object.has_key ? &object.key : nullptr, function.args};
+        const bool has_nested_key = std::any_of(objects.begin() + 1, objects.end(),
+                                               [](const auto& part) { return part.has_key; });
         const std::string fn = ascii_lower(function.label);
         std::string statement_kind;
-        if (!validate_statement(arguments, fn, labels, statement_kind)) return;
+        const auto arguments = validate_statement(parsed, fn, labels, has_nested_key, statement_kind);
+        if (!arguments) return;
+        const auto& a = arguments->parameters;
         const std::string& first = labels.front();
         if (first == "curve" || first == "gradient" || first == "structure" ||
             first == "background" || first == "repeater" || first == "station" ||
             first == "signal" || first == "sound" || first == "sound3d" ||
             first == "train") {
-            record_deferred_semantics(arguments, statement_kind);
+            record_deferred_semantics(*arguments, statement_kind);
         }
 
         if (first == "curve") {
-            dispatch_curve(fn, function.args, function.explicit_argument_count);
+            dispatch_curve(fn, a, function.args.size());
         } else if (first == "gradient") {
-            dispatch_gradient(fn, function.args, function.explicit_argument_count);
+            dispatch_gradient(fn, a, function.args.size());
         } else if (first == "legacy") {
-            dispatch_legacy(fn, function.args);
+            dispatch_legacy(fn, a);
         } else if (first == "station") {
-            dispatch_station(fn, arguments, function.raw_arguments);
+            dispatch_station(fn, *arguments, function.raw_arguments);
         } else if (first == "track") {
-            dispatch_track(objects.front().key, labels, fn, function.args,
-                           function.explicit_argument_count);
+            dispatch_track(*arguments->key, labels, fn, a);
         } else if (first == "speedlimit") {
-            dispatch_speedlimit(fn, function.args);
+            dispatch_speedlimit(fn, a);
         } else if (first == "section") {
-            dispatch_section(fn, function.args);
+            dispatch_section(fn, a);
         } else if (first == "signal") {
-            dispatch_signal(fn, arguments, function.raw_arguments);
+            dispatch_signal(fn, *arguments, function.raw_arguments);
         } else if (first == "structure") {
-            dispatch_structure(fn, arguments, function.raw_arguments);
+            dispatch_structure(fn, *arguments, function.raw_arguments);
         } else if (first == "beacon") {
-            dispatch_beacon(function.args);
+            dispatch_beacon(a);
         } else if (first == "pretrain") {
-            dispatch_pretrain(function.args);
+            dispatch_pretrain(a);
         } else if (first == "sound" || first == "sound3d") {
-            dispatch_sound(fn, function.args, first == "sound3d",
-                           object.key, function.raw_arguments);
+            dispatch_sound(fn, *arguments, first == "sound3d", function.raw_arguments);
         } else if (first == "train") {
-            dispatch_train(fn, arguments);
+            dispatch_train(fn, *arguments);
         } else if (first == "rollingnoise") {
-            dispatch_rolling_noise(function.args);
+            dispatch_rolling_noise(a);
         } else if (first == "flangenoise") {
-            dispatch_flange_noise(function.args);
+            dispatch_flange_noise(a);
         } else if (first == "jointnoise") {
-            dispatch_joint_noise(function.args);
+            dispatch_joint_noise(a);
         } else if (first == "repeater") {
-            dispatch_repeater(fn, objects.front().key, function.args);
+            dispatch_repeater(fn, *arguments->key, a);
         } else if (first == "irregularity") {
-            dispatch_irregularity(function.args);
+            dispatch_irregularity(a);
         } else if (first == "background") {
-            dispatch_background(function.args);
+            dispatch_background(a);
         } else if (first == "adhesion") {
-            dispatch_adhesion(function.args, function.explicit_argument_count);
+            dispatch_adhesion(a);
         } else if (first == "cabilluminance") {
-            dispatch_cab_illuminance(fn, function.args);
+            dispatch_cab_illuminance(fn, a);
         } else if (first == "fog") {
-            dispatch_fog(fn, function.args);
+            dispatch_fog(fn, a);
         } else if (first == "light") {
-            dispatch_light(fn, function.args);
+            dispatch_light(fn, a);
         } else if (first == "drawdistance") {
-            dispatch_draw_distance(fn, function.args);
+            dispatch_draw_distance(fn, a);
         }
     }
 
@@ -1499,7 +1518,8 @@ private:
         try {
             const std::filesystem::path path = join_utf8_path(ctx_.rootpath, path_text);
             const auto& header = resource_list_header(kind);
-            LoadedText loaded = load_header_text(ctx_, path, header.prefix, header.minimum_version);
+            LoadedText loaded = load_header_text(path, header.prefix, header.minimum_version,
+                                                 &source_overrides_, ctx_.parse_options.collect_edit_metadata);
             parse_callback(loaded);
         } catch (const std::exception& e) {
             add_warning(current_statement_start_, statement_kind,
@@ -1690,7 +1710,8 @@ private:
         std::string path_key = path_to_utf8(abs);
         if (!ctx_.parsed_other_train_files.insert(path_key).second) return;
 
-        LoadedText loaded = load_header_text(ctx_, abs, "BveTs Train ", 0.0);
+        LoadedText loaded = load_header_text(abs, "BveTs Train ", 0.0, &source_overrides_,
+                                             ctx_.parse_options.collect_edit_metadata);
         register_source_file_index(ctx_, loaded);
         std::vector<std::string> stack = include_stack_for_file(ctx_, loaded.path);
         std::string section;
@@ -1726,8 +1747,7 @@ private:
     }
 
     void dispatch_track(const Value& track_key, const std::vector<std::string>& labels,
-                        const std::string& fn, const std::vector<Value>& a,
-                        size_t explicit_argument_count) {
+                        const std::string& fn, const std::vector<Value>& a) {
         OtherTrackChange row;
         row.distance = ctx_.distance;
         row.track_key = track_key;
@@ -1746,13 +1766,13 @@ private:
                 fn == "end" ? "End" : "Interpolate";
             row.method = std::string("Track.Cant.") + suffix;
         }
-        row.parameters.assign(a.begin(), a.begin() + explicit_argument_count);
+        row.parameters = a;
         row.file_path = ctx_.current_file_path;
         row.order = ctx_.next_parse_order();
         attach_active_edit_ref(ctx_, row);
 
         other_track_geometry::Arguments arguments;
-        for (size_t i = 0; i < explicit_argument_count; ++i) {
+        for (size_t i = 0; i < a.size(); ++i) {
             if (!a[i].is_null()) arguments[i] = a[i].number;
         }
         for (const auto& event : other_track_geometry::statement_events(
@@ -1771,7 +1791,7 @@ private:
         if (fn == "begin") {
             SpeedLimitEvent row;
             row.distance = ctx_.distance;
-            row.speed = a.empty() ? Value::num(0.0) : a[0];
+            row.speed = a[0];
             row.file_path = ctx_.current_file_path;
             row.order = ctx_.next_parse_order();
             attach_active_edit_ref(ctx_, row);
@@ -1823,7 +1843,7 @@ private:
             SectionSpeedLimit row;
             row.distance = ctx_.distance;
             row.method = "Signal.SpeedLimit";
-            row.speeds = a.function.args;
+            row.speeds = a.parameters;
             row.file_path = ctx_.current_file_path;
             row.order = ctx_.next_parse_order();
             attach_active_edit_ref(ctx_, row);
@@ -1930,11 +1950,10 @@ private:
         }
     }
 
-    void dispatch_sound(const std::string& fn, const std::vector<Value>& a,
-                        bool is_3d, const Value& sound_key,
-                        const std::string& raw_arguments) {
+    void dispatch_sound(const std::string& fn, const StatementArguments& a,
+                        bool is_3d, const std::string& raw_arguments) {
         if (fn == "load") {
-            std::string list_path_text = as_text(a.at(0));
+            std::string list_path_text = as_text(a[0]);
             record_resource_list_load(
                 is_3d ? ResourceListLoadKind::Sound3D : ResourceListLoadKind::Sound,
                 list_path_text, raw_arguments,
@@ -1946,7 +1965,7 @@ private:
         } else if (fn == "play") {
             MapSoundPlay row;
             row.distance = ctx_.distance;
-            row.sound_key = sound_key;
+            row.sound_key = a[0];
             row.file_path = ctx_.current_file_path;
             row.order = ctx_.next_parse_order();
             attach_active_edit_ref(ctx_, row);
@@ -1954,9 +1973,9 @@ private:
         } else {
             MapSound3DPut row;
             row.distance = ctx_.distance;
-            row.sound_key = sound_key;
-            row.x = as_number(a[0]);
-            row.y = as_number(a[1]);
+            row.sound_key = a[0];
+            row.x = as_number(a[1]);
+            row.y = as_number(a[2]);
             row.file_path = ctx_.current_file_path;
             row.order = ctx_.next_parse_order();
             attach_active_edit_ref(ctx_, row);
@@ -2001,7 +2020,7 @@ private:
 
     void dispatch_train(const std::string& fn, const StatementArguments& a) {
         if (fn == "add") {
-            if (!a.key) add_other_train_definition("Add", a[0], a[1], a[2], a[3]);
+            add_other_train_definition("Add", a[0], a[1], a[2], a[3]);
         } else if (fn == "load") {
             add_other_train_definition("Load", a[0], a[1], a[2], a[3]);
         } else if (fn == "enable") {
@@ -2113,11 +2132,11 @@ private:
         ctx_.backgrounds.push_back(std::move(row));
     }
 
-    void dispatch_adhesion(const std::vector<Value>& a, size_t count) {
+    void dispatch_adhesion(const std::vector<Value>& a) {
         AdhesionChange row;
         row.distance = ctx_.distance;
         row.a = a[0];
-        if (count == 3) {
+        if (a.size() == 3) {
             row.b = a[1];
             row.c = a[2];
         }
@@ -2429,45 +2448,18 @@ void append_station_sound_load_order_diagnostic(
 }
 
 void append_transition_diagnostics(MapContext& ctx) {
-    bool curve_transition_pending = false;
-    bool gradient_transition_pending = false;
-    for (const TransitionEvent& event : ctx.transition_events) {
-        auto warn = [&](const char* method) {
-            MapDiagnostic diagnostic = event.source;
-            diagnostic.message =
-                std::string("'BeginTransition' is required before '") + method + "'.";
-            ctx.diagnostics.push_back(std::move(diagnostic));
-        };
-        switch (event.kind) {
-        case TransitionEventKind::CurveBeginTransition:
-            curve_transition_pending = true;
-            break;
-        case TransitionEventKind::CurveBegin:
-            if (event.argument_count == 2) {
-                if (!curve_transition_pending) warn("Begin");
-                curve_transition_pending = false;
-            }
-            break;
-        case TransitionEventKind::CurveBeginCircular:
-            if (!curve_transition_pending) warn("Begin");
-            curve_transition_pending = false;
-            break;
-        case TransitionEventKind::CurveEnd:
-            if (!curve_transition_pending) warn("End");
-            curve_transition_pending = false;
-            break;
-        case TransitionEventKind::GradientBeginTransition:
-            gradient_transition_pending = true;
-            break;
-        case TransitionEventKind::GradientBegin:
-            if (!gradient_transition_pending) warn("Begin");
-            gradient_transition_pending = false;
-            break;
-        case TransitionEventKind::GradientEnd:
-            if (!gradient_transition_pending) warn("End");
-            gradient_transition_pending = false;
-            break;
-        }
+    using own_track_transition_linkage::PairingState;
+    PairingState state;
+    for (size_t index = 0; index < ctx.transition_events.size(); ++index) {
+        const TransitionEvent& event = ctx.transition_events[index];
+        const auto step = state.advance({index, 0, event.argument_count, event.kind});
+        if (step.action != PairingState::Action::Consume || step.previous) continue;
+        const bool end = event.kind == TransitionEventKind::CurveEnd ||
+                         event.kind == TransitionEventKind::GradientEnd;
+        MapDiagnostic diagnostic = event.source;
+        diagnostic.message = end ? "'BeginTransition' is required before 'End'."
+                                 : "'BeginTransition' is required before 'Begin'.";
+        ctx.diagnostics.push_back(std::move(diagnostic));
     }
 }
 
@@ -2557,7 +2549,7 @@ std::unique_ptr<MapContext> parse_map_context(std::filesystem::path map_path,
     edit_timing.next(kme::timing::MapStage::ParseSyntaxDiagnostics);
     try {
         ScopedTimer timer(&ctx->timing.parse_seconds);
-        Parser parser(*ctx, std::move(loaded));
+        Parser parser(*ctx, std::move(loaded), ctx->source_overrides);
         parser.parse();
         {
             std::unordered_map<std::string, size_t> physical_messages;

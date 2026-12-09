@@ -583,7 +583,7 @@ void TextureImage::release() {
 }
 void App::save_history() {
     if (!save_history_state(history_path_, HistoryState{recent_maps_, creator_message_history_})) {
-        KME_ADD_LOG("[WARN] Failed to save history.ini");
+        KME_ADD_LOG(LogSeverity::Warning, "Failed to save history.ini");
     }
 }
 
@@ -649,7 +649,7 @@ void App::apply_pending_background_values(bool save_history_entry) {
     const double brightness = std::clamp(pending_bg_brightness_, 1.0, 200.0);
     if (bg_image_.srv) {
         if (const char* error = upload_background_texture(device_, bg_image_, brightness)) {
-            KME_ADD_LOG("[ERROR] Failed to adjust background image: " + bg_image_.path + ": " + error);
+            KME_ADD_LOG(LogSeverity::Error, "Failed to adjust background image: " + bg_image_.path + ": " + error);
             return;
         }
     }
@@ -680,9 +680,9 @@ bool App::apply_background_history(const BackgroundHistory& background) {
     bool exists = std::filesystem::exists(std::filesystem::path(utf8_to_wide(background.image_path)), ec);
     if (ec || !exists) {
         clear_background_image();
-        std::string message = "[WARN] Background image not found: " + background.image_path;
-        KME_ADD_LOG(message);
-        std::cerr << message << std::endl;
+        std::string message = "Background image not found: " + background.image_path;
+        KME_ADD_LOG(LogSeverity::Warning, message);
+        std::cerr << "[WARN] " << message << std::endl;
         return false;
     }
 
@@ -704,9 +704,9 @@ bool App::load_background_image(const std::string& path, bool reset_parameters) 
     bg_image_.release();
     const auto fail = [&](const std::string& reason) {
         const std::string message =
-            "[ERROR] Failed to load background image: " + path + ": " + reason;
-        KME_ADD_LOG(message);
-        std::cerr << message << std::endl;
+            "Failed to load background image: " + path + ": " + reason;
+        KME_ADD_LOG(LogSeverity::Error, message);
+        std::cerr << "[ERROR] " << message << std::endl;
         return false;
     };
 
@@ -714,11 +714,7 @@ bool App::load_background_image(const std::string& path, bool reset_parameters) 
     std::string decode_error;
     if (!decode_background_image_rgba(path, decoded, decode_error)) return fail(decode_error);
 
-    try {
-        bg_image_.path = path;
-    } catch (const std::bad_alloc&) {
-        return fail("memory allocation failed while retaining the image path");
-    }
+    bg_image_.path = path;
     bg_image_.width = static_cast<int>(decoded.width);
     bg_image_.height = static_cast<int>(decoded.height);
     bg_image_.pixels_rgba = std::move(decoded.pixels);

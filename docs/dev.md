@@ -93,7 +93,7 @@ ctest --test-dir build --output-on-failure
 
 Test executables and Debug diagnostic runners compile only in Debug. `build_dev.bat` enables `BUILD_TESTING`. `build_release.bat` disables tests and checks for stale `*_tests.exe` files in its output. Run `kme-cli.exe debug` commands and the PowerShell CLI contract separately from CTest. Verify the local `tests/` fixtures before running the diagnostics contract.
 
-`build\bin\typed_snapshot_tests.exe slop` runs regressions for object-key expressions, sparse Section indices, finite distances, and patch previews. These cases also belong to the snapshot/edit contracts.
+`build\bin\typed_snapshot_tests.exe slop` checks object-key expressions, sparse Section indices, Repeater/Section field rejection, patch previews, and finite distances. The snapshot and edit contracts also cover these cases.
 
 `build\bin\typed_snapshot_tests.exe patch-bench 7` performs full dry runs for 100, 1,000, and 10,000 deterministic updates and measures `plan.patch_sources`. Each size receives one warmup, followed by all samples and median/p95 results. Repetitions default to 7, with a range of 5–50. Run this benchmark explicitly.
 
@@ -171,7 +171,7 @@ This section describes the main responsibilities of files in `include/` and `src
 - **Scenario snapshots**: `KvScenarioPathWeightRow` stores relative paths, weights, and explicit-weight flags; v2 `KvScenarioSnapshot` stores the source hash and presence bits for eight fields; `KvScenarioEditDocument`/`KvScenarioEditPathRow` are call-scoped inputs to `kv_save_scenario_document()`.
 - **Values and source identity**: `KvValueKind` and `KvValue` represent null, numbers, strings, and continue; `KvSourceFileRow`, `KvSourceSpanRow`, `KvStatementRow`, `KvElementRow`, and `KvRowMetadata` retain physical files, Include stacks, byte/line/column spans, original arguments, parse order, and stable edit IDs.
 - **Typed rows**: `KvTrack`, `KvStation*`, `KvStructure*`, `KvRepeater*`, `KvSignal*`, `KvSection*`, `KvSound*`, `KvOtherTrain*`, and POD records for curves, gradients, speed limits, and environmental effects define each row's fields. Variable arguments reference shared value arrays through `KvSpan`.
-- **Root snapshots**: `KvMapSnapshot` collects the string arena, values, typed row arrays, geometry matrices, source registries, capability bits, and content/geometry revisions. `KvSceneGeometrySnapshot` holds scene control points and track matrices with an independent invalidation lifecycle.
+- `KvMapSnapshot` owns the control points, geometry matrices, string arena, typed rows, source registry, capabilities, and content/geometry revisions. `KvSceneGeometrySnapshot` carries the scene track geometry and has its own invalidation lifecycle.
 - **Edit protocol**: `KvEditField` and `KvEditTargetSnapshot` describe editable fields; `KvEditOperation`, `KvEditChange`, and `KvEditBatch` represent insert/update/delete requests. Distance resolution, patch previews, committed files/rows, and `KvEditReportSnapshot` describe validation and commit results. Requests and snapshots check versions and structure sizes as specified by the public headers; field changes require synchronized EXE/DLL updates.
 
 #### `include/model_loader.h`
@@ -272,7 +272,7 @@ Map expressions coerce operands through `as_number()`. Numeric edit fields use `
 - **Lexer and statement loop**: `Parser::parse()` processes the file; `eof()`, `peek()`, `skip()`, `accept()`, and `expect()` handle whitespace, comments, and punctuation. Diagnostics retain locations, with `finish_statement()`/`synchronize_statement()` recovering at the next statement.
 - **Objects, functions, and expressions**: `parse_label()`, `parse_variable_name()`, `parse_map_object()`, `parse_map_function()`, and `parse_map_args()` build `MapObject`/`MapFunction`; `parse_expression()`, `parse_prefix()`, `parse_primary()`, `apply_binary()`, and `call_function()` implement precedence, variables, strings, numbers, and supported math functions.
 - **Include workflow**: `include_path_is_simple_string()` checks preview paths; `make_child_seed()` inherits ordinary variables and Include identity, starting the child at zero distance with an empty distance expression. `parse_include_context()` supports parallel parsing; `queue_include()` and `flush_pending_includes()` merge sources, diagnostics, events, and variable writes in original order, preserve the parent distance, and reparse stale variable dependencies. Random engines derive from the process-session seed, source path, and lexical Include order. Reparsing retains the queued seed so Preview/Edit loads and working-copy reparses can replay unchanged `rand()` calls.
-- **Syntax validation and dispatch**: `method_rules()` defines arity/null rules; `object_path()` and `validate_statement()` enforce general syntax; `dispatch()` routes top-level objects to specialized handlers. `record_deferred_semantics()` records keys requiring validation after resource lists have loaded.
+- `method_rules()` defines each method's key and argument shape. `validate_statement()` produces the view consumed by the handlers and emits source-positioned warnings for retained legacy shapes. `record_deferred_semantics()` records keys for validation after resource lists load. Include workers share the root's immutable source overrides.
 - `dispatch_curve()`, `dispatch_gradient()`, and `dispatch_legacy()` record curve, gradient, and legacy events. `dispatch_track()` records typed other-track changes and uses `other_track_geometry::statement_events()` to expand them into position, interpolation, gauge, center, and cant events.
 - **Resource lists**: `load_resource_list()` and `record_resource_list_load()` retain Load expressions, evaluated paths, and source identities. `parse_station_list()`, `parse_structure_list()`, `parse_signal_aspect_list()`, and `parse_sound_list()` turn physical rows into typed editable records; `parse_other_train_file()` reads other-train files.
 - **Map-element dispatch**: `dispatch_station/speedlimit/section/signal/beacon/pretrain/structure/sound/train/repeater/irregularity/background/adhesion/cab_illuminance/fog/draw_distance()` and three noise handlers check method shapes, read arguments, and append rows; `add_other_train_definition()` registers Train definitions.
@@ -291,7 +291,7 @@ Map expressions coerce operands through `as_number()`. Numeric edit fields use `
 
 - **Own-track generation**: `sort_unique()` and `append_arange()` combine event and regular sample points; `generate_owntrack()` writes distance, XYZ, orientation, radius, gradient, cant, and related columns; `generate_curveradius()` produces curve-radius plot data.
 - `build_othertrack_buffer()` converts parsed other-track events and passes them to `other_track_geometry::sample()` to build matrices aligned with the own track, including validity data. The shared sampler uses `relative_position()` for curve-relative offsets and `CantProcessor` from `track_event_cursor.h` for cant transitions.
-- **Relocation and placement**: `relocate()` translates geometry to stable local coordinates; `build_structure_put_buffer()` supplies distance-sampled transforms for structure placement.
+- `relocate()` sorts the parsed track events and maintains other-track ranges. The shared geometry samplers compute coordinates and projection. `build_structure_put_buffer()` supplies distance-sampled transforms for structure placement.
 - **Adaptive scene control points**: angle/matrix helpers and `build_scene_adaptive_controlpoints()` combine events, model spans, curvature, gradients, and the requested range into control points with adaptive density.
 #### `src/maploader/maploader_identity.cpp`
 
@@ -312,21 +312,21 @@ Map expressions coerce operands through `as_number()`. Numeric edit fields use `
 - `changed_field()` and number/string/value/track-key readers overlay a `MapEditChange` on snapshot values, rejecting invalid numbers or missing required values.
 - `write_structure_model()`, `write_sound_list()`, `write_structure_put()`, `write_structure_between()`, `write_station_put/list()`, `write_signal_aspect/put()`, `write_repeater()`, and `write_*` handlers for beacon, sound, noise, background, adhesion, and fog define the fields expected to remain equal or change for each kind.
 - `write_curve()`, `write_gradient()`, and `write_other_track_change()` retain method, arity, and pairing; `write_section_row()` supports variable value lists; `reject_unknown_target_fields()` rejects undeclared fields.
-- `build_semantic_map_snapshot()` traverses protected elements to build an edit-ID-to-semantics index and map/environment fingerprints. `expected_target_semantic()` computes update/delete expectations; `FakeInsertSnapshotState`, `insert_semantic_container()`, and `expected_insert_semantic()` construct equivalent expectations for insertions.
+- `build_semantic_map_snapshot()` traverses protected elements to build an edit-ID-to-semantics index and map/environment fingerprints. `expected_target_semantic()` computes update/delete expectations. `FakeInsertSnapshotState`, `editable_row_semantic_container()`, and `expected_insert_semantic()` construct equivalent expectations for insertions.
 
 #### `src/maploader/maploader_edits.cpp`
 
-- `copy_utf8_view()` and `copy_edit_batch()` validate pointer/length pairs, operations and duplicate fields, read the recognized option bit, and copy the call-scoped values into `MapEditChange`.
+- `copy_utf8_view()` and `copy_edit_batch()` validate call-scoped views, operations, and field names, then copy them into `MapEditChange`. `KvEditChange.flags` carries confirmations for an environment mismatch and a Repeater change point.
 - **Patch locations**: `load_source_patch()` reads the working copy; `source_range_in_text()`, `safe_statement_removal_range()`, and preview helpers convert `SourceSpan` to UTF-8 text ranges while preserving neighboring comments and statements.
-- **Distance expressions**: scanners identify predefined `distance`, top-level addition/subtraction, and safe numeric addends. `find_safe_numeric_distance_addend()`, `apply_delta_to_distance_addend()`, and `adjust_distance_expression_by_delta()` preserve variable expressions and modify safe constants where possible, otherwise proposing distance resolution.
+- `suggested_distance_expression_for_target()` retains the original expression and adjusts a safe numeric addend, or appends a delta. Expressions that reference predefined `distance` use manual distance resolution.
 - **Arguments and CSV**: BVE argument splitting/quoting and numeric/optional/value/key helpers preserve unchanged raw arguments; CSV parsing, equivalence checks, and `build_editable_csv_list_statement()` preserve delimiters, trailing fields, and encoding representability.
 - **Statement builders**: `build_structure_model/sound_list/station_list/signal_aspect_statement()` handles list rows; `build_station_put/structure_put/signal_put/repeater_statement()` handles explicit method/argument-shape conversions, including both directions between normal and zero-offset Structure/Repeater forms. Other `build_*` functions cover curves, gradients, other tracks, Section, speed limits, beacons, sounds/noises, and effects while retaining method and argument shape.
 - **Targets and target snapshots** use a MapContext index built on the first lookup. Each edit ID identifies a typed row or statement by index. `build_edit_target_snapshot()` returns the fields, original values, raw arguments, constraints, `sourceHash`, and `expectedSourceHash`.
-- **Insertion validation**: `validate_insert_field_names()`, `validate_insert_method()`, and `validate_insert_change()` check row kind, method, and structured fields; `build_insert_statement()` generates ordinary BVE statements from them.
+- `validate_insert_field_names()`, `validated_insert_method()`, and `validate_insert_change()` check row kind, method, and structured fields. `insert_method_or_default()` chooses the method when the request omits it. `build_insert_statement()` emits ordinary BVE statements.
 - **Distance-section planning**: `DistanceSectionAnalysis/PlanningIndex` indexes physical files, Include invocations, and distance sections to plan initial blocks, gaps, final blocks, and EOF. Moves within a clear final section may extend in its direction; insertions prefer an existing unique position, with ambiguous positions offered to the user. Candidate filtering shares variable/physical-instance checks; the selected plan receives full semantic validation before apply or disk writes.
-- **Reports and transactional writes**: `build_edit_report_snapshot()` projects patch, resolution, and commit data; hash/temp-file helpers create staging files alongside the targets. `replace_files_transactionally()` replaces files in stages and rolls back failures; `TransactionalWriteError` retains both primary and rollback errors.
+- `build_edit_report_snapshot()` projects patch, resolution, and commit data. `replace_files_transactionally()` stages and replaces files and rolls back on failure. `TransactionalWriteError` reports the primary error and any rollback details in one message and records whether rollback completed.
 - **Full semantic validation**: `parse_report_candidate()` reparses with patch overrides; `validate_non_target_derived_state()`, `own_track_transition_state()`, and `validate_edit_report()` compare non-target elements, final variable bindings, station ownership, transition pairing, and each target's expected semantics. Valid edits may change the final current `distance`.
-- **Batch pipeline**: `build_edit_report()` prepares targets, groups physical contexts and target distances, resolves boundaries, generates updates/deletions/insertions, checks overlaps, reparses, and validates. Dry run, memory Apply, and direct Apply share this core.
+- `plan_staged_edit_batch()` applies resource-list Load changes to the candidate before replaying the rest of the ledger. In `build_edit_report()`, `plan_source_patches()` resolves physical targets and distance boundaries. `apply_source_patches()` checks overlaps and prepares encoded bytes. The batch then reparses and validates the candidate. Save commits the validated working copy.
 - **Working copy and commit**: `apply_patched_files_to_overrides()`, `reparse_context_with_overrides()`, and `apply_edit_report_to_memory()` update overrides while retaining the disk baseline; `reset_memory_edits()` returns to disk; `populate_committed_edit_state()` records saved identities; `commit_memory_edits()` rechecks and transactionally writes all overrides.
 
 #### `src/maploader/maploader.cpp`
@@ -344,7 +344,7 @@ The production GUI enables the background edit queue after constructing `App`. I
 - `probe_bve_file_kind()` reads the start of the file to distinguish Map, Scenario, and Unknown. Unreadable files remain Unknown so the normal load path can report the detailed error.
 - `load_scenario_document()` parses `BveTs Scenario 2.00` in its declared encoding, handles `#`/`;` comments and last-value-wins duplicate fields, and retains eight official fields, source hash/presence bits, and source-relative Route/Vehicle paths, weights, and explicit-weight flags. An entirely empty Vehicle value emits a warning and retains its presence bit with zero candidates, allowing a valid Route map to load.
 - `save_scenario_document()` rereads disk and checks the expected source hash. It minimally patches candidates in the last effective field when counts match, or rewrites that field's complete candidate value when counts change. Candidate paths must be nonempty, avoid reserved syntax characters, and use positive finite weights. Existing Route fields require at least one candidate; Vehicle accepts zero or more, with nonempty drafts creating a missing Vehicle field and zero candidates clearing an existing value. Full reparsing precedes shared transactional writeback.
-- `resolve_scenario_route_candidates()` reuses the parsed Scenario, resolves Route paths relative to its directory, and verifies target files exist; snapshot reading retains the declared data.
+- Scenario opening builds the preview and the ordered Route choices from one hydrated snapshot. It resolves each Route relative to the Scenario and checks that every target is a regular file. `kv_resolve_scenario_routes()` continues to provide the external candidate lookup.
 
 #### `src/maploader/diagnostics.h` and `src/maploader/diagnostics.cpp`
 
@@ -378,8 +378,8 @@ The production GUI enables the background edit queue after constructing `App`. I
 
 #### `src/main_window/maploader_runtime.cpp`
 
-- `KME_MAPLOADER_FUNCTIONS` is the symbol inventory. `MaploaderRuntime` loads `maploader.dll` from `runtime_paths::dll_path()`, resolves all functions including the sole load entry point `kv_load_map_ex()`, and checks `kv_api_version()==KV_MAPLOADER_API_VERSION`. Failures include Win32 error text.
-- The global `kv_*` wrappers use the bound DLL functions after checking `MaploaderRuntime::available()`. Errors are exposed through the existing last-error API.
+- `KME_MAPLOADER_FUNCTIONS` lists the required symbols. `MaploaderRuntime` loads `maploader.dll` from `runtime_paths::dll_path()` and checks the exact ABI version. The diagnostic identifies the Win32 loader error, missing symbol, or version mismatch.
+- The global `kv_*` wrappers expose binding failures through the last-error API. A nonempty DLL handle, string, or snapshot is released directly with its matching bound function.
 
 #### `src/main_window/runtime_paths.h` and `src/main_window/runtime_paths.cpp`
 
@@ -402,7 +402,7 @@ The production GUI enables the background edit queue after constructing `App`. I
 - `gui_common_utils.cpp` centralizes fonts, theme/log colors, encoding conversion, numeric formatting, paths, and distance-jump controls; `background_image.cpp` owns WIC decoding, background texture rebuilding, and background persistence in history.
 - `toolbar_icons.cpp` owns shared DPI-aware icon button sizing, rendering, and the WIC/D3D11 cache for embedded textures.
 - `map_snapshot_hydration.cpp` builds `MapModel`, row metadata, Station edit IDs, speed-limit caches, and transition links from typed snapshots, and copies Scenario snapshots for both loading and saving; `map_load_pipeline.cpp` handles Map/Scenario detection, Scenario draft baselines, Route candidates, asynchronous map loading, entry history, result application, metadata merging, load timing, and geometry regeneration.
-- `map_edit_queue.cpp` orders typed edits, Undo, Redo, Revert All, and Save. `edit_ledger.cpp` prepares worker results and publishes the working copy and views. `distance_resolution_workflow.cpp` handles source-boundary choices for a queued transaction.
+- `map_edit_queue.cpp` orders typed edits, Undo, Redo, Revert All, and Save. `edit_ledger.cpp` prepares worker results and publishes the working copy and views. Alignment updates publish the candidate's station positions and jump list with its geometry. `distance_resolution_workflow.cpp` handles source-boundary choices for a queued transaction.
 - `edit_benchmark.cpp` provides the separate Debug edit benchmark: real inputs are used for in-memory Apply/Delete/Revert with byte protection; Save runs on regular-file copies in an exclusive temporary directory that preserves relative dependencies. It also checks refresh coalescing, rollback, and stage-timing contracts.
 - `element_inspector_data.cpp` manages opening and locating the Inspector, field and scene edit data, and Apply; `element_inspector_render.cpp` renders Inspector fields, optional insertion parameters, and variable-length Repeater/Section controls and normalizes which optional insertion parameters are enabled.
 - `editable_list_drafts.cpp` manages resource-list drafts; `new_element_wizard.cpp` owns new-element templates, the wizard, structured insertion, and the state and rendering of the New File wizard; `headless_entrypoints.cpp` reuses production App workflows for new-element, resource-list replacement/insertion, New File wizard, and Scenario creation contracts.
@@ -438,7 +438,7 @@ The production GUI enables the background edit queue after constructing `App`. I
 
 #### `src/canvas2d/canvas2D.cpp`
 
-- **Queries and view data:** `nearest_own_index()`, `sample_matrix_track_point()`, `track_info_at()`, `speed_at()`, and `curve_sections()` sample values for measurements and overlays. `current_plan_data()` caches own-track samples, stations, speed limits, and markers by their geometry and visibility inputs. `fit_plan_view()` combines the cached bounds with visible other tracks and Repeater endpoints and block corners. Each side receives padding equal to 5% of the longest combined edge. Profile data uses the same build/current split.
+- **Queries and view data:** `nearest_own_index()`, `track_info_at()`, `speed_at()`, and `build_plan_curve_sections()` sample values for measurements and overlays. `current_plan_data()` caches own-track samples, stations, speed limits, and markers by their geometry and visibility inputs. `fit_plan_view()` combines the cached bounds with visible other tracks and Repeater endpoints and block corners. Each side receives padding equal to 5% of the longest combined edge. Profile data uses the same build/current split.
 - **View controls and rendering:** Measurement, focus, coordinate conversion, and `jump_to_distance()` share navigation. `render_plan_canvas()` coordinates mouse/touch input, visible-distance calculation, and drawing the background, grid, tracks, Repeaters, stations, markers, labels, 3D position, and focus.
 
 #### `src/canvas2d/canvas2d_alignment.cpp` and `src/shared/own_track_geometry.cpp`
@@ -457,7 +457,7 @@ The production GUI enables the background edit queue after constructing `App`. I
 
 #### `src/canvas2d/canvas2d_marker_cache.h` and `src/canvas2d/canvas2d_marker_cache.cpp`
 
-- Matrix row/sample/lower/upper-bound functions sample own/other-track matrices by distance; local-offset functions position markers. Repeater LOD, bounds, and chunk construction define continuous scenery coverage.
+- Matrix row/sample/lower/upper-bound functions sample own/other-track matrices by distance; local-offset functions position markers. Repeater LOD, bounds, and chunk construction define continuous scenery coverage. `sample_matrix_track_point()` samples points for plan navigation.
 - `rebuild_speed_limit_marker_overlay_cache()` and `rebuild_marker_overlay_cache()` build plan markers, Repeater segments, and other-train paths from edit IDs, source rows, and track positions. `App` owns the caches and their invalidation. `table_navigation.cpp` sizes the visibility arrays.
 
 #### `src/canvas2d/canvas2d_interaction.h` and `src/canvas2d/canvas2d_interaction.cpp`
@@ -478,7 +478,7 @@ The production GUI enables the background edit queue after constructing `App`. I
 
 - Helpers draw vector curves, titles/units, axis-edge masks, left/right radius signs, bottom-anchored labels, and vertical profile markers; RAII classes temporarily override ImPlot fit-button and wheel-zoom behavior.
 - Touch zoom converts `TouchFrame` into X or XY axis limits and uses `preserved_plot_span()` to retain a reasonable span when data is empty or rebuilt.
-- `render_profile_plot()` draws distance/elevation, gradient fills and labels, stations, speed limits, and editable curve/gradient markers, and handles shared focus, double-click measurement, hover, and context actions.
+- `render_profile_plot()` draws distance and elevation, gradient annotations, stations, and editable markers. It shares focus, double-click measurement, hover, and context actions.
 - `render_radius_plot()` draws distance/curve radius, separates left and right curves, and reuses transition-marker linkage. `render_plots()` allocates window space for the current 2D mode and shares cached `ProfileData`.
 
 ### 3D rendering and scene construction
@@ -547,10 +547,10 @@ The following files are under `src/table/` and compiled separately by CMake. `Ap
 
 | Module | Responsibility |
 | --- | --- |
-| `datatable.cpp` | Shared table window lifetime and dock/focus handling, cell and numeric conversion, and semantic annotations for scene track keys |
+| `datatable.cpp` | Shared table windows, cell menus and wrapping, `TableFindState` text search, cell conversion, and scene track key annotations |
 | `datatable_internal.h` | Private inline column definitions and internal action/view/helper declarations; windows, cache construction, and specialized templates live in their respective `.cpp` files |
 | `datatable_cache.cpp` | Full `TableUiCache` hydration, dynamic Section/Signal columns, merged Repeater display rows, column-width measurement, and runtime speed-limit cache refresh |
-| `datatable_find.cpp` | Case-insensitive find/reset/step, unused-key search, and dedicated Structure/Signal/Sound App search APIs |
+| `datatable_find.cpp` | Unused-key search and dedicated Structure, Signal, and Sound search APIs |
 | `datatable_resource_lists.cpp` | Station.Put window, Shared editable-list rendering and Station, Structure model, Signal aspect, Sound, and Sound3D resource-list windows |
 | `datatable_route_tables.cpp` | Other-track, Structure, other-train, Repeater, Signal.Put, Section, and Variable windows |
 | `datatable_effect_tables.cpp` | Beacon, Irregularity, sound/noise, Background, Adhesion, CabIlluminance, Fog, Lighting, DrawDistance, and SpeedLimit windows |
@@ -563,7 +563,7 @@ Map tables read `TableUiCache` and visibility state, and call shared `App` metho
 #### `src/table/table_navigation.cpp`
 
 - `invalidate_table_cache()` clears revisions and derived rows; `reset_marker_visibility()` and `sync_marker_visibility_sizes()` keep 2D marker flags aligned with model row counts.
-- Structure, Repeater, and Signal `locate_*_on_plan/in_list/in_scene_preview()` functions update plan focus, table highlights/window visibility, and Canvas3D jumps. Repeater navigation also handles End and change boundaries.
+- The Structure, Repeater, and Signal navigation functions locate and highlight rows in the table, plan, and scene. Repeater End and change-point matches come from linkage and cached rows. `datatable_route_tables.cpp` owns the delete menu.
 - `standard_marker_navigation()` binds each standard marker kind to its Plan cache, visibility setting, table window, focus, scroll, and highlight state. A compile-time check requires one entry per kind between `None` and `Count`. The Plan, table, and Scene actions share this mapping.
 - Locating an other-train stop opens its group and stop row. `can_locate_scene_preview_row()` checks that the Scene has started and model loading is complete before navigation from a table or the Repeater Inspector.
 
@@ -579,12 +579,12 @@ Map tables read `TableUiCache` and visibility state, and call shared `App` metho
 Headless helpers manage COM, graphics contexts, output, timing and typed snapshots. Route-based table benchmarks require a map path. Route and Scenario writeback contracts use temporary source copies; fixture creation belongs to the individual contracts.
 
 - Timing statistics, hashes, snapshot summaries, log capture, and UTF-8 report files provide deterministic diagnostic output. `edit_benchmark.cpp` and `src/table/datatable_benchmark.cpp` own their respective benchmarks.
-- **Load, geometry, and scene checks:** Basic Map loading validates snapshot structure and matrices; Scenario loading validates v2 snapshots, edit roundtrips, candidate selection, and the resolved map. Plan/scene benchmarks repeatedly build caches and report stage timings, counts, and hashes; camera transfer checks the pose across rebuilds; scene debugging reads pixels and fog state to validate rendering.
-- **`typed_edit_headless`:** `Field/Change/Batch/Report` are RAII wrappers for the public edit ABI, managing string-view lifetimes, copies of dry-run/apply/commit reports, and failure information.
+- Map loading checks the typed snapshot call and reports matrix dimensions, finite values, and hashes. Scenario loading checks the v2 snapshot, selected Route, and edit round trip. Camera transfer builds the scene once and compares the initial pose with the pose after a jump. Scene benchmarks and render contracts report cache, timing, pixel, and fog data.
+- `typed_edit_headless::Field`, `Change`, and `Report` hold ordinary data. `Batch` owns the strings behind the call-scoped ABI views. The helpers copy the dry-run, Apply, or commit report before its storage expires.
 - **Distance/own-track/other-track batches:** `distance_batch_headless` uses handles, edit targets, boundary choices, and reports to drive multi-file/Include/variable cases; own/other-track modes check method and argument-shape preservation, Apply/Reset/Commit, and geometry changes.
 - **List and linked edits:** `station_list_edit_headless` checks row clearing, reordering, deletion, and encoding on the supplied map. `repeater_batch_headless` checks ten linked distance edits. `section_edit_batch_headless` covers variable-length parameters, nulls, and source expressions.
 - `repeater_key_edit_headless` and `other_track_key_edit_headless` check complete and incomplete renames, conflicts, Apply, and Reset.
-- **Insertion and source anchors:** Insert modes check allowed templates and distance blocks. The typed edit contract checks unknown fields. Source-anchor/roundtrip modes check physical files, Include stacks, line/column/span, stable IDs, and consistency after saving and reloading.
+- Insertion modes check the templates and distance blocks. Source-anchor and roundtrip modes check physical source locations, targets, and re-reading. The typed edit contract covers undeclared fields and Include-stack cases.
 - **UI and persistence checks:** Table find checks case handling, exact/step/unused state; touch uses synthetic input to check tap, long press, scroll, pinch, and consumption. Settings persistence uses a temporary directory to check canonical formats, defaults for invalid entries, file bytes after loading, and History boundaries. Each entry point reports PASS/FAIL.
 
 #### `src/main_window/edit_benchmark.cpp`
@@ -642,7 +642,7 @@ App / MapModel
 
 ### Parsing, geometry, and source fidelity
 
-Support BVE Map 2.0+, existing legacy syntax, Include, variables, predefined `distance`, math functions, comments, and UTF-8/BOM, UTF-16LE/BE, and CP932/Shift_JIS input. Parsing and presets use official, general BVE syntax.
+Support BVE Map 2.0+, existing legacy syntax, Include, variables, predefined `distance`, math functions, comments, and UTF-8/BOM, UTF-16LE/BE with BOM, and CP932/Shift_JIS input. Parsing and presets use official, general BVE syntax.
 
 Each Map context starts at distance zero with a local distance expression. Include inherits ordinary variables and source identity; merging preserves the parent's distance and expression while incorporating child events, control points, and variable writes. Parallel preparse results are checked against variable dependencies and reparsed when needed.
 
@@ -655,9 +655,9 @@ When AI coding tools change BVE map, list, or Scenario reading, validation, type
 `scenario_route.cpp/.h` manages these workflows:
 
 - **Read and preview:** Detect the file type, validate the `BveTs Scenario 2.00` header, decode the declared encoding, process `#`/`;` comments, and retain the last occurrence of each of the eight official fields, relative paths, weights, source hash, and field-presence bits. Snapshots can preview Scenarios with a missing Route field or missing target files.
-- **Open a map:** `kv_resolve_scenario_routes()` checks Route candidates and target files, then passes them to the map loader for validation. Vehicle data is used for preview; an entirely empty Vehicle emits a warning and permits the valid Route map to load. The GUI retains the Scenario preview if Route resolution or map loading fails.
+- The GUI resolves Route candidates from the same snapshot it uses for the preview. It checks that every target is a regular file before loading the selected Map. Vehicle data appears in the preview. An empty Vehicle field produces a warning and Map loading continues. The Scenario preview stays open if Route resolution or Map loading fails.
 - **Save a draft:** The GUI commits Scenarios directly through Save. Existing Route fields retain at least one candidate; Vehicle supports first-candidate input/file selection, missing-field creation, and clearing its final candidate. Empty placeholders keep the draft clean, and structural candidate changes run after table rendering. Nonempty candidates retain draft order, require paths without reserved syntax characters, and use finite positive weights. Equal candidate counts are patched item by item; count changes rewrite that field's candidate value. A zero-candidate draft preserves a missing Vehicle field or clears an existing value. Source-hash checks and full reparsing precede transactional writes, which preserve encoding, BOM, and line endings.
-- **Create a file:** The New File wizard uses `build_new_scenario_file_content()` to generate UTF-8/CRLF in official key order, creates the file exclusively, and reparses it for validation. Route/Vehicle start as single unweighted paths; multiple candidates and weights are edited in the Scenario File tab.
+- The New File wizard uses `build_new_scenario_file_content()` to write UTF-8/CRLF in official key order. It reparses the staged sibling file before publishing it exclusively. Route and Vehicle start as single unweighted paths. The Scenario File tab edits multiple candidates and weights.
 
 #### Curve parameters and lighting
 
@@ -763,7 +763,7 @@ powershell.exe -NoProfile -File .\tests\cli_contract.ps1 -Executable .\build\kme
 powershell.exe -NoProfile -File .\tests\cli_contract.ps1 -Executable .\build_release\kme-cli.exe
 ```
 
-Win32 tries hardware device creation first and uses WARP when creation returns `DXGI_ERROR_UNSUPPORTED`. The CLI uses process-wide `SetErrorMode` to suppress system error dialogs. Persistence contracts use isolated INI directories.
+The Win32 window retries with WARP only after `DXGI_ERROR_UNSUPPORTED`. The offscreen renderer retries with WARP after a hardware creation failure and reports both HRESULTs if WARP also fails. The CLI suppresses system dialogs with `SetErrorMode`. Persistence contracts use isolated INI directories.
 
 ### Canvas PNG export
 
@@ -798,7 +798,7 @@ After timing, scene contracts compare double-precision instance fingerprints, pi
 
 `edit-stationary`, `edit-drag`, and `edit-wheel` measure the draft renderer, input-to-preview latency, worker runs, and reused rows. The drag benchmark also checks Esc cancellation. The own-track edit command checks draft coalescing, Include source fidelity, and agreement between shared preview geometry, memory Apply, and Save/reopen.
 
-Plan, scene, and own-track-edit share temporary Map/Include contracts for Interpolate's 0/1/2-argument forms, Apply/Delete/Reset, source identity, and unique editable markers. Real routes are checked against available targets; empty row, event, and marker sets must agree, and instance-dependent checks are reported as not applicable. Own-track-edit also checks Preview→Edit merging, including maps that select source files through `rand()`.
+Plan, scene, and own-track-edit share temporary Map/Include contracts for Interpolate's 0/1/2-argument forms, Apply/Delete/Reset, source identity, and unique editable markers. Checks on real routes use the available targets. Empty row, event, and marker sets must agree. Checks that require instances report their applicability. Own-track-edit also checks Preview→Edit merging, including maps that select source files through `rand()`. Use `own-track-edit --route-only` for the editing checks on the supplied Map.
 
 `kme-cli.exe debug table-cache-bench` uses Edit metadata, a D3D11 device for toolbar textures, and an ImGui/ImPlot context with INI persistence disabled. Each sample measures a cold-cache rebuild, the mean time per hit across 100,000 warm-cache calls, and one frame drawing all tables. The benchmark verifies fingerprints for rows, cells, identity, dynamic headers, and widths. Source byte and hash checks run outside the timed interval. Defaults are 5 repeats (range 1–100) and 25 m sampling. Structure search reports `PASS`, `FAIL`, or `SKIP` with the reason for a skip.
 
@@ -926,7 +926,7 @@ Select relevant checks for map/Include loading and reload, plan/profile/radius v
 
 ## Build scripts, dependencies, and distribution
 
-- CMake owns build configuration; batch scripts run the Windows build workflow.
+- The Debug and Release batch entry points use `cmake/build_profile.bat` for shared toolchain setup, build steps, output checks, and notices. Each profile applies its own test-binary checks.
 - Preserve `NINJA_EXE`, `VCPKG_ROOT`, and the `x64-mingw-dynamic` fallback.
 - Place both EXEs and the notice files at the output root, DLLs in `bin`, and INI files in `settings`.
 - Distribution cleanup retains `komapedit.exe`, `kme-cli.exe`, `bin`, `settings`, `LICENSE`, `NOTICE`, and `THIRD_PARTY_NOTICES.md`.
