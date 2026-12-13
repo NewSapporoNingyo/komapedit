@@ -38,6 +38,7 @@ constexpr std::array<IconResource, static_cast<std::size_t>(Icon::Count)> resour
     {IDR_TOOLBAR_TRANSLATE, "translate"},
     {IDR_TOOLBAR_ROTATE, "rotate"},
     {IDR_TOOLBAR_EDIT, "edit"},
+    {IDR_TOOLBAR_APPLY, "apply"},
     {IDR_TOOLBAR_OPEN, "open"},
     {IDR_TOOLBAR_RELOAD, "reload"},
     {IDR_TOOLBAR_RELOAD_GEOMETRY, "reload-geometry"},
@@ -163,39 +164,62 @@ ID3D11ShaderResourceView* Cache::texture(Icon icon, std::size_t source_index) {
 }
 
 bool Cache::button(Icon icon, const char* tooltip, bool selected) {
+    return draw_button(icon, std::nullopt, tooltip, selected);
+}
+
+bool Cache::combined_button(Icon left_icon, Icon right_icon, const char* tooltip) {
+    return draw_button(left_icon, right_icon, tooltip, false);
+}
+
+bool Cache::draw_button(Icon left, std::optional<Icon> right, const char* tooltip, bool selected) {
     const float dpi_scale = ImGui::GetWindowDpiScale();
     const Size size = size_for_dpi(dpi_scale);
     const float pixels = static_cast<float>(size.display_pixels);
     const ImGuiStyle& style = ImGui::GetStyle();
+    const float gap = std::round(style.ItemInnerSpacing.x);
+    const ImVec2 separator = right ? ImGui::CalcTextSize("&") : ImVec2();
+    const float extra_width = right ? pixels + separator.x + 2.0f * gap : 0.0f;
+    ImVec2 dimensions = button_size(size);
+    dimensions.x += extra_width;
     const bool disabled = (ImGui::GetCurrentContext()->CurrentItemFlags & ImGuiItemFlags_Disabled) != 0;
     const ImVec4 frame = style.Colors[disabled ? ImGuiCol_FrameBg :
         selected ? ImGuiCol_Button : ImGuiCol_FrameBgActive];
     const ImVec4 hover = style.Colors[disabled ? ImGuiCol_FrameBg :
         selected ? ImGuiCol_ButtonHovered : ImGuiCol_Button];
     const ImVec4 active = style.Colors[disabled ? ImGuiCol_FrameBg : ImGuiCol_ButtonActive];
-    ImGui::PushID(resources[static_cast<std::size_t>(icon)].name);
+    ImGui::PushID(resources[static_cast<std::size_t>(left)].name);
+    if (right) ImGui::PushID(resources[static_cast<std::size_t>(*right)].name);
     ImGui::PushStyleColor(ImGuiCol_Button, frame);
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, hover);
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, active);
-    const bool pressed = ImGui::Button("##toolbar_icon", button_size(size));
+    const bool pressed = ImGui::Button("##toolbar_icon", dimensions);
     ImGui::PopStyleColor(3);
+    if (right) ImGui::PopID();
     ImGui::PopID();
 
     const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
     if (ImGui::IsItemVisible()) {
         const ImVec2 min = ImGui::GetItemRectMin();
         const ImVec2 max = ImGui::GetItemRectMax();
-        const ImVec2 origin(std::floor((min.x + max.x - pixels) * 0.5f),
-                            std::floor((min.y + max.y - pixels) * 0.5f));
+        const float left_x = std::floor((min.x + max.x - pixels - extra_width) * 0.5f);
+        const float icon_y = std::floor((min.y + max.y - pixels) * 0.5f);
         auto* draw_list = ImGui::GetWindowDrawList();
         if (selected) {
             draw_list->AddRect(min, max, ImGui::GetColorU32(ImGuiCol_CheckMark),
                                style.FrameRounding, dpi_scale);
         }
-        const auto id = reinterpret_cast<ImTextureID>(texture(icon, size.source_index));
-        draw_list->AddImage(id, origin, ImVec2(origin.x + pixels, origin.y + pixels),
-                            ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f),
-                            ImGui::GetColorU32(ImGuiCol_Text, selected || hovered ? 1.0f : 0.85f));
+        const ImU32 tint = ImGui::GetColorU32(ImGuiCol_Text, selected || hovered ? 1.0f : 0.85f);
+        const auto draw_icon = [&](Icon icon, float x) {
+            const auto id = reinterpret_cast<ImTextureID>(texture(icon, size.source_index));
+            draw_list->AddImage(id, ImVec2(x, icon_y), ImVec2(x + pixels, icon_y + pixels),
+                                ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), tint);
+        };
+        draw_icon(left, left_x);
+        if (right) {
+            const float text_y = std::floor((min.y + max.y - separator.y) * 0.5f);
+            draw_list->AddText(ImVec2(left_x + pixels + gap, text_y), tint, "&");
+            draw_icon(*right, left_x + extra_width);
+        }
     }
     if (hovered) ImGui::SetTooltip("%s", tooltip);
     return pressed;

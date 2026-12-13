@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstddef>
+#include <optional>
 #include <stdexcept>
 
 struct ID3D11Device;
@@ -19,6 +20,7 @@ namespace toolbar_icons {
 
 enum class Icon {
     Move, Measure, Select, MileageSelect, Translate, Rotate, Edit,
+    Apply,
     Open,
     Reload,
     ReloadGeometry,
@@ -64,8 +66,10 @@ public:
     Cache& operator=(const Cache&) = delete;
 
     bool button(Icon icon, const char* tooltip, bool selected = false);
+    bool combined_button(Icon left_icon, Icon right_icon, const char* tooltip);
 
 private:
+    bool draw_button(Icon left, std::optional<Icon> right, const char* tooltip, bool selected);
     ID3D11ShaderResourceView* texture(Icon icon, std::size_t source_index);
 
     ID3D11Device* device_;

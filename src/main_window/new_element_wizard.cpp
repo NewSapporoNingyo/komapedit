@@ -2057,7 +2057,7 @@ void App::render_new_element_wizard() {
         }
         ImGui::Separator();
         ImGui::BeginDisabled(wizard.awaiting_validation);
-        if (ImGui::Button(tr("button.ok").c_str())) {
+        if (toolbar_icons_.button(toolbar_icons::Icon::Apply, tr("button.ok").c_str())) {
             if (wizard.apply_then_open_created_element) {
                 wizard.apply_then_open_created_element = false;
                 wizard.close_after_successful_apply = false;
@@ -2070,7 +2070,8 @@ void App::render_new_element_wizard() {
             !wizard.return_inspector_request.has_value() ||
             wizard.apply_then_open_created_element;
         ImGui::BeginDisabled(!jump_to_created_element_available);
-        if (ImGui::Button(tr("button.ok_and_edit").c_str())) {
+        if (toolbar_icons_.combined_button(toolbar_icons::Icon::Apply, toolbar_icons::Icon::Edit,
+                                           tr("button.ok_and_edit").c_str())) {
             wizard.apply_then_open_created_element = true;
             request_edit_ui_operation(PendingEditUiOperation::ApplyNewElement);
         }
@@ -2078,7 +2079,7 @@ void App::render_new_element_wizard() {
         ImGui::EndDisabled();
     }
     ImGui::SameLine();
-    if (ImGui::Button(tr("button.close").c_str())) {
+    if (toolbar_icons_.button(toolbar_icons::Icon::Close, tr("button.close").c_str())) {
         if (wizard.apply_then_open_created_element) {
             wizard.apply_then_open_created_element = false;
             wizard.close_after_successful_apply = false;
@@ -2345,20 +2346,23 @@ void App::render_new_file_wizard() {
             scenario_template ? wizard.scenario_draft : NewFileScenarioDraft{}});
     };
     ImGui::BeginDisabled(create_disabled);
-    if (ImGui::Button(tr("button.confirm").c_str())) {
+    if (toolbar_icons_.button(toolbar_icons::Icon::Apply, tr("button.confirm").c_str())) {
         request_create(false);
     }
     ImGui::EndDisabled();
     if (tpl.kind == NewFileKind::Map || scenario_template || project_template) {
         ImGui::SameLine();
         ImGui::BeginDisabled(create_disabled || load_state_.running);
-        if (ImGui::Button(tr("button.confirm_and_load").c_str())) {
+        if (toolbar_icons_.combined_button(toolbar_icons::Icon::Apply, toolbar_icons::Icon::Open,
+                                           tr("button.confirm_and_load").c_str())) {
             request_create(true);
         }
         ImGui::EndDisabled();
     }
     ImGui::SameLine();
-    if (ImGui::Button(tr("button.close").c_str())) wizard.open = false;
+    if (toolbar_icons_.button(toolbar_icons::Icon::Close, tr("button.close").c_str())) {
+        wizard.open = false;
+    }
     if (resource_list_already_referenced) {
         std::string message = tr("status.new_file.resource_list_already_present");
         constexpr std::string_view placeholder = "{resource_list}";

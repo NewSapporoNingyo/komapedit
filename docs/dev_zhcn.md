@@ -121,6 +121,8 @@ foreach ($size in 16, 20, 24, 28, 32, 40, 48, 64, 80) {
 
 提交时将 SVG 和对应的 PNG 一起纳入变更。CMake 将 PNG 列为资源编译的输入，`komapedit.rc` 将它们作为 `RCDATA` 编入 EXE。共享工具栏缓存按当前窗口的 DPI 选择能覆盖显示尺寸的最小图源，图源上限为 80 px。WIC 解码后的 Alpha 遮罩由 ImGui 按主题着色。
 
+新建文件向导和新建地图元素向导共用 `Apply` 和 `Close` 图标。`Cache::combined_button()` 将 `Apply`、`&` 和 `Open` 或 `Edit` 绘制在同一个按钮内，整个按钮共用一个键盘焦点和一条本地化悬停提示。
+
 ## 源码分区
 
 | 区域 | 主要文件与职责 |

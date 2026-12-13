@@ -121,6 +121,8 @@ foreach ($size in 16, 20, 24, 28, 32, 40, 48, 64, 80) {
 
 Commit the SVG and its PNGs together. CMake makes the PNGs inputs of the resource compiler, and `komapedit.rc` embeds them as `RCDATA` in the EXE. The shared toolbar cache picks the smallest asset covering the window's DPI-scaled size, up to an 80 px source, and supplies WIC-decoded alpha masks to ImGui for theme tinting.
 
+The New File and New Map Element wizards use the shared `Apply` and `Close` icons. `Cache::combined_button()` pairs `Apply` with `Open` or `Edit`, separated by `&`, in one button with a single keyboard focus target and a localized tooltip.
+
 ## Source map
 
 | Area | Main files and responsibilities |

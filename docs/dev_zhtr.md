@@ -121,6 +121,8 @@ foreach ($size in 16, 20, 24, 28, 32, 40, 48, 64, 80) {
 
 將 SVG 和對應的 PNG 一併納入提交。CMake 將 PNG 列為資源編譯的輸入，`komapedit.rc` 將它們以 `RCDATA` 嵌入 EXE。共用工具列快取依視窗 DPI 選用足以涵蓋顯示尺寸的最小圖檔，圖檔尺寸上限為 80 px。WIC 解碼後的 Alpha 遮罩由 ImGui 依主題著色。
 
+新增檔案精靈和新增地圖元素精靈共用 `Apply` 和 `Close` 圖示。`Cache::combined_button()` 將 `Apply`、`&` 和 `Open` 或 `Edit` 繪製在同一個按鈕內，整個按鈕共用一個鍵盤焦點和一則在地化工具提示。
+
 ## 原始碼導覽
 
 | 區域 | 主要檔案與職責 |
