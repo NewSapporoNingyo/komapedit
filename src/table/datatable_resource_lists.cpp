@@ -74,7 +74,8 @@ void render_table_find_panel(toolbar_icons::Cache& icons,
         const float partial_width = radio_button_width_for_label(partial_label);
         const float exact_width = radio_button_width_for_label(exact_label);
         const auto icon_size = toolbar_icons::size_for_dpi(ImGui::GetWindowDpiScale());
-        const float unused_width = toolbar_icons::button_size(icon_size).x;
+        constexpr auto unused_button_width = toolbar_icons::ButtonWidth::Double;
+        const float unused_width = toolbar_icons::button_size(icon_size, unused_button_width).x;
         const float step_controls_width = width_after_previous_item({
             arrow_button_width,
             arrow_button_width,
@@ -126,7 +127,9 @@ void render_table_find_panel(toolbar_icons::Cache& icons,
             reset_ordinary_table_find_results(state);
         }
         same_line_if_next_item_fits(unused_width, right_padding);
-        if (icons.button(toolbar_icons::Icon::FindUnused, unused_label.c_str())) run_unused();
+        if (icons.button(toolbar_icons::Icon::FindUnused, unused_label.c_str(), false, unused_button_width)) {
+            run_unused();
+        }
         render_status_line(status_text());
         ImGui::Unindent(indent);
     }

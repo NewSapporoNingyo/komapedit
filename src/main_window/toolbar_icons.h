@@ -50,8 +50,10 @@ struct Size {
     std::size_t source_index;
 };
 
+enum class ButtonWidth { Standard, Double, Combined };
+
 Size size_for_dpi(float dpi_scale);
-ImVec2 button_size(Size size);
+ImVec2 button_size(Size size, ButtonWidth width = ButtonWidth::Standard);
 
 class LoadError final : public std::runtime_error {
 public:
@@ -65,11 +67,13 @@ public:
     Cache(const Cache&) = delete;
     Cache& operator=(const Cache&) = delete;
 
-    bool button(Icon icon, const char* tooltip, bool selected = false);
+    bool button(Icon icon, const char* tooltip, bool selected = false,
+                ButtonWidth width = ButtonWidth::Standard);
     bool combined_button(Icon left_icon, Icon right_icon, const char* tooltip);
 
 private:
-    bool draw_button(Icon left, std::optional<Icon> right, const char* tooltip, bool selected);
+    bool draw_button(Icon left, std::optional<Icon> right, const char* tooltip, bool selected,
+                     ButtonWidth width);
     ID3D11ShaderResourceView* texture(Icon icon, std::size_t source_index);
 
     ID3D11Device* device_;

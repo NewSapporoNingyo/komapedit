@@ -432,7 +432,12 @@ void App::render_scene_preview_window() {
             }
             ImGui::EndDisabled();
         };
-        ImGui::SameLine(0.0f, item_spacing_x * 2.0f);
+        ImGui::SameLine();
+        ImGui::SeparatorEx(ImGuiSeparatorFlags_Vertical);
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(tr("frame.gizmo").c_str());
+        ImGui::SameLine();
         render_gizmo_button(toolbar_icons::Icon::Translate, "menu.scene_gizmo_translate",
                             Canvas3DPlacementGizmoMode::Translate);
         ImGui::SameLine();

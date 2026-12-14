@@ -2057,7 +2057,8 @@ void App::render_new_element_wizard() {
         }
         ImGui::Separator();
         ImGui::BeginDisabled(wizard.awaiting_validation);
-        if (toolbar_icons_.button(toolbar_icons::Icon::Apply, tr("button.ok").c_str())) {
+        if (toolbar_icons_.button(toolbar_icons::Icon::Apply, tr("button.ok").c_str(),
+                                  false, toolbar_icons::ButtonWidth::Combined)) {
             if (wizard.apply_then_open_created_element) {
                 wizard.apply_then_open_created_element = false;
                 wizard.close_after_successful_apply = false;
@@ -2346,7 +2347,8 @@ void App::render_new_file_wizard() {
             scenario_template ? wizard.scenario_draft : NewFileScenarioDraft{}});
     };
     ImGui::BeginDisabled(create_disabled);
-    if (toolbar_icons_.button(toolbar_icons::Icon::Apply, tr("button.confirm").c_str())) {
+    if (toolbar_icons_.button(toolbar_icons::Icon::Apply, tr("button.confirm").c_str(),
+                              false, toolbar_icons::ButtonWidth::Combined)) {
         request_create(false);
     }
     ImGui::EndDisabled();

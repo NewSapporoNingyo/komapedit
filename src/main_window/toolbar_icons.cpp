@@ -60,6 +60,30 @@ constexpr std::array<IconResource, static_cast<std::size_t>(Icon::Count)> resour
     {IDR_TOOLBAR_CLOSE, "close"},
 }};
 
+struct ButtonLayout {
+    ImVec2 dimensions;
+    float gap = 0.0f;
+    ImVec2 separator;
+    float right_offset = 0.0f;
+};
+
+ButtonLayout button_layout(Size size, ButtonWidth width) {
+    const float pixels = static_cast<float>(size.display_pixels);
+    const ImGuiStyle& style = ImGui::GetStyle();
+    ButtonLayout layout;
+    layout.dimensions.x = pixels + 2.0f * style.FramePadding.x;
+    layout.dimensions.y = std::max(ImGui::GetFrameHeight(), pixels + 2.0f * style.FramePadding.y);
+    if (width == ButtonWidth::Double) {
+        layout.dimensions.x *= 2.0f;
+    } else if (width == ButtonWidth::Combined) {
+        layout.gap = std::round(style.ItemInnerSpacing.x);
+        layout.separator = ImGui::CalcTextSize("&");
+        layout.right_offset = pixels + layout.separator.x + 2.0f * layout.gap;
+        layout.dimensions.x += layout.right_offset;
+    }
+    return layout;
+}
+
 } // namespace
 
 Size size_for_dpi(float dpi_scale) {
@@ -69,11 +93,8 @@ Size size_for_dpi(float dpi_scale) {
     return {pixels, std::min(index, source_sizes.size() - 1)};
 }
 
-ImVec2 button_size(Size size) {
-    const float pixels = static_cast<float>(size.display_pixels);
-    const ImVec2 padding = ImGui::GetStyle().FramePadding;
-    return ImVec2(pixels + 2.0f * padding.x,
-                  std::max(ImGui::GetFrameHeight(), pixels + 2.0f * padding.y));
+ImVec2 button_size(Size size, ButtonWidth width) {
+    return button_layout(size, width).dimensions;
 }
 
 Cache::~Cache() {
@@ -163,24 +184,21 @@ ID3D11ShaderResourceView* Cache::texture(Icon icon, std::size_t source_index) {
     return cached_view;
 }
 
-bool Cache::button(Icon icon, const char* tooltip, bool selected) {
-    return draw_button(icon, std::nullopt, tooltip, selected);
+bool Cache::button(Icon icon, const char* tooltip, bool selected, ButtonWidth width) {
+    return draw_button(icon, std::nullopt, tooltip, selected, width);
 }
 
 bool Cache::combined_button(Icon left_icon, Icon right_icon, const char* tooltip) {
-    return draw_button(left_icon, right_icon, tooltip, false);
+    return draw_button(left_icon, right_icon, tooltip, false, ButtonWidth::Combined);
 }
 
-bool Cache::draw_button(Icon left, std::optional<Icon> right, const char* tooltip, bool selected) {
+bool Cache::draw_button(Icon left, std::optional<Icon> right, const char* tooltip, bool selected,
+                        ButtonWidth width) {
     const float dpi_scale = ImGui::GetWindowDpiScale();
     const Size size = size_for_dpi(dpi_scale);
     const float pixels = static_cast<float>(size.display_pixels);
     const ImGuiStyle& style = ImGui::GetStyle();
-    const float gap = std::round(style.ItemInnerSpacing.x);
-    const ImVec2 separator = right ? ImGui::CalcTextSize("&") : ImVec2();
-    const float extra_width = right ? pixels + separator.x + 2.0f * gap : 0.0f;
-    ImVec2 dimensions = button_size(size);
-    dimensions.x += extra_width;
+    const ButtonLayout layout = button_layout(size, width);
     const bool disabled = (ImGui::GetCurrentContext()->CurrentItemFlags & ImGuiItemFlags_Disabled) != 0;
     const ImVec4 frame = style.Colors[disabled ? ImGuiCol_FrameBg :
         selected ? ImGuiCol_Button : ImGuiCol_FrameBgActive];
@@ -192,7 +210,7 @@ bool Cache::draw_button(Icon left, std::optional<Icon> right, const char* toolti
     ImGui::PushStyleColor(ImGuiCol_Button, frame);
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, hover);
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, active);
-    const bool pressed = ImGui::Button("##toolbar_icon", dimensions);
+    const bool pressed = ImGui::Button("##toolbar_icon", layout.dimensions);
     ImGui::PopStyleColor(3);
     if (right) ImGui::PopID();
     ImGui::PopID();
@@ -201,7 +219,8 @@ bool Cache::draw_button(Icon left, std::optional<Icon> right, const char* toolti
     if (ImGui::IsItemVisible()) {
         const ImVec2 min = ImGui::GetItemRectMin();
         const ImVec2 max = ImGui::GetItemRectMax();
-        const float left_x = std::floor((min.x + max.x - pixels - extra_width) * 0.5f);
+        const float content_width = pixels + (right ? layout.right_offset : 0.0f);
+        const float left_x = std::floor((min.x + max.x - content_width) * 0.5f);
         const float icon_y = std::floor((min.y + max.y - pixels) * 0.5f);
         auto* draw_list = ImGui::GetWindowDrawList();
         if (selected) {
@@ -216,9 +235,9 @@ bool Cache::draw_button(Icon left, std::optional<Icon> right, const char* toolti
         };
         draw_icon(left, left_x);
         if (right) {
-            const float text_y = std::floor((min.y + max.y - separator.y) * 0.5f);
-            draw_list->AddText(ImVec2(left_x + pixels + gap, text_y), tint, "&");
-            draw_icon(*right, left_x + extra_width);
+            const float text_y = std::floor((min.y + max.y - layout.separator.y) * 0.5f);
+            draw_list->AddText(ImVec2(left_x + pixels + layout.gap, text_y), tint, "&");
+            draw_icon(*right, left_x + layout.right_offset);
         }
     }
     if (hovered) ImGui::SetTooltip("%s", tooltip);

@@ -898,7 +898,8 @@ void App::render_toolbar() {
 
         ImGui::SameLine();
         ImGui::BeginDisabled(operation_pending || !edit_actions_available());
-        if (toolbar_icons_.button(toolbar_icons::Icon::AddMapElement, tr("button.add_map_element").c_str())) {
+        if (toolbar_icons_.button(toolbar_icons::Icon::AddMapElement, tr("button.add_map_element").c_str(),
+                                  false, toolbar_icons::ButtonWidth::Double)) {
             open_new_element_wizard();
         }
         ImGui::EndDisabled();
