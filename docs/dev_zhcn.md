@@ -232,7 +232,7 @@ foreach ($size in 16, 20, 24, 28, 32, 40, 48, 64, 80) {
 #### `src/maploader/maploader_internal.h`
 
 - **基础工具与计时**：字符串辅助声明、`SteadyClock`、`LoadTiming`、`ScopedTimer`、`ActiveTimingScope` 记录读取、解析、合并、几何和快照阶段；并发任务槽声明限制昂贵加载任务同时运行。
-- **解码与解析选项**：`LoadedText` 同时保存原始字节、UTF-8 正文、编码、BOM、换行和行起点；`MapParseOptions` 决定预览/编辑元数据水位；`SourceTextOverride(s)` 是内存工作副本覆盖层。
+- `LoadedText` 保存 UTF-8 正文、声明编码、实际编码、BOM、字节数、来源哈希、换行方式和可选行索引。`MapParseOptions` 决定预览/编辑元数据水位；`SourceTextOverride(s)` 是内存工作副本覆盖层。
 - **表达式值**：`ValueKind`、`Value`、`VariableEnvironment` 表示解析期 null/number/string 和变量绑定；环境快照以共享只读映射挂到语句，供距离移动验证语义环境。
 - **源码模型**：`SourceFileRecord`、`FileStructureRecord`、`SourceSpan`、`ParsedStatement`、`EditSourceRef`、`MapDiagnostic` 保存物理文件、Include 调用身份、原始语句、行列/字节锚点、解析顺序和编辑身份。
 - **解析行记录**：`CurveEditRow`、`GradientEditRow`、`OtherTrackChange` 以及 Station、Structure、Repeater、Signal、Section、Sound、Train、限速和环境效果记录，为几何、快照和编辑器提供强类型数据；各行的 `EditSourceRef` 用于源码回写。
@@ -249,8 +249,8 @@ foreach ($size in 16, 20, 24, 28, 32, 40, 48, 64, 80) {
 #### `src/maploader/text_decoder.cpp`
 
 - `classify_file_open_failure()`、`file_open_failure_message()` 和 `read_binary_file()` 负责文件读取与 Windows 错误分类。`path_to_utf8()`、`utf8_path_to_wide()`、`wide_to_utf8()`、`path_from_utf8()` 和 `join_utf8_path()` 封装 Win32 宽字符路径处理。
-- `decode_codepage()` 使用 Windows 代码页转换。解码时严格校验声明为 UTF-8 的输入，线路加载保留 CP932 兼容重试与警告。`utf8_path_to_wide()` 拒绝非法 UTF-8 路径。`decode_utf16()` 处理端序与代理对。
-- `decode_text_bytes()` 按声明编码/BOM 选择 UTF-8、UTF-16 或 CP932 路径；`first_line_ascii()` 和 `has_utf8_bom()` 支持在完整解码前识别地图头。
+- `decode_wide()` 和 `wide_to_utf8()` 检查 Win32 转换结果。`decode_utf16()` 校验字节序和代理对。
+- `load_header_text()` 核对 BOM 与声明，`decode_text_bytes()` 按选定编码解码。无 BOM 的 UTF-8 解码失败时尝试 CP932 并告警。声明与实际编码不符时，`SourceEncoding::require_writable()` 阻止编辑。编码名为空的尾冒号触发告警和自动探测，保存时保留冒号。
 - `append_utf16_bytes()` 与 `encode_text_for_writeback()` 将 UTF-8 工作副本转回原编码并保留 BOM；字符无法表示时抛出错误。
 
 #### `src/maploader/maploader_tasks.h`
@@ -271,12 +271,12 @@ Map 表达式通过 `as_number()` 转换操作数。数字编辑字段用 `parse
 
 #### `src/maploader/maploader_parser.cpp`
 
-- **词法/语句循环**：`Parser::parse()` 驱动整文件；`eof()`、`peek()`、`skip()`、`accept()`、`expect()` 处理空白、注释和标点；诊断函数记录位置并在 `finish_statement()`/`synchronize_statement()` 中恢复到下一条语句。
+- **词法/语句循环**`Parser::parse()` 捕获 `StatementError` 并记录位置，仅在语句未结束时调用 `synchronize_statement()`。Include 和资源加载在引用处报告 `SourceInputError`。内部异常交给 API 边界处理。
 - **对象、函数与表达式**：`parse_label()`、`parse_variable_name()`、`parse_map_object()`、`parse_map_function()`、`parse_map_args()` 构造 `MapObject`/`MapFunction`；`parse_expression()`、`parse_prefix()`、`parse_primary()`、`apply_binary()`、`call_function()` 实现优先级、变量、字符串、数值和受支持数学函数。
 - **Include 流程**：`include_path_is_simple_string()` 检查预览路径；`make_child_seed()` 继承普通变量和 Include 身份，并以零里程、空距离表达式创建子上下文。`parse_include_context()` 支持并行解析；`queue_include()`、`flush_pending_includes()` 按原顺序合并源码、诊断、事件和变量写入，保留父文件里程，并在变量依赖过期时重解析。随机引擎由进程会话种子、源码路径和 Include 词法顺序派生，重解析沿用排队时的种子，使 Preview/Edit 加载及工作副本重解析能够重放未修改的 `rand()` 调用。
 - `method_rules()` 定义各方法的键和参数形态。`validate_statement()` 生成分派处理器使用的视图，为保留的旧写法给出带源码位置的告警。`record_deferred_semantics()` 登记资源列表载入后需要核对的键。Include 任务共用解析根的只读源码覆盖。
 - `dispatch_curve()`、`dispatch_gradient()` 和 `dispatch_legacy()` 记录曲线、坡度和旧式事件。`dispatch_track()` 记录类型化的他轨道变更，并通过 `other_track_geometry::statement_events()` 展开位置、插值、轨距、中心和超高事件。
-- **资源列表**：`load_resource_list()` 与 `record_resource_list_load()` 保存 Load 的原表达式、求值路径和源码身份；`parse_station_list()`、`parse_structure_list()`、`parse_signal_aspect_list()`、`parse_sound_list()` 把物理列表行转成强类型且可回写的记录；`parse_other_train_file()` 读取他列车文件。
+- `load_resource_list()` 校验路径后记录 Load 表达式、解析路径和来源。`parse_resource_list()` 为五类列表共用逐行读取和来源登记。`parse_other_train_file()` 读取其他列车键。
 - **地图元素分派**：`dispatch_station/speedlimit/section/signal/beacon/pretrain/structure/sound/train/repeater/irregularity/background/adhesion/cab_illuminance/fog/draw_distance()` 及三个 noise 分派函数，检查方法形状、读取参数并追加对应行；`add_other_train_definition()` 统一 Train 定义登记。
 - **解析后诊断**：`validate_unique_preview_statements()` 检查重复 Load/Enable；`append_transition_diagnostics()` 检查过渡配对；`append_deferred_key_diagnostics()` 检查资源 key。车站使用到达/出发音效时，`append_station_sound_load_order_diagnostic()` 检查 `Sound.Load` 是否早于 `Station.Load`，异常顺序作为英文 `[WARN]` 输出：同文件比较行列，跨文件比较 Include 深度，同深度再比较全局解析顺序。`emit_diagnostics()` 输出诊断，并将错误升级为加载失败。
 - **模块入口**：`parse_map_context()` 创建 `MapContext`、装载主文件、运行 Parser、刷新环境/诊断并返回完整上下文，是所有加载和编辑后重解析的共同入口。
@@ -321,14 +321,14 @@ Map 表达式通过 `as_number()` 转换操作数。数字编辑字段用 `parse
 - `copy_utf8_view()` 和 `copy_edit_batch()` 校验调用期视图、操作和字段名，再复制到 `MapEditChange`。`KvEditChange.flags` 携带环境不匹配和 Repeater 变更点的确认位。
 - **补丁定位**：`load_source_patch()` 读取工作副本；`source_range_in_text()`、`safe_statement_removal_range()` 和预览函数将 `SourceSpan` 转为 UTF-8 文本范围，并保留相邻注释与语句。
 - `suggested_distance_expression_for_target()` 保留原表达式，调整可安全修改的数值项或追加差值。引用预定义 `distance` 的表达式使用手动距离消歧。
-- **参数与 CSV 构造**：BVE 参数分割/引用、数值/optional/value/key 帮助函数保留未改 raw arg；CSV 解析、等价比较和 `build_editable_csv_list_statement()` 保持分隔、尾部字段与编码可写性。
+- **参数与 CSV 构造**`ArgumentEdit` 按解析位置修改键、方法或参数，保留其他表达式、注释和空白。CSV 解析与 `build_editable_csv_list_statement()` 保留分隔符和尾部字段，校验原编码可写性。
 - **逐类语句生成器**：`build_structure_model/sound_list/station_list/signal_aspect_statement()` 负责列表行；`build_station_put/structure_put/signal_put/repeater_statement()` 处理显式方法/参数形状转换，其中 Structure 与 Repeater 支持普通形式和零偏移形式双向转换；其余 `build_*` 覆盖曲线、坡度、他轨道、Section、限速、应答器、声音/噪声和环境效果，维持原方法与参数形状。
 - **目标与目标快照**使用 MapContext 首次查找时建立的索引。每个 edit ID 对应强类型行或语句的索引。`build_edit_target_snapshot()` 返回字段、原值、原始实参、约束、`sourceHash` 和 `expectedSourceHash`。
-- `validate_insert_field_names()`、`validated_insert_method()` 和 `validate_insert_change()` 校验行类型、方法和结构化字段。省略方法时由 `insert_method_or_default()` 选定。`build_insert_statement()` 生成普通 BVE 语句。
+- `validate_insert_field_names()`、`validated_insert_method()` 和 `validate_insert_change()` 校验行类型、方法和结构化字段。省略方法时由 `insert_method_or_default()` 选定。`build_insert_statement()` 生成普通 BVE 语句。语句生成和语义检查共用 `ValidatedInsert` 中的方法。
 - **距离块规划**：`DistanceSectionAnalysis/PlanningIndex` 按物理文件、Include 调用实例和距离段建立索引，规划初始块、普通间隙、末块及 EOF。明确末段内的移动可沿该段方向扩展；新建优先使用已有唯一位置，歧义位置交由用户选择。候选筛选共用变量和物理实例检查，选定方案在应用或写盘前执行完整语义验证。
 - `build_edit_report_snapshot()` 投影补丁、消歧和提交信息。`replace_files_transactionally()` 暂存并替换文件，在失败时回滚。`TransactionalWriteError` 在同一消息中报告主错误和可用的回滚详情，并记录回滚是否完成。
 - **完整语义验证**：`parse_report_candidate()` 用补丁覆盖重解析；`validate_non_target_derived_state()`、`own_track_transition_state()`、`validate_edit_report()` 比较非目标元素、最终变量绑定、车站所有权、过渡配对和每个目标的期望语义；合法编辑可改变最终当前 `distance`。
-- `plan_staged_edit_batch()` 先将资源列表 Load 变更应用到候选，再重放其余账本。`build_edit_report()` 先调用 `plan_source_patches()` 确定物理目标和里程边界，再调用 `apply_source_patches()` 检查重叠并准备编码后的字节。批次随后重解析并验证候选。Save 提交已验证的工作副本。
+- `plan_staged_edit_batch()` 先将资源列表 Load 变更应用到候选，再重放其余账本。`build_edit_report()` 先调用 `plan_source_patches()` 确定物理目标和里程边界，再调用 `apply_source_patches()` 检查重叠并准备编码后的字节。批次随后重解析并验证候选。Save 提交已验证的工作副本。两阶段修改同一来源时，采用第二阶段的最终字节和第一阶段的磁盘哈希。
 - **工作副本与提交**：`apply_patched_files_to_overrides()`、`reparse_context_with_overrides()`、`apply_edit_report_to_memory()` 更新内存覆盖且保留磁盘基线；`reset_memory_edits()` 回到磁盘；`populate_committed_edit_state()` 记录落盘身份；`commit_memory_edits()` 重新检查并事务写入所有覆盖文件。
 
 #### `src/maploader/maploader.cpp`
@@ -344,14 +344,14 @@ Map 表达式通过 `as_number()` 转换操作数。数字编辑字段用 `parse
 #### `src/maploader/scenario_route.h` 与 `src/maploader/scenario_route.cpp`
 
 - `probe_bve_file_kind()` 只读取文件开头，用于区分 Map、Scenario 和未知文件；不可读文件保留为 Unknown，交由正常加载流程报告详细错误。
-- `load_scenario_document()` 按声明编码解析 `BveTs Scenario 2.00`，处理 `#`/`;` 注释和重复字段的末项优先规则，保留八个官方字段、源哈希/存在位以及 Route/Vehicle 的源码相对路径、权重与显式权重标记。整个 Vehicle 值为空时输出警告，保留存在位和零候选，有效 Route 地图继续加载。
+- `load_scenario_document()` 按声明编码解析 `BveTs Scenario 2.00`，处理 `#`/`;` 注释和重复字段的末项优先规则，保留八个官方字段、源哈希/存在位以及 Route/Vehicle 的源码相对路径、权重与显式权重标记。整个 Vehicle 值为空时输出警告，保留存在位和零候选，有效 Route 地图继续加载。 字段每次重复都告警，取最后一项的值。
 - `save_scenario_document()` 重新读取磁盘并比较 expected source hash；候选数量不变时对最后生效字段逐项做最小补丁，数量变化时仅重写该字段的完整候选值。候选路径须非空且避开保留语法字符，权重须为有限正数。已有 Route 字段至少保留一个候选；Vehicle 接受零个或多个候选，非空草稿可补建缺失 Vehicle，零候选可清空已有值。完整重解析后调用共享事务写回。
 - 打开 Scenario 时从同一个已水合的快照取得预览与有序 Route 候选。各 Route 相对于 Scenario 解析，所有候选都检查是否为常规文件。`kv_resolve_scenario_routes()` 提供外部候选查询。
 
 #### `src/maploader/diagnostics.h` 与 `src/maploader/diagnostics.cpp`
 
 - 头文件声明日志回调、last-error 和 info/warn/error 接口。回调通过原子读写发布，各调用线程以 `thread_local` 保存最后错误。
-- `emit_log()` 转发完整日志行；`log_info_at()`、`log_warn_at()`、`log_error_at()` 添加级别与源文件名。ABI 捕获块通过 `set_last_error()` 保存可查询的错误。
+- `emit_log_at()` 为每行日志添加级别和源文件名，交给回调或标准输出。ABI 异常处理通过 `set_last_error()` 保存当前线程的错误。
 
 #### `src/maploader/c_api.h` 与 `src/maploader/c_api.cpp`
 

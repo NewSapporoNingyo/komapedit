@@ -1533,33 +1533,17 @@ struct FakeInsertSnapshotState {
     KvMapSnapshot snapshot{};
 };
 
-bool is_resource_list_content_insert_kind(const std::string& row_kind) {
-    return row_kind == "station.list" ||
-        row_kind == "structure.model" ||
-        row_kind == "signal.aspect" ||
-        row_kind == "sound.list" ||
-        row_kind == "sound3D.list";
-}
-
-std::vector<std::string> resource_list_insert_fields(
-    const MapEditChange& change) {
-    const std::string statement = build_insert_statement(change);
-    const size_t line_end = statement.find_first_of("\r\n");
-    return parse_resource_list_line(std::string_view(statement).substr(0, line_end)).fields;
-}
-
 std::string expected_resource_list_content_insert_semantic(
-    const SourceFileRecord& target,
-    const MapEditChange& change) {
+    const SourceFileRecord& target, const MapEditChange& change, const std::string& statement) {
     SemanticWriter out;
     if (change.row_kind == "signal.aspect") {
         begin_element(out, target.file_path, "signal.aspects");
-        write_expected_signal_aspect(out,
-            parse_signal_aspect_source_values(build_insert_statement(change)), {}, change);
+        write_expected_signal_aspect(out, parse_signal_aspect_source_values(statement), {}, change);
         return out.take();
     }
 
-    const std::vector<std::string> fields = resource_list_insert_fields(change);
+    const size_t line_end = statement.find_first_of("\r\n");
+    const auto fields = parse_resource_list_line(std::string_view(statement).substr(0, line_end)).fields;
     const auto* comment = changed_field(&change, "comment");
     const std::string_view comment_text = comment ? std::string_view(*comment) : std::string_view{};
     if (change.row_kind == "structure.model") {
@@ -1602,84 +1586,43 @@ std::string expected_resource_list_content_insert_semantic(
         "unsupported resource-list semantic insert target: " + change.row_kind);
 }
 
-std::string expected_insert_semantic(MapContext& ctx,
-                                     const MapEditChange& change) {
-    const size_t target_index = find_source_file_index(ctx, change.target_file_path);
-    if (target_index == k_no_source_ref) {
-        throw std::runtime_error(
-            "insert target file is not part of the map: " + change.target_file_path);
-    }
-    const SourceFileRecord& target = ctx.source_files[target_index];
-    if (is_resource_list_content_insert_kind(change.row_kind)) {
-        return expected_resource_list_content_insert_semantic(target, change);
-    }
+std::string expected_insert_semantic(const SourceFileRecord& target, const MapEditChange& change,
+                                     const ValidatedInsert& form, const std::string& statement) {
+    if (form.list_content) return expected_resource_list_content_insert_semantic(target, change, statement);
 
-    // The write_* helpers only consult the snapshot for fallback values and the
-    // row file path. The wizard supplies every editable field, so a minimal
-    // snapshot whose string arena holds the target path is sufficient to
-    // reproduce the canonical the reparser will produce for the new element.
     FakeInsertSnapshotState fake;
     fake.arena = target.file_path;
     fake.path_ref = {0, static_cast<std::uint64_t>(fake.arena.size())};
+    const KvStringRef method_ref{fake.path_ref.length, static_cast<std::uint64_t>(form.method.size())};
+    fake.arena += form.method;
     fake.source_file_row.file_path = fake.path_ref;
-    fake.snapshot.string_data = fake.arena.data();
-    fake.snapshot.string_size = fake.arena.size();
     fake.snapshot.source_files = &fake.source_file_row;
     fake.snapshot.source_file_count = 1;
-    auto path_row = [&](auto& row) {
-        row.file_path = fake.path_ref;
-    };
-
-    MapEditChange semantic_change = change;
-    const std::string& row_kind = semantic_change.row_kind;
-    if (row_kind == "structure.put" &&
-        semantic_change.field_changes.find("method") == semantic_change.field_changes.end()) {
-        semantic_change.field_changes.emplace("method",
-                                              insert_method_or_default(change, "Put"));
-    } else if (row_kind == "structure.between" &&
-               semantic_change.field_changes.find("method") == semantic_change.field_changes.end()) {
-        semantic_change.field_changes.emplace("method", "PutBetween");
-    }
-    std::string other_track_method;
-    KvStringRef other_track_method_ref{};
-    if (row_kind == "otherTrack.change") {
-        other_track_method = insert_method_or_default(change, "");
-        other_track_method_ref = {
-            static_cast<std::uint64_t>(fake.arena.size()),
-            static_cast<std::uint64_t>(other_track_method.size()),
-        };
-        fake.arena += other_track_method;
-    }
-    std::string own_track_method;
-    KvStringRef own_track_method_ref{};
-    if (row_kind == "curve" || row_kind == "gradient") {
-        own_track_method = insert_method_or_default(change, "");
-        own_track_method_ref = {
-            static_cast<std::uint64_t>(fake.arena.size()),
-            static_cast<std::uint64_t>(own_track_method.size()),
-        };
-        fake.arena += own_track_method;
-    }
     fake.snapshot.string_data = fake.arena.data();
     fake.snapshot.string_size = fake.arena.size();
+    const auto path_row = [&](auto& row) { row.file_path = fake.path_ref; };
+    const auto& row_kind = change.row_kind;
     SemanticWriter out;
     begin_element(out, target.file_path, editable_row_semantic_container(row_kind), row_kind);
     if (row_kind == "creator.message") {
         KvCreatorMessageRow row{};
         path_row(row);
-        write_creator_message(out, fake.snapshot, row, &semantic_change);
+        write_creator_message(out, fake.snapshot, row, &change);
     } else if (row_kind == "structure.put") {
         KvStructurePutRow row{};
+        row.method = method_ref;
         path_row(row);
-        write_structure_put(out, fake.snapshot, row, &semantic_change);
+        write_structure_put(out, fake.snapshot, row, &change);
     } else if (row_kind == "structure.between") {
         KvStructureBetweenRow row{};
+        row.method = method_ref;
         path_row(row);
-        write_structure_between(out, fake.snapshot, row, &semantic_change);
+        write_structure_between(out, fake.snapshot, row, &change);
     } else if (row_kind == "repeater") {
         KvRepeaterRow row{};
+        row.method = method_ref;
         path_row(row);
-        write_repeater(out, fake.snapshot, row, &semantic_change);
+        write_repeater(out, fake.snapshot, row, &change);
     } else if (row_kind == "station.put") {
         KvStationPutRow row{};
         path_row(row);
@@ -1691,42 +1634,38 @@ std::string expected_insert_semantic(MapContext& ctx,
     } else if (row_kind == "curve") {
         KvCurveRow row{};
         path_row(row);
-        row.method = own_track_method_ref;
-        if (own_track_method == "Curve.Begin" || own_track_method == "Curve.Interpolate") {
-            row.argument_count = semantic_change.field_changes.count("radius") == 0
-                ? 0U : (semantic_change.field_changes.count("cant") == 0 ? 1U : 2U);
+        row.method = method_ref;
+        if (form.method == "Curve.Begin" || form.method == "Curve.Interpolate") {
+            row.argument_count = change.field_changes.count("radius") == 0
+                ? 0U : (change.field_changes.count("cant") == 0 ? 1U : 2U);
             if (row.argument_count >= 1) row.radius.kind = KV_VALUE_NUMBER;
             if (row.argument_count == 2) row.cant.kind = KV_VALUE_NUMBER;
-        } else if (own_track_method == "Curve.Change" ||
-                   own_track_method == "Curve.SetGauge" ||
-                   own_track_method == "Curve.SetCenter" ||
-                   own_track_method == "Curve.SetFunction") {
+        } else if (form.method == "Curve.Change" ||
+                   form.method == "Curve.SetGauge" ||
+                   form.method == "Curve.SetCenter" ||
+                   form.method == "Curve.SetFunction") {
             row.argument_count = 1;
             row.radius.kind = KV_VALUE_NUMBER;
         }
-        write_curve(out, fake.snapshot, row, &semantic_change);
+        write_curve(out, fake.snapshot, row, &change);
     } else if (row_kind == "gradient") {
         KvGradientRow row{};
         path_row(row);
-        row.method = own_track_method_ref;
-        if (own_track_method == "Gradient.Begin") {
+        row.method = method_ref;
+        if (form.method == "Gradient.Begin") {
             row.argument_count = 1;
             row.gradient.kind = KV_VALUE_NUMBER;
         }
-        write_gradient(out, fake.snapshot, row, &semantic_change);
+        write_gradient(out, fake.snapshot, row, &change);
     } else if (row_kind == "otherTrack.change") {
         KvOtherTrackChangeRow row{};
         path_row(row);
-        row.method = other_track_method_ref;
-        while (semantic_change.field_changes.find(
-                   "parameter" + std::to_string(fake.values.size())) !=
-               semantic_change.field_changes.end()) {
-            fake.values.push_back({});
-        }
+        row.method = method_ref;
+        fake.values.resize(form.parameter_count);
         row.parameters = {0, static_cast<std::uint64_t>(fake.values.size())};
         fake.snapshot.values = fake.values.empty() ? nullptr : fake.values.data();
         fake.snapshot.value_count = static_cast<std::uint64_t>(fake.values.size());
-        write_other_track_change(out, fake.snapshot, row, &semantic_change);
+        write_other_track_change(out, fake.snapshot, row, &change);
     } else if (row_kind == "irregularity.change") {
         KvIrregularityRow row{};
         path_row(row);
@@ -1796,13 +1735,7 @@ std::string expected_insert_semantic(MapContext& ctx,
     } else if (row_kind == "speedlimit") {
         KvSpeedLimitRow row{};
         path_row(row);
-        const std::string method = [&]() {
-            auto it = change.field_changes.find("method");
-            return it == change.field_changes.end()
-                ? std::string("Begin")
-                : trim_field_copy(it->second);
-        }();
-        if (method != "End") {
+        if (form.method != "End") {
             row.speed.kind = KV_VALUE_NUMBER;
             row.speed.number_value = 0.0;
         }

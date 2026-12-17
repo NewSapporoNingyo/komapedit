@@ -232,7 +232,7 @@ SVG와 해당 PNG를 같은 커밋에 포함합니다. CMake는 PNG를 리소스
 #### `src/maploader/maploader_internal.h`
 
 - **유틸리티와 시간 측정**의 문자열 도우미, `SteadyClock`, `LoadTiming`, `ScopedTimer`, `ActiveTimingScope`는 읽기, 파싱, 병합, 선형, 스냅샷의 시간을 잽니다. 작업 슬롯 선언은 비용이 큰 불러오기의 동시 실행을 제한합니다.
-- **디코딩과 파싱 옵션**의 `LoadedText`는 원래 바이트, UTF-8 내용, 인코딩, BOM, 줄바꿈, 줄 시작 위치를 보존합니다. `MapParseOptions`는 미리 보기·편집 메타데이터 수준을 선택합니다. `SourceTextOverride(s)`는 작업 사본 오버라이드를 담습니다.
+- `LoadedText`는 UTF-8 본문, 선언 인코딩과 실제 인코딩, BOM, 바이트 수, 원본 해시, 줄바꿈 형식과 선택적 줄 색인을 저장합니다. `MapParseOptions`는 미리 보기·편집 메타데이터 수준을 선택합니다. `SourceTextOverride(s)`는 작업 사본 오버라이드를 담습니다.
 - **식의 값**을 다루는 `ValueKind`, `Value`, `VariableEnvironment`는 파싱 시의 null, 수치, 문자열 값과 변수 바인딩을 나타냅니다. 구문에 공유 불변 환경 스냅샷을 붙여 거리 이동의 의미를 검사합니다.
 - **원본 모델**의 `SourceFileRecord`, `FileStructureRecord`, `SourceSpan`, `ParsedStatement`, `EditSourceRef`, `MapDiagnostic`은 물리 파일, Include 호출의 식별 정보, 원래 구문, 줄·열·바이트 기준점, 파싱 순서와 편집 식별 정보를 보존합니다.
 - **파싱한 행**의 `CurveEditRow`, `GradientEditRow`, `OtherTrackChange`와 역, 구조물, 반복 구조물, 신호, 폐색 구간, 소리, 열차, 속도 제한, 효과 레코드는 선형, 스냅샷, 편집에 타입 데이터를 제공합니다. 행별 `EditSourceRef`는 원본 쓰기에 사용합니다.
@@ -249,8 +249,8 @@ SVG와 해당 PNG를 같은 커밋에 포함합니다. CMake는 PNG를 리소스
 #### `src/maploader/text_decoder.cpp`
 
 - `classify_file_open_failure()`, `file_open_failure_message()`, `read_binary_file()`은 읽기와 Windows 오류 분류를 처리합니다. `path_to_utf8()`, `utf8_path_to_wide()`, `wide_to_utf8()`, `path_from_utf8()`, `join_utf8_path()`는 Win32 와이드 경로 처리를 모읍니다.
-- `decode_codepage()`는 Windows 코드 페이지 변환을 사용합니다. UTF-8로 선언된 입력은 디코딩할 때 엄격하게 검사하며, 노선을 불러올 때 CP932 호환 재시도와 경고를 유지합니다. `utf8_path_to_wide()`는 잘못된 UTF-8 경로를 거부합니다. `decode_utf16()`은 바이트 순서와 서로게이트 쌍을 처리합니다.
-- `decode_text_bytes()`는 선언된 인코딩과 BOM으로 UTF-8, UTF-16, CP932 중 하나를 고릅니다. `first_line_ascii()`와 `has_utf8_bom()`은 전체 디코딩 전에 맵 헤더를 식별합니다.
+- `decode_wide()`와 `wide_to_utf8()`은 Win32 변환 결과를 검사합니다. `decode_utf16()`은 바이트 순서와 서로게이트 쌍을 검증합니다.
+- `load_header_text()`가 BOM과 선언을 대조하고 `decode_text_bytes()`가 선택한 인코딩으로 디코딩합니다. BOM 없는 UTF-8이 잘못된 경우 CP932로 읽고 경고합니다. 선언과 실제 인코딩이 다르면 `SourceEncoding::require_writable()`이 편집을 차단합니다. 인코딩 이름 없이 콜론으로 끝나면 경고 후 자동 감지하며 저장할 때 콜론을 유지합니다.
 - `append_utf16_bytes()`와 `encode_text_for_writeback()`은 UTF-8 작업 사본을 원래 인코딩으로 변환하고 BOM을 보존합니다. 표현할 수 없는 문자는 예외를 발생시킵니다.
 
 #### `src/maploader/maploader_tasks.h`
@@ -271,12 +271,12 @@ Map 식은 `as_number()`로 피연산자를 변환합니다. 숫자 편집 필�
 
 #### `src/maploader/maploader_parser.cpp`
 
-- **렉서와 구문 루프**에서 `Parser::parse()`가 파일을 처리하고 `eof()`, `peek()`, `skip()`, `accept()`, `expect()`가 공백, 주석, 구두점을 처리합니다. 진단에 위치를 남기고 `finish_statement()`/`synchronize_statement()`로 다음 구문에서 복구합니다.
+- **렉서와 구문 루프** `Parser::parse()`는 `StatementError`의 위치를 기록하고 문장이 끝나기 전에 오류가 발생한 경우에만 `synchronize_statement()`를 호출합니다. Include와 리소스 로더는 참조 위치에 `SourceInputError`를 보고합니다. 내부 예외는 API 경계로 전달됩니다.
 - **객체, 함수, 식**의 `parse_label()`, `parse_variable_name()`, `parse_map_object()`, `parse_map_function()`, `parse_map_args()`는 `MapObject`와 `MapFunction`을 만듭니다. `parse_expression()`, `parse_prefix()`, `parse_primary()`, `apply_binary()`, `call_function()`은 우선순위, 변수, 문자열, 숫자, 지원되는 수학 함수를 구현합니다.
 - **Include 절차**의 `include_path_is_simple_string()`은 미리 보기 경로를 검사합니다. `make_child_seed()`는 일반 변수와 Include 식별 정보를 상속하고 자식의 거리를 0, 거리 식을 빈 값으로 시작합니다. `parse_include_context()`는 병렬 파싱을 지원합니다. `queue_include()`와 `flush_pending_includes()`는 원래 순서로 원본, 진단, 이벤트와 변수 쓰기를 병합합니다. 상위 파일의 거리를 보존하고 오래된 변수 의존성은 다시 파싱합니다. 난수 엔진은 프로세스 세션 시드, 원본 경로, Include의 소스 순서에서 파생됩니다. 재파싱은 큐의 시드를 유지하므로 Preview/Edit 불러오기와 작업 사본 재파싱에서 바뀌지 않은 `rand()` 호출을 재현할 수 있습니다.
 - `method_rules()`는 메서드별 키와 인수 형태를 정의합니다. `validate_statement()`는 처리기가 사용하는 뷰를 만들고 유지하는 구형 구문에 소스 위치와 함께 경고합니다. `record_deferred_semantics()`는 리소스 목록을 불러온 뒤 확인할 키를 기록합니다. Include 작업은 루트의 읽기 전용 소스 오버라이드를 공유합니다.
 - `dispatch_curve()`, `dispatch_gradient()`, `dispatch_legacy()`는 곡선, 구배, 구형 이벤트를 기록합니다. `dispatch_track()`은 타입이 지정된 다른 궤도 변경 레코드를 기록하고, `other_track_geometry::statement_events()`를 사용해 위치, 보간, 궤간, 중심, 캔트 이벤트로 펼칩니다.
-- **리소스 목록**의 `load_resource_list()`와 `record_resource_list_load()`는 Load 식, 계산한 경로, 원본 식별 정보를 보존합니다. `parse_station_list()`, `parse_structure_list()`, `parse_signal_aspect_list()`, `parse_sound_list()`는 물리 행을 편집 가능한 타입 레코드로 바꿉니다. `parse_other_train_file()`은 타 열차 파일을 읽습니다.
+- `load_resource_list()`는 경로 검증 후 Load 식, 확인된 경로와 원본을 기록합니다. `parse_resource_list()`는 다섯 목록의 행 순회와 원본 등록을 공유합니다. `parse_other_train_file()`은 다른 열차의 키를 읽습니다.
 - **맵 요소 디스패치**의 `dispatch_station/speedlimit/section/signal/beacon/pretrain/structure/sound/train/repeater/irregularity/background/adhesion/cab_illuminance/fog/draw_distance()`와 소음 처리기 세 개는 메서드 형식을 검사하고 인수를 읽어 행을 추가합니다. `add_other_train_definition()`은 Train 정의를 등록합니다.
 - **파싱 후 진단**에서 `validate_unique_preview_statements()`는 중복 Load/Enable을, `append_transition_diagnostics()`는 짝을, `append_deferred_key_diagnostics()`는 리소스 키를 확인합니다. 역에 도착음이나 출발음이 있으면 `append_station_sound_load_order_diagnostic()`은 `Sound.Load`가 `Station.Load`보다 앞서는지 검사합니다. 파일 안에서는 줄·열, 파일 사이에서는 Include 깊이, 같은 깊이에서는 전체 파싱 순서로 비교하며 순서가 어긋나면 영어 `[WARN]`을 남깁니다. `emit_diagnostics()`는 진단을 내보내고 오류를 불러오기 실패로 처리합니다.
 - **모듈 진입점** `parse_map_context()`는 `MapContext`를 만들고 시작 파일을 불러온 뒤 Parser를 실행하고 환경과 진단을 갱신하여 문맥 전체를 반환합니다. 모든 불러오기와 편집 후 재파싱에 사용합니다.
@@ -321,14 +321,14 @@ Map 식은 `as_number()`로 피연산자를 변환합니다. 숫자 편집 필�
 - `copy_utf8_view()`와 `copy_edit_batch()`는 호출 범위의 뷰, 작업, 필드 이름을 검증한 뒤 `MapEditChange`에 복사합니다. `KvEditChange.flags`에는 환경 불일치와 Repeater 변경점 확인 비트가 있습니다.
 - **패치 위치**의 `load_source_patch()`는 작업 사본을 읽습니다. `source_range_in_text()`, `safe_statement_removal_range()`와 미리 보기 도우미는 이웃 주석과 구문을 보존하며 `SourceSpan`을 UTF-8 텍스트 범위로 바꿉니다.
 - `suggested_distance_expression_for_target()`는 원래 식을 유지하고 안전한 수치 항을 수정하거나 차이를 덧붙입니다. 미리 정의된 `distance`를 참조하는 식은 수동 거리정 결정을 사용합니다.
-- **인수와 CSV**에서 BVE 인수 분할·인용과 수치·선택 값·키 도우미는 바뀌지 않은 원본 인수를 보존합니다. CSV 파싱, 동등성 검사 및 `build_editable_csv_list_statement()`는 구분자, 끝 필드, 인코딩 표현 가능성을 유지합니다.
+- **인수와 CSV** `ArgumentEdit`는 파서가 기록한 위치에서 키, 메서드 또는 인수를 편집하고 다른 표현식과 주석, 공백을 유지합니다. CSV 파서와 `build_editable_csv_list_statement()`는 구분 기호와 마지막 필드를 보존하고 원래 인코딩으로 저장할 수 있는지 검사합니다.
 - **구문 생성기**의 `build_structure_model/sound_list/station_list/signal_aspect_statement()`는 목록 행을 다룹니다. `build_station_put/structure_put/signal_put/repeater_statement()`는 메서드와 인수 형식을 명시적으로 변환합니다. Structure/Repeater는 좌표 오프셋이 있는 형식과 없는 형식을 서로 바꿀 수 있습니다. 다른 `build_*` 함수는 메서드와 인수 형태를 유지하며 곡선, 구배, 다른 궤도, 폐색 구간, 제한 속도, 지상자, 소리·소음과 효과를 다룹니다.
 - **대상과 대상 스냅샷**은 MapContext가 처음 조회할 때 만드는 인덱스를 사용합니다. 편집 ID마다 타입이 지정된 행이나 문의 위치를 저장합니다. `build_edit_target_snapshot()`은 필드, 원래 값, 원본 인수, 제약, `sourceHash`, `expectedSourceHash`를 반환합니다.
-- `validate_insert_field_names()`, `validated_insert_method()`, `validate_insert_change()`는 행 종류, 메서드, 구조화된 필드를 검사합니다. 메서드를 생략하면 `insert_method_or_default()`가 선택합니다. `build_insert_statement()`는 일반 BVE 문을 생성합니다.
+- `validate_insert_field_names()`, `validated_insert_method()`, `validate_insert_change()`는 행 종류, 메서드, 구조화된 필드를 검사합니다. 메서드를 생략하면 `insert_method_or_default()`가 선택합니다. `build_insert_statement()`는 일반 BVE 문을 생성합니다. 문장 생성과 의미 검증에는 `ValidatedInsert`의 메서드를 함께 사용합니다.
 - **거리 구간 계획**에서 `DistanceSectionAnalysis/PlanningIndex`는 물리 파일, Include 호출, 거리 구간을 인덱싱하여 첫 블록, 사이 구간, 마지막 블록, 파일 끝의 배치를 계획합니다. 경계가 명확한 마지막 구간에서 이동하면 그 방향으로 구간을 늘릴 수 있습니다. 삽입은 기존의 유일한 위치를 우선하며 위치가 모호하면 사용자가 선택합니다. 후보 필터는 변수와 물리 인스턴스 검사를 공유합니다. 선택한 계획은 적용이나 디스크 쓰기 전에 전체 의미를 검증합니다.
 - `build_edit_report_snapshot()`은 패치, 위치 결정과 커밋 정보를 제공합니다. `replace_files_transactionally()`는 파일을 준비하여 교체하고 실패하면 롤백합니다. `TransactionalWriteError`는 주 오류와 사용 가능한 롤백 내역을 한 메시지에 담고 완료 여부를 기록합니다.
 - **전체 의미 검증**의 `parse_report_candidate()`는 패치 오버라이드로 다시 파싱합니다. `validate_non_target_derived_state()`, `own_track_transition_state()`, `validate_edit_report()`는 대상 외 요소, 최종 변수 바인딩, 역 소유 관계, 완화 구간의 짝, 대상별 기대 의미를 비교합니다. 유효한 편집은 최종 현재 `distance`를 바꿀 수 있습니다.
-- `plan_staged_edit_batch()`는 리소스 목록 Load 변경을 후보에 적용한 뒤 나머지 원장을 재생합니다. `build_edit_report()`는 `plan_source_patches()`로 실제 파일의 대상과 거리정 경계를 결정합니다. `apply_source_patches()`는 겹침을 검사하고 인코딩한 바이트를 준비합니다. 이어서 후보를 재파싱하고 검증합니다. Save는 검증한 작업 복사본을 커밋합니다.
+- `plan_staged_edit_batch()`는 리소스 목록 Load 변경을 후보에 적용한 뒤 나머지 원장을 재생합니다. `build_edit_report()`는 `plan_source_patches()`로 실제 파일의 대상과 거리정 경계를 결정합니다. `apply_source_patches()`는 겹침을 검사하고 인코딩한 바이트를 준비합니다. 이어서 후보를 재파싱하고 검증합니다. Save는 검증한 작업 복사본을 커밋합니다. 두 단계에서 같은 파일을 편집하면 두 번째 단계의 최종 바이트와 첫 번째 단계의 디스크 해시를 사용합니다.
 - **작업 사본과 커밋**에서 `apply_patched_files_to_overrides()`, `reparse_context_with_overrides()`, `apply_edit_report_to_memory()`는 디스크 기준을 보존하며 오버라이드를 갱신합니다. `reset_memory_edits()`는 디스크 상태로 돌아가고 `populate_committed_edit_state()`는 저장된 식별 정보를 기록합니다. `commit_memory_edits()`는 모든 오버라이드를 다시 검사하고 트랜잭션으로 기록합니다.
 
 #### `src/maploader/maploader.cpp`
@@ -344,14 +344,14 @@ Map 식은 `as_number()`로 피연산자를 변환합니다. 숫자 편집 필�
 #### `src/maploader/scenario_route.h`와 `src/maploader/scenario_route.cpp`
 
 - `probe_bve_file_kind()`는 파일 앞부분을 읽어 Map, Scenario, Unknown을 구분합니다. 읽을 수 없는 파일은 Unknown으로 두고 일반 불러오기 경로에서 자세한 오류를 보고합니다.
-- `load_scenario_document()`는 선언한 인코딩으로 `BveTs Scenario 2.00`을 파싱합니다. `#`/`;` 주석을 처리하고 중복 필드는 마지막 값을 사용합니다. 공식 필드 여덟 개, 원본 해시와 존재 비트, 원본 기준 Route/Vehicle 경로, 가중치와 명시 여부를 보존합니다. Vehicle 값이 완전히 비어 있으면 경고를 출력하고 후보 0개로 존재 비트를 유지하며 유효한 Route 맵을 불러옵니다.
+- `load_scenario_document()`는 선언한 인코딩으로 `BveTs Scenario 2.00`을 파싱합니다. `#`/`;` 주석을 처리하고 중복 필드는 마지막 값을 사용합니다. 공식 필드 여덟 개, 원본 해시와 존재 비트, 원본 기준 Route/Vehicle 경로, 가중치와 명시 여부를 보존합니다. Vehicle 값이 완전히 비어 있으면 경고를 출력하고 후보 0개로 존재 비트를 유지하며 유효한 Route 맵을 불러옵니다. 필드가 중복될 때마다 경고하며 마지막 값을 사용합니다.
 - `save_scenario_document()`는 디스크를 다시 읽고 기대 원본 해시를 검사합니다. 후보 개수가 같으면 마지막 유효 필드의 후보만 최소한으로 수정합니다. 개수가 바뀌면 해당 필드의 후보 값 전체를 다시 씁니다. 경로는 비어 있지 않아야 하며 예약 구문 문자를 피하고 유한한 양수 가중치를 사용합니다. 기존 Route에는 후보가 하나 이상 필요합니다. Vehicle은 후보를 0개 이상 받을 수 있습니다. 비어 있지 않은 초안은 누락된 Vehicle을 만들고, 후보 0개는 기존 값을 비웁니다. 공통 트랜잭션 쓰기 전에 전체를 다시 파싱합니다.
 - Scenario를 열 때 하나의 스냅샷으로 미리보기와 순서가 있는 Route 후보를 구성합니다. 각 Route는 Scenario 기준 상대 경로로 해석하고 모든 대상이 일반 파일인지 확인합니다. `kv_resolve_scenario_routes()`는 외부 후보 조회를 제공합니다.
 
 #### `src/maploader/diagnostics.h`와 `src/maploader/diagnostics.cpp`
 
 - 헤더는 로그 콜백, 마지막 오류, 정보·경고·오류 인터페이스를 선언합니다. 콜백은 원자적 접근으로 게시하며 각 호출 스레드는 `thread_local` 저장소에 마지막 오류를 둡니다.
-- `emit_log()`는 로그 한 줄을 온전히 전달합니다. `log_info_at()`, `log_warn_at()`, `log_error_at()`은 심각도와 원본 파일 이름을 붙입니다. ABI의 catch 블록은 `set_last_error()`로 조회할 수 있는 오류를 저장합니다.
+- `emit_log_at()`은 로그에 심각도와 소스 파일 이름을 붙여 콜백 또는 표준 출력으로 보냅니다. ABI 예외 처리기는 `set_last_error()`로 현재 스레드의 오류를 저장합니다.
 
 #### `src/maploader/c_api.h`와 `src/maploader/c_api.cpp`
 

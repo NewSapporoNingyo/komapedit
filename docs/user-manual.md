@@ -72,7 +72,8 @@ If you close a window, reopen it from `Map Info List`, `2D View`, `3D View`, or 
 Opening a `BveTs Scenario 2.00` file lets you view its Scenario data and load a map from it:
 
 - Open `Scenario File` from the Other group in `Map Info List` to view fields, Route/Vehicle paths, and weights. Enable editing to change values directly in the input boxes. Text fields such as the title, author, and comment, as well as the Image path, can also be filled in if absent.
-- Right-click a path to select a file or open its directory. Existing Route/Vehicle fields support adding, deleting, and reordering candidates, with at least one candidate per field. New candidates default to weight `1` and require a path; weights must be greater than `0`.
+- Right-click a path to select a file or open its directory. You can add, delete and reorder candidates. Keep at least one candidate in an existing Route field. Vehicle accepts zero or more candidates. Each path requires a positive finite weight, which defaults to `1`.
+- Enter single-line values without leading or trailing whitespace, NUL, `#` or `;`. Route and Vehicle paths also reserve `|` and `*`. Each repeated field produces a warning and the final value takes effect.
 - If there is one valid Route, its map loads directly. If there are several candidates, you choose one.
 - If Route is missing or invalid, or you cancel the choice, you can still view and edit the Scenario. Vehicle entries show their referenced paths and weights.
 - Toolbar `Save` or `Ctrl+Shift+S` writes Scenario changes directly to its file. When both the map and Scenario have changes, the map is saved first. If Route candidate paths or their order have also changed, the program prompts you to save the Scenario again. After saving, use `Reload` to load the selected map.
@@ -414,6 +415,8 @@ Press Enter or leave a field to finish an edit. Successive changes to the same o
 Use toolbar **Save** or `Ctrl+Shift+S` to wait for queued validation and write the working copy. A successful Save starts a new map history baseline. Scenario fields use their own direct Save. Reload rereads sources written by an external editor.
 
 Before saving, the program reparses and verifies the edited result, preserving the original encoding, BOM, and line endings. If the new text cannot be represented in the original encoding, or another program has changed a file, saving is blocked with an explanation.
+
+A trailing colon with no encoding name triggers a warning and uses the same detection as an omitted encoding. Saving preserves the colon. A file without a BOM that fails UTF-8 decoding is read as CP932 with a warning. An explicit UTF-8 declaration then blocks writeback to that file. Correct the encoding or declaration and reload before editing.
 
 #### Editing or Deleting Existing Map Elements
 

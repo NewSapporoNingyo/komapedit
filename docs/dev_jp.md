@@ -232,7 +232,7 @@ foreach ($size in 16, 20, 24, 28, 32, 40, 48, 64, 80) {
 #### `src/maploader/maploader_internal.h`
 
 - **共通処理と計時**：文字列ヘルパー、`SteadyClock`、`LoadTiming`、`ScopedTimer`、`ActiveTimingScope` が読み込み・解析・結合・形状生成・スナップショット生成を計測します。タスクスロットの宣言は負荷の高い読み込みの同時実行数を制限します。
-- **デコードと解析設定**：`LoadedText` は生バイト、UTF-8 テキスト、文字コード、BOM、改行、行頭位置を保持します。`MapParseOptions` はプレビュー・編集メタデータの範囲を選び、`SourceTextOverride(s)` は作業コピーの上書きを保持します。
+- `LoadedText` は UTF-8 本文、宣言と実際の文字コード、BOM、バイト数、ソースハッシュ、改行形式、必要に応じて行頭位置を保持します。`MapParseOptions` はプレビュー・編集メタデータの範囲を選び、`SourceTextOverride(s)` は作業コピーの上書きを保持します。
 - **式の値**：`ValueKind`、`Value`、`VariableEnvironment` は解析時の null・数値・文字列と変数束縛を表します。共有する不変の環境スナップショットを文に付け、距離程移動時の意味検証に使います。
 - **ソースモデル**：`SourceFileRecord`、`FileStructureRecord`、`SourceSpan`、`ParsedStatement`、`EditSourceRef`、`MapDiagnostic` は実ファイル、Include 呼び出しの識別、元の文、行・列・バイト位置、解析順、編集 ID を保持します。
 - **解析済み行**：`CurveEditRow`、`GradientEditRow`、`OtherTrackChange` と、Station・Structure・Repeater・Signal・Section・Sound・Train・速度制限・効果の各レコードが、形状・スナップショット・編集へ型付きデータを提供します。各行の `EditSourceRef` が書き戻し先を示します。
@@ -249,8 +249,8 @@ foreach ($size in 16, 20, 24, 28, 32, 40, 48, 64, 80) {
 #### `src/maploader/text_decoder.cpp`
 
 - `classify_file_open_failure()`、`file_open_failure_message()`、`read_binary_file()` はファイルの読み込みと Windows エラーの分類を担当します。`path_to_utf8()`、`utf8_path_to_wide()`、`wide_to_utf8()`、`path_from_utf8()`、`join_utf8_path()` は Win32 のワイド文字パス処理を集約します。
-- `decode_codepage()` は Windows のコードページ変換を使います。UTF-8 と宣言された入力はデコード時に厳密に検証し、路線の読み込みでは CP932 での互換再試行と警告を維持します。`utf8_path_to_wide()` は不正な UTF-8 パスを拒否します。`decode_utf16()` はバイト順とサロゲートペアを処理します。
-- `decode_text_bytes()` は宣言された文字コードと BOM から UTF-8・UTF-16・CP932 を選びます。`first_line_ascii()` と `has_utf8_bom()` は全体のデコード前にヘッダーを識別します。
+- `decode_wide()` と `wide_to_utf8()` は Win32 の変換結果を検査します。`decode_utf16()` はバイト順とサロゲートペアを検証します。
+- `load_header_text()` が BOM と宣言を照合し、`decode_text_bytes()` が選択した文字コードでデコードします。BOM なしの UTF-8 が不正な場合は CP932 で読み込み、警告を表示します。宣言と実際の文字コードが異なる場合、`SourceEncoding::require_writable()` が編集を止めます。末尾のコロンに文字コード名が続かない場合は警告して自動判別し、保存時にコロンを保持します。
 - `append_utf16_bytes()` と `encode_text_for_writeback()` は UTF-8 の作業コピーを元の文字コードへ戻し、BOM を維持します。変換できない文字には例外を送出します。
 
 #### `src/maploader/maploader_tasks.h`
@@ -271,12 +271,12 @@ Map の式は `as_number()` でオペランドを変換します。数値編集�
 
 #### `src/maploader/maploader_parser.cpp`
 
-- **字句解析と文のループ**：`Parser::parse()` がファイルを処理し、`eof()`、`peek()`、`skip()`、`accept()`、`expect()` が空白・コメント・区切りを扱います。診断に位置を保持し、`finish_statement()`・`synchronize_statement()` で次の文から処理を再開します。
+- **字句解析と文のループ**`Parser::parse()` は `StatementError` の位置を記録し、文の解析が途中の場合に限り `synchronize_statement()` を呼びます。Include とリソースの読み込み時は参照位置で `SourceInputError` を報告します。内部例外は API 境界に伝播します。
 - **オブジェクト・関数・式**：`parse_label()`、`parse_variable_name()`、`parse_map_object()`、`parse_map_function()`、`parse_map_args()` が `MapObject`・`MapFunction` を構築します。`parse_expression()`、`parse_prefix()`、`parse_primary()`、`apply_binary()`、`call_function()` が優先順位、変数、文字列、数値、対応する数学関数を実装します。
 - **Include**：`include_path_is_simple_string()` はプレビュー用パスを確認します。`make_child_seed()` は通常変数と Include 識別を継承し、子の距離程を 0、距離式を空で開始します。`parse_include_context()` は並列解析に対応し、`queue_include()`・`flush_pending_includes()` はソース・診断・イベント・変数書き込みを元の順序で結合します。親の距離程を維持し、変数依存が古くなった場合は再解析します。乱数器はプロセスセッションの seed、ソースパス、字句上の Include 順から生成し、再解析でも予約時の seed を維持します。これにより、Preview/Edit 読み込みと作業コピー再解析で、変更していない `rand()` 呼び出しを再現します。
 - `method_rules()` はメソッドごとのキーと引数の形を定義します。`validate_statement()` はハンドラーが使うビューを作り、維持する旧形式にはソース位置付きの警告を出します。`record_deferred_semantics()` はリストを読み込んだ後に検証するキーを記録します。Include の処理はルートの読み取り専用ソース上書きを共有します。
 - `dispatch_curve()`、`dispatch_gradient()`、`dispatch_legacy()` は曲線・勾配・旧形式のイベントを記録します。`dispatch_track()` は型付きの他軌道変更を記録し、`other_track_geometry::statement_events()` で位置、補間、軌間、中心、カントのイベントに展開します。
-- **リソースリスト**：`load_resource_list()` と `record_resource_list_load()` は Load の式、評価済みパス、ソース識別を保持します。`parse_station_list()`、`parse_structure_list()`、`parse_signal_aspect_list()`、`parse_sound_list()` は実ファイルの行を型付き編集レコードに変換します。`parse_other_train_file()` は他列車ファイルを読み込みます。
+- `load_resource_list()` はパスの検証後に Load 式、解決済みパス、ソースを記録します。`parse_resource_list()` は 5 種類のリストで行の走査とソース登録を共有します。`parse_other_train_file()` は他列車のキーを読み取ります。
 - **マップ要素の振り分け**：`dispatch_station/speedlimit/section/signal/beacon/pretrain/structure/sound/train/repeater/irregularity/background/adhesion/cab_illuminance/fog/draw_distance()` と 3 種類の noise ハンドラーがメソッド形式を確認し、引数を読んで行を追加します。`add_other_train_definition()` は Train 定義を登録します。
 - **解析後の診断**：`validate_unique_preview_statements()` は Load/Enable の重複、`append_transition_diagnostics()` は対の関係、`append_deferred_key_diagnostics()` はリソースキーを確認します。停車場で到着・出発音を使う場合、`append_station_sound_load_order_diagnostic()` は `Sound.Load` が `Station.Load` より前か確認します。同一ファイルは行・列、別ファイルは Include 深度、同じ深度は全体解析順で比較し、逆順なら英語の `[WARN]` を出します。`emit_diagnostics()` は診断を送信し、エラーを読み込み失敗として扱います。
 - **モジュールの入口**：`parse_map_context()` が `MapContext` を作り、メインファイルを読み込んで Parser を実行し、環境・診断を更新して返します。すべての読み込みと編集後の再解析で共有します。
@@ -321,14 +321,14 @@ Map の式は `as_number()` でオペランドを変換します。数値編集�
 - `copy_utf8_view()` と `copy_edit_batch()` は呼び出し中のビュー、操作、項目名を検証して `MapEditChange` にコピーします。`KvEditChange.flags` は環境の不一致と Repeater 変更点の確認ビットを保持します。
 - **パッチ位置**：`load_source_patch()` が作業コピーを読み、`source_range_in_text()`、`safe_statement_removal_range()`、プレビューヘルパーが、隣接するコメント・文を保って `SourceSpan` を UTF-8 テキスト範囲へ変換します。
 - `suggested_distance_expression_for_target()` は元の式を保ち、安全に変更できる数値項を調整するか差分を追加します。定義済みの `distance` を参照する式では手動の距離程解決を使います。
-- **引数と CSV**：BVE 引数の分割・引用、数値・省略値・値・キーのヘルパーは未変更の生引数を保持します。CSV 解析、等価性検証、`build_editable_csv_list_statement()` は区切り、末尾フィールド、文字コードでの表現可能性を維持します。
+- **引数と CSV**`ArgumentEdit` は解析時の位置を使ってキー、メソッド、引数を編集し、他の式とコメント、空白を保持します。CSV の解析と `build_editable_csv_list_statement()` は区切りと末尾の列を保持し、元の文字コードで書き込めるか検証します。
 - **文の生成**：`build_structure_model/sound_list/station_list/signal_aspect_statement()` はリスト行、`build_station_put/structure_put/signal_put/repeater_statement()` は明示的なメソッド・引数形式の変換を扱います。Structure/Repeater の通常形とオフセットなし形式の相互変換も含みます。他の `build_*` は曲線、勾配、他軌道、Section、速度制限、地上子、サウンド・noise、効果を、メソッドと引数形式を維持して生成します。
 - **対象と対象スナップショット**は MapContext が最初の検索時に構築する索引を使用します。編集 ID ごとに型付きの行または文の位置を保持します。`build_edit_target_snapshot()` は項目、元の値、生引数、制約、`sourceHash`、`expectedSourceHash` を返します。
-- `validate_insert_field_names()`、`validated_insert_method()`、`validate_insert_change()` は行種別、メソッド、構造化された項目を検証します。メソッドを省略した場合は `insert_method_or_default()` が選びます。`build_insert_statement()` は通常の BVE 文を生成します。
+- `validate_insert_field_names()`、`validated_insert_method()`、`validate_insert_change()` は行種別、メソッド、構造化された項目を検証します。メソッドを省略した場合は `insert_method_or_default()` が選びます。`build_insert_statement()` は通常の BVE 文を生成します。文の生成と意味検証は `ValidatedInsert` のメソッドを共有します。
 - **距離程区間の配置計画**：`DistanceSectionAnalysis/PlanningIndex` は実ファイル、Include 呼び出し、距離程区間を索引化し、先頭ブロック、隙間、最終ブロック、EOF への配置を計画します。明確な最終区間内の移動はその方向へ延長できます。挿入は既存の一意な位置を優先し、曖昧な場合は候補をユーザーに示します。候補絞り込みは変数・実ファイル出現単位の検証を共有し、選択後は適用・書き込み前に完全な意味検証を行います。
 - `build_edit_report_snapshot()` はパッチ、位置解決、コミットの情報を公開します。`replace_files_transactionally()` はファイルを一時保存して置換し、失敗時にロールバックします。`TransactionalWriteError` は元のエラーと利用可能なロールバックの詳細を一つのメッセージで報告し、完了状態を記録します。
 - **完全な意味検証**：`parse_report_candidate()` はパッチ上書きで再解析します。`validate_non_target_derived_state()`、`own_track_transition_state()`、`validate_edit_report()` は非対象要素、最終変数束縛、停車場の所有関係、移行区間の対応、各対象の期待する意味を比較します。有効な編集では、最終的な現在の `distance` は変わり得ます。
-- `plan_staged_edit_batch()` はリソースリストの Load 変更を候補に適用した後、残りの変更を再生します。`build_edit_report()` は `plan_source_patches()` で物理ファイル上の対象と距離程の境界を決めます。`apply_source_patches()` は重複を検査して書き込み用のバイト列を作ります。その後、候補を再解析して検証します。Save は検証済みの作業コピーを確定します。
+- `plan_staged_edit_batch()` はリソースリストの Load 変更を候補に適用した後、残りの変更を再生します。`build_edit_report()` は `plan_source_patches()` で物理ファイル上の対象と距離程の境界を決めます。`apply_source_patches()` は重複を検査して書き込み用のバイト列を作ります。その後、候補を再解析して検証します。Save は検証済みの作業コピーを確定します。両段階で同じファイルを編集する場合、第 2 段階の最終バイト列と第 1 段階のディスクハッシュを使います。
 - **作業コピーと保存**：`apply_patched_files_to_overrides()`、`reparse_context_with_overrides()`、`apply_edit_report_to_memory()` はディスク基準を保って上書きを更新します。`reset_memory_edits()` はディスク状態に戻し、`populate_committed_edit_state()` は保存済みの識別情報を記録します。`commit_memory_edits()` は全上書きを再検証し、トランザクションで書き込みます。
 
 #### `src/maploader/maploader.cpp`
@@ -344,14 +344,14 @@ Map の式は `as_number()` でオペランドを変換します。数値編集�
 #### `src/maploader/scenario_route.h` と `src/maploader/scenario_route.cpp`
 
 - `probe_bve_file_kind()` は先頭を読み、Map・Scenario・Unknown を判別します。読めないファイルは Unknown とし、通常の読み込み経路で詳細エラーを報告します。
-- `load_scenario_document()` は宣言された文字コードで `BveTs Scenario 2.00` を解析し、`#`・`;` コメントと、重複項目の後勝ちを扱います。公式 8 項目、ソースハッシュ・存在ビット、ソース基準の Route/Vehicle パス、重み、その明示状態を保持します。Vehicle 値が完全に空の場合は警告を出し、候補 0 件と存在ビットを保持して、有効な Route マップの読み込みを続けます。
+- `load_scenario_document()` は宣言された文字コードで `BveTs Scenario 2.00` を解析し、`#`・`;` コメントと、重複項目の後勝ちを扱います。公式 8 項目、ソースハッシュ・存在ビット、ソース基準の Route/Vehicle パス、重み、その明示状態を保持します。Vehicle 値が完全に空の場合は警告を出し、候補 0 件と存在ビットを保持して、有効な Route マップの読み込みを続けます。 項目が重複するたびに警告し、最後の値を採用します。
 - `save_scenario_document()` はディスクを読み直し、期待するソースハッシュを確認します。候補数が同じなら最後に有効な項目の各候補に最小限の修正を加えます。件数が変わる場合はその項目の候補値全体を書き換えます。候補には予約構文文字を含まない空でないパスと、有限の正の重みが必要です。既存の Route には候補を最低 1 件残します。Vehicle は 0 件以上を受け付け、候補のある下書きから欠けている項目を作成し、候補 0 件なら既存の値を空にします。完全再解析後に共通のトランザクション書き戻しを行います。
 - Scenario を開くと、一つのスナップショットからプレビューと順序付きの Route 候補を作ります。各 Route を Scenario からの相対パスとして解決し、すべて通常のファイルであることを確認します。`kv_resolve_scenario_routes()` は外部向けの候補取得を提供します。
 
 #### `src/maploader/diagnostics.h` と `src/maploader/diagnostics.cpp`
 
 - ヘッダーはログコールバック、最終エラー、info/warn/error のインターフェースを宣言します。コールバックは atomic に公開し、各呼び出しスレッドの最終エラーは `thread_local` に保持します。
-- `emit_log()` は完全なログ行を送り、`log_info_at()`、`log_warn_at()`、`log_error_at()` は重大度とソース名を付けます。ABI の catch 節は `set_last_error()` で取得可能なエラーを保存します。
+- `emit_log_at()` は重大度とソースファイル名を付けて各行をコールバックまたは標準出力に送ります。ABI の例外処理は `set_last_error()` で現在のスレッドのエラーを保存します。
 
 #### `src/maploader/c_api.h` と `src/maploader/c_api.cpp`
 

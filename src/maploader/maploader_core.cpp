@@ -14,7 +14,6 @@
 
 namespace kme::maploader::detail {
 
-using kme::maploader::decode_codepage;
 using kme::maploader::decode_text_bytes;
 using kme::maploader::decode_utf16;
 using kme::maploader::encode_text_for_writeback;
@@ -146,32 +145,35 @@ double parse_first_version(const std::string& header) {
         }
         double version = 0.0;
         if (!parse_finite_number(header.substr(i, j - i), version)) {
-            throw std::runtime_error("Header version is invalid");
+            throw SourceInputError("Header version is invalid");
         }
         return version;
     }
-    throw std::runtime_error("Header version not found");
+    throw SourceInputError("Header version not found");
 }
 
-std::string declared_encoding_from_header(const std::string& header) {
-    size_t colon = header.find(':');
-    if (colon == std::string::npos) return "utf-8";
-    size_t i = colon + 1;
-    if (i >= header.size() || !std::isalpha(static_cast<unsigned char>(header[i]))) {
-        return "utf-8";
+static std::string declared_encoding_from_header(const std::string& header, const std::string& path) {
+    const size_t colon = header.find(':');
+    if (colon == std::string::npos) return {};
+    if (!colon || std::isspace(static_cast<unsigned char>(header[colon - 1]))) {
+        throw SourceInputError("Invalid whitespace before encoding declaration in " + path);
     }
-    size_t j = i + 1;
-    while (j < header.size()) {
-        char c = header[j];
-        if (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_') {
-            ++j;
-        } else {
-            break;
-        }
+    if (colon + 1 == header.size()) {
+        KME_MAPLOADER_LOG_WARN(path + " has an empty encoding declaration. Using automatic detection.");
+        return {};
     }
-    std::string enc = ascii_lower(header.substr(i, j - i));
-    if (enc == "shift_jis" || enc == "sjis") return "cp932";
-    return enc;
+    const auto name = ascii_lower(header.substr(colon + 1));
+    if (name == "utf-8" || name == "utf8") return "utf-8";
+    if (name == "cp932" || name == "shift_jis" || name == "sjis") return "cp932";
+    if (name == "utf-16le" || name == "utf-16be" || name == "utf-16") return name;
+    throw SourceInputError("Invalid or unsupported encoding declaration in " + path + ": " + name);
+}
+
+void SourceEncoding::require_writable(const std::string& actual, const std::string& path) const {
+    if (!declared.empty() && declared != actual) {
+        throw std::runtime_error("Encoding conflict in " + path + ": declared " +
+                                 declared + ", decoded as " + actual);
+    }
 }
 
 std::vector<size_t> build_line_starts(const std::string& text) {
@@ -218,8 +220,9 @@ bool parse_creator_message_comment(std::string_view comment, std::string& conten
 static LoadedText make_loaded_header_text(const std::filesystem::path& path,
                                    std::string normalized_path,
                                    std::string normalized_key,
-                                   std::string text,
+                                   const std::string& text,
                                    std::string encoding,
+                                   SourceEncoding source_encoding,
                                    std::string newline,
                                    std::string source_hash,
                                    size_t byte_length,
@@ -233,12 +236,12 @@ static LoadedText make_loaded_header_text(const std::filesystem::path& path,
     const std::string lower_header = ascii_lower(header);
     const std::string lower_prefix = ascii_lower(head_str);
     if (lower_header.rfind(lower_prefix, 0) != 0) {
-        throw std::runtime_error(
+        throw SourceInputError(
             "Invalid file header: " + path_to_utf8(path) +
             "; expected a header beginning with '" + head_str + "'.");
     }
     if (parse_first_version(header) < min_version) {
-        throw std::runtime_error(path_to_utf8(path) + " is under Ver." + canonical_number(min_version));
+        throw SourceInputError(path_to_utf8(path) + " is under Ver." + canonical_number(min_version));
     }
     const size_t body_offset = has_header_terminator ? first_line.next_begin : text.size();
     std::string body = has_header_terminator ? text.substr(body_offset) : std::string();
@@ -248,7 +251,7 @@ static LoadedText make_loaded_header_text(const std::filesystem::path& path,
             std::move(normalized_path), std::move(normalized_key),
             std::move(encoding), std::move(newline), std::move(source_hash),
             std::move(line_starts),
-            byte_length, body_offset, has_header_terminator ? 2 : 1};
+            byte_length, body_offset, has_header_terminator ? 2 : 1, std::move(source_encoding)};
 }
 
 LoadedText load_header_text(const std::filesystem::path& path,
@@ -256,8 +259,7 @@ LoadedText load_header_text(const std::filesystem::path& path,
                             double min_version,
                             const SourceTextOverrides* overrides,
                             bool collect_source_metadata,
-                            std::string* full_text,
-                            bool* utf8_bom) {
+                            std::string* full_text) {
     std::string normalized_path = normalized_source_path(path);
     std::string normalized_key = normalized_source_key(normalized_path);
     if (overrides) {
@@ -265,9 +267,11 @@ LoadedText load_header_text(const std::filesystem::path& path,
         if (override_it != overrides->end()) {
             const SourceTextOverride& source = override_it->second;
             if (full_text) *full_text = source.text;
-            if (utf8_bom) *utf8_bom = source.utf8_bom;
+            const bool bom = source.utf8_bom || source.encoding == "utf-16le" || source.encoding == "utf-16be";
+            const auto declared = declared_encoding_from_header(first_line_ascii(source.text), normalized_path);
             return make_loaded_header_text(path, std::move(normalized_path), std::move(normalized_key),
-                                           source.text, source.encoding, source.newline,
+                                           source.text, source.encoding,
+                                           {declared == "utf-16" ? source.encoding : declared, bom}, source.newline,
                                            source.current_hash,
                                            source.byte_length,
                                            head_str, min_version,
@@ -277,53 +281,38 @@ LoadedText load_header_text(const std::filesystem::path& path,
 
     ScopedTimer timer(g_active_timing ? &g_active_timing->read_decode_seconds : nullptr);
     kme::timing::MapTiming::Stage edit_timing(kme::timing::MapStage::SourceReadDecodeHash);
-    std::string bytes = read_binary_file(path);
+    const std::string bytes = read_binary_file(path);
+    const bool le = bytes.compare(0, 2, "\xff\xfe") == 0;
+    const bool be = bytes.compare(0, 2, "\xfe\xff") == 0;
+    const bool bom = le || be || has_utf8_bom(bytes);
+    std::string encoding = le ? "utf-16le" : be ? "utf-16be" : "utf-8";
     std::string text;
-    std::string encoding;
-    if (bytes.size() >= 2 &&
-        static_cast<unsigned char>(bytes[0]) == 0xff &&
-        static_cast<unsigned char>(bytes[1]) == 0xfe) {
-        encoding = "utf-16le";
-        text = decode_utf16(bytes, true);
-    } else if (bytes.size() >= 2 &&
-               static_cast<unsigned char>(bytes[0]) == 0xfe &&
-               static_cast<unsigned char>(bytes[1]) == 0xff) {
-        encoding = "utf-16be";
-        text = decode_utf16(bytes, false);
-    } else if (has_utf8_bom(bytes)) {
-        encoding = "utf-8";
-        text = decode_codepage(bytes.substr(3), CP_UTF8, true);
+    if (bom) text = decode_text_bytes(bytes, encoding);
+    auto declared = declared_encoding_from_header(first_line_ascii(bom ? text : bytes), normalized_path);
+    if (bom) {
+        if (declared == "utf-16" && (le || be)) declared = encoding;
+        if (!declared.empty() && declared != encoding) {
+            throw SourceInputError("BOM conflicts with " + declared + " in " + normalized_path);
+        }
     } else {
-        std::string ascii_header = first_line_ascii(bytes);
-        encoding = declared_encoding_from_header(ascii_header);
+        if (declared == "utf-16" || declared == "utf-16le" || declared == "utf-16be") {
+            throw SourceInputError("UTF-16 requires a BOM in " + normalized_path);
+        }
+        if (!declared.empty()) encoding = declared;
         try {
-            if (ascii_lower(encoding) == "cp932") {
-                text = decode_codepage(bytes, 932, false);
-            } else {
-                text = decode_codepage(bytes, CP_UTF8, true);
-            }
-        } catch (const std::runtime_error&) {
-            std::string retry = ascii_lower(encoding) == "utf-8" ? "cp932" : "utf-8";
-            KME_MAPLOADER_LOG_WARN(path_to_utf8(path.filename()) + " cannot be decoded with " + encoding +
-                                    ". Komapedit tries to decode with " + retry + ".");
-            encoding = retry;
-            if (retry == "cp932") {
-                text = decode_codepage(bytes, 932, false);
-            } else {
-                text = decode_codepage(bytes, CP_UTF8, false);
-            }
+            text = decode_text_bytes(bytes, encoding);
+        } catch (const InvalidUtf8&) {
+            encoding = "cp932";
+            text = decode_text_bytes(bytes, encoding);
+            KME_MAPLOADER_LOG_WARN(normalized_path + " cannot be decoded with utf-8. Using CP932.");
         }
     }
-
-    std::string newline = detect_newline(text);
-    std::string source_hash = hex64(stable_hash64(bytes));
-    if (full_text) *full_text = text;
-    if (utf8_bom) *utf8_bom = has_utf8_bom(bytes);
-    return make_loaded_header_text(path, std::move(normalized_path), std::move(normalized_key),
-                                   std::move(text), std::move(encoding), std::move(newline),
-                                   std::move(source_hash), bytes.size(),
-                                   head_str, min_version,
-                                   collect_source_metadata);
+    auto loaded = make_loaded_header_text(path, std::move(normalized_path), std::move(normalized_key),
+                                          text, std::move(encoding), {std::move(declared), bom},
+                                          detect_newline(text), hex64(stable_hash64(bytes)), bytes.size(),
+                                          head_str, min_version, collect_source_metadata);
+    if (full_text) *full_text = std::move(text);
+    return loaded;
 }
 
 double as_number(const Value& value) {
@@ -333,7 +322,7 @@ double as_number(const Value& value) {
     errno = 0;
     double result = std::strtod(value.text.c_str(), &end);
     if (end != value.text.c_str() && errno == 0) return result;
-    throw std::runtime_error("Expected numeric value: " + value.text);
+    throw StatementError("Expected numeric value: " + value.text);
 }
 
 std::string as_text(const Value& value) {
@@ -634,6 +623,7 @@ size_t register_source_file_index(MapContext& ctx, const LoadedText& loaded) {
     record.source_key = loaded.normalized_key;
     record.display_path = record.file_path;
     record.encoding = loaded.encoding;
+    record.source_encoding = loaded.source_encoding;
     record.newline = loaded.newline;
     record.source_hash = loaded.source_hash;
     record.byte_length = loaded.byte_length;

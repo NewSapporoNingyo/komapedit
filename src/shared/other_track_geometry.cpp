@@ -42,7 +42,7 @@ StatementEvents statement_events(std::string_view method, const Arguments& args,
     } else if (method == "Track.Cant.SetCenter") {
         add("center", args[0]);
     } else if (method == "Track.Cant.SetFunction") {
-        add("interpolate_func", args[0].value_or(0.0) == 0.0 ? 0.0 : 1.0);
+        add("interpolate_func", args[0]);
     } else if (method == "Track.Cant.BeginTransition") {
         add("cant", std::nullopt, "bt");
     } else if (method == "Track.Cant.End") {
