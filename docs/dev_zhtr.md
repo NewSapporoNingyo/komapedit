@@ -232,7 +232,7 @@ foreach ($size in 16, 20, 24, 28, 32, 40, 48, 64, 80) {
 #### `src/maploader/maploader_internal.h`
 
 - **基礎工具與計時**：字串輔助宣告、`SteadyClock`、`LoadTiming`、`ScopedTimer`、`ActiveTimingScope` 記錄讀取、剖析、合併、幾何和快照階段；並行任務槽宣告限制昂貴載入任務同時執行。
-- `LoadedText` 保存 UTF-8 本文、宣告編碼、實際編碼、BOM、位元組數、來源雜湊、換行方式和選用行索引。`MapParseOptions` 決定預覽/編輯後設資料層級；`SourceTextOverride(s)` 是記憶體工作副本覆蓋層。
+- **解碼與剖析選項**：`LoadedText` 同時儲存原始位元組、UTF-8 本文、編碼、BOM、換行和行起點；`MapParseOptions` 決定預覽/編輯後設資料層級；`SourceTextOverride(s)` 是記憶體工作副本覆蓋層。
 - **運算式值**：`ValueKind`、`Value`、`VariableEnvironment` 表示剖析期 null/number/string 和變數繫結；環境快照以共用唯讀對應掛到陳述式，供距離移動驗證語意環境。
 - **原始碼模型**：`SourceFileRecord`、`FileStructureRecord`、`SourceSpan`、`ParsedStatement`、`EditSourceRef`、`MapDiagnostic` 儲存實體檔案、Include 呼叫識別資訊、原始陳述式、行／欄與位元組錨點、剖析順序和編輯識別資訊。
 - **剖析列記錄**：`CurveEditRow`、`GradientEditRow`、`OtherTrackChange` 以及 Station、Structure、Repeater、Signal、Section、Sound、Train、限速和環境效果記錄，為幾何、快照和編輯器提供強型別資料；各列的 `EditSourceRef` 用於原始碼回寫。
@@ -249,8 +249,8 @@ foreach ($size in 16, 20, 24, 28, 32, 40, 48, 64, 80) {
 #### `src/maploader/text_decoder.cpp`
 
 - `classify_file_open_failure()`、`file_open_failure_message()` 和 `read_binary_file()` 負責讀取檔案與分類 Windows 錯誤。`path_to_utf8()`、`utf8_path_to_wide()`、`wide_to_utf8()`、`path_from_utf8()` 和 `join_utf8_path()` 封裝 Win32 寬字元路徑處理。
-- `decode_wide()` 和 `wide_to_utf8()` 檢查 Win32 轉換結果。`decode_utf16()` 驗證位元組順序和代理對。
-- `load_header_text()` 核對 BOM 與宣告，`decode_text_bytes()` 依選定編碼解碼。無 BOM 的 UTF-8 解碼失敗時嘗試 CP932 並警告。宣告與實際編碼不符時，`SourceEncoding::require_writable()` 阻止編輯。編碼名稱為空的尾冒號觸發警告和自動偵測，儲存時保留冒號。
+- `decode_codepage()` 使用 Windows 字碼頁轉換。解碼時嚴格檢查宣告為 UTF-8 的輸入，路線載入保留 CP932 相容重試與警告。`utf8_path_to_wide()` 拒絕無效的 UTF-8 路徑。`decode_utf16()` 處理位元組順序與代理對。
+- `decode_text_bytes()` 按宣告編碼/BOM 選擇 UTF-8、UTF-16 或 CP932 路徑；`first_line_ascii()` 和 `has_utf8_bom()` 支援在完整解碼前識別地圖頭。
 - `append_utf16_bytes()` 與 `encode_text_for_writeback()` 將 UTF-8 工作副本轉回原編碼並保留 BOM；字元無法表示時擲出錯誤。
 
 #### `src/maploader/maploader_tasks.h`
@@ -271,12 +271,12 @@ Map 運算式透過 `as_number()` 轉換運算元。數字編輯欄位使用 `pa
 
 #### `src/maploader/maploader_parser.cpp`
 
-- **詞法/陳述式迴圈**`Parser::parse()` 捕捉 `StatementError` 並記錄位置，僅在陳述式尚未結束時呼叫 `synchronize_statement()`。Include 和資源載入在參照處回報 `SourceInputError`。內部例外交由 API 邊界處理。
+- **詞法/陳述式迴圈**：`Parser::parse()` 驅動整檔案；`eof()`、`peek()`、`skip()`、`accept()`、`expect()` 處理空白、註解和標點；診斷函式記錄位置並在 `finish_statement()`/`synchronize_statement()` 中恢復到下一條陳述式。
 - **物件、函式與運算式**：`parse_label()`、`parse_variable_name()`、`parse_map_object()`、`parse_map_function()`、`parse_map_args()` 建構 `MapObject`/`MapFunction`；`parse_expression()`、`parse_prefix()`、`parse_primary()`、`apply_binary()`、`call_function()` 實作優先順序、變數、字串、數值和受支援數學函式。
 - **Include 流程**：`include_path_is_simple_string()` 檢查預覽路徑；`make_child_seed()` 繼承普通變數和 Include 識別資訊，並以零里程、空距離運算式建立子上下文。`parse_include_context()` 支援平行剖析；`queue_include()`、`flush_pending_includes()` 按原順序合併原始碼、診斷、事件和變數寫入，保留父檔案里程，並在變數相依項過期時重剖析。隨機引擎由處理程序工作階段種子、原始碼路徑和 Include 詞法順序派生，重剖析沿用排隊時的種子，使 Preview/Edit 載入及工作副本重剖析能夠重現未修改的 `rand()` 呼叫。
 - `method_rules()` 定義各方法的鍵與參數形態。`validate_statement()` 產生分派處理函式使用的檢視，對保留的舊寫法提供附來源位置的警告。`record_deferred_semantics()` 登記資源清單載入後需要核對的鍵。Include 工作共用剖析根的唯讀來源覆寫。
 - `dispatch_curve()`、`dispatch_gradient()` 和 `dispatch_legacy()` 記錄曲線、坡度和舊式事件。`dispatch_track()` 記錄型別化的其他軌道變更，並透過 `other_track_geometry::statement_events()` 展開位置、內插、軌距、中心和超高事件。
-- `load_resource_list()` 驗證路徑後記錄 Load 運算式、解析路徑和來源。`parse_resource_list()` 為五類清單共用逐行讀取和來源登記。`parse_other_train_file()` 讀取其他列車鍵。
+- **資源清單**：`load_resource_list()` 與 `record_resource_list_load()` 儲存 Load 的原運算式、求值路徑和原始碼識別資訊；`parse_station_list()`、`parse_structure_list()`、`parse_signal_aspect_list()`、`parse_sound_list()` 把實體清單列轉成強型別且可回寫的記錄；`parse_other_train_file()` 讀取其他列車檔案。
 - **地圖元素分派**：`dispatch_station/speedlimit/section/signal/beacon/pretrain/structure/sound/train/repeater/irregularity/background/adhesion/cab_illuminance/fog/draw_distance()` 及三個 noise 分派函式，檢查方法形狀、讀取參數並追加對應列；`add_other_train_definition()` 統一 Train 定義登記。
 - **剖析後診斷**：`validate_unique_preview_statements()` 檢查重複 Load/Enable；`append_transition_diagnostics()` 檢查過渡配對；`append_deferred_key_diagnostics()` 檢查資源 key。車站使用到達/出發音效時，`append_station_sound_load_order_diagnostic()` 檢查 `Sound.Load` 是否早於 `Station.Load`，異常順序作為英文 `[WARN]` 輸出：同檔案比較行／欄位置，跨檔案比較 Include 深度，同深度再比較全域剖析順序。`emit_diagnostics()` 輸出診斷，並將錯誤升級為載入失敗。
 - **模組入口**：`parse_map_context()` 建立 `MapContext`、載入主檔案、執行 Parser、重新整理環境/診斷並傳回完整上下文，是所有載入和編輯後重新剖析的共同入口。
@@ -321,14 +321,14 @@ Map 運算式透過 `as_number()` 轉換運算元。數字編輯欄位使用 `pa
 - `copy_utf8_view()` 和 `copy_edit_batch()` 驗證呼叫期間的檢視、操作及欄位名稱，再複製至 `MapEditChange`。`KvEditChange.flags` 攜帶環境不相符及 Repeater 變更點的確認位元。
 - **修補定位**：`load_source_patch()` 讀取工作副本；`source_range_in_text()`、`safe_statement_removal_range()` 和預覽函式將 `SourceSpan` 轉為 UTF-8 文字範圍，並保留相鄰註解與陳述式。
 - `suggested_distance_expression_for_target()` 保留原運算式，調整可安全修改的數值項或附加差值。引用預先定義的 `distance` 時採用手動里程位置判定。
-- **參數與 CSV 建構**`ArgumentEdit` 依解析位置修改鍵、方法或參數，保留其他運算式、註解和空白。CSV 解析與 `build_editable_csv_list_statement()` 保留分隔符號和尾端欄位，驗證原始編碼能否寫入。
+- **參數與 CSV 建構**：BVE 參數分割/引用、數值/optional/value/key 輔助函式保留未改 raw arg；CSV 剖析、等價比較和 `build_editable_csv_list_statement()` 保持分隔、尾部欄位與編碼可寫性。
 - **逐類陳述式產生器**：`build_structure_model/sound_list/station_list/signal_aspect_statement()` 負責清單列；`build_station_put/structure_put/signal_put/repeater_statement()` 處理顯式方法/參數形狀轉換，其中 Structure 與 Repeater 支援普通形式和零偏移形式雙向轉換；其餘 `build_*` 覆蓋曲線、坡度、其他軌道、Section、限速、應答器、聲音/噪聲和環境效果，維持原方法與參數形狀。
 - **目標與目標快照**使用 MapContext 首次查找時建立的索引。各 edit ID 對應強型別列或陳述式的索引。`build_edit_target_snapshot()` 回傳欄位、原值、原始引數、約束、`sourceHash` 和 `expectedSourceHash`。
-- `validate_insert_field_names()`、`validated_insert_method()` 和 `validate_insert_change()` 驗證列類型、方法及結構化欄位。省略方法時由 `insert_method_or_default()` 選定。`build_insert_statement()` 產生一般 BVE 陳述式。陳述式產生和語意檢查共用 `ValidatedInsert` 中的方法。
+- `validate_insert_field_names()`、`validated_insert_method()` 和 `validate_insert_change()` 驗證列類型、方法及結構化欄位。省略方法時由 `insert_method_or_default()` 選定。`build_insert_statement()` 產生一般 BVE 陳述式。
 - **距離區塊規劃**：`DistanceSectionAnalysis/PlanningIndex` 按實體檔案、Include 呼叫執行個體和距離段建立索引，規劃初始區塊、普通間隙、最後區塊及 EOF。明確末段內的移動可沿該段方向擴充；新增優先使用已有唯一位置，歧義位置交由使用者選擇。候選篩選共用變數和實體執行個體檢查，選定方案在套用或寫入磁碟前執行完整語意驗證。
 - `build_edit_report_snapshot()` 投影修補、位置判定與提交資訊。`replace_files_transactionally()` 暫存並取代檔案，失敗時回復。`TransactionalWriteError` 在同一訊息中回報主錯誤與可用的回復明細，並記錄回復是否完成。
 - **完整語意驗證**：`parse_report_candidate()` 用修補覆蓋重剖析；`validate_non_target_derived_state()`、`own_track_transition_state()`、`validate_edit_report()` 比較非目標元素、最終變數繫結、車站所有權、過渡配對和每個目標的期望語意；有效編輯可改變最終目前 `distance`。
-- `plan_staged_edit_batch()` 先將資源清單 Load 變更套用至候選，再重播其餘帳本。`build_edit_report()` 先呼叫 `plan_source_patches()` 確定實體目標與里程邊界，再呼叫 `apply_source_patches()` 檢查重疊並準備編碼後的位元組。批次接著重新剖析並驗證候選。Save 提交已驗證的工作複本。兩階段修改相同來源時，採用第二階段的最終位元組和第一階段的磁碟雜湊。
+- `plan_staged_edit_batch()` 先將資源清單 Load 變更套用至候選，再重播其餘帳本。`build_edit_report()` 先呼叫 `plan_source_patches()` 確定實體目標與里程邊界，再呼叫 `apply_source_patches()` 檢查重疊並準備編碼後的位元組。批次接著重新剖析並驗證候選。Save 提交已驗證的工作複本。
 - **工作副本與提交**：`apply_patched_files_to_overrides()`、`reparse_context_with_overrides()`、`apply_edit_report_to_memory()` 更新記憶體覆蓋且保留磁碟基線；`reset_memory_edits()` 回到磁碟；`populate_committed_edit_state()` 記錄寫入磁碟後的識別資訊；`commit_memory_edits()` 重新檢查並交易寫入所有覆蓋檔案。
 
 #### `src/maploader/maploader.cpp`
@@ -344,14 +344,14 @@ Map 運算式透過 `as_number()` 轉換運算元。數字編輯欄位使用 `pa
 #### `src/maploader/scenario_route.h` 與 `src/maploader/scenario_route.cpp`
 
 - `probe_bve_file_kind()` 唯讀取檔案開頭，用於區分 Map、Scenario 和未知檔案；不可讀檔案保留為 Unknown，交由正常載入流程報告詳細錯誤。
-- `load_scenario_document()` 按宣告編碼剖析 `BveTs Scenario 2.00`，處理 `#`/`;` 註解和重複欄位的末項優先規則，保留八個官方欄位、來源雜湊/存在位元以及 Route/Vehicle 的原始碼相對路徑、權重與顯式權重標記。Vehicle 值完全空白時，載入流程會發出警告，保留存在位元與零個候選，並繼續載入有效的 Route 地圖。 欄位每次重複都發出警告，採用最後一項的值。
+- `load_scenario_document()` 按宣告編碼剖析 `BveTs Scenario 2.00`，處理 `#`/`;` 註解和重複欄位的末項優先規則，保留八個官方欄位、來源雜湊/存在位元以及 Route/Vehicle 的原始碼相對路徑、權重與顯式權重標記。Vehicle 值完全空白時，載入流程會發出警告，保留存在位元與零個候選，並繼續載入有效的 Route 地圖。
 - `save_scenario_document()` 重新讀取磁碟並檢查預期的來源雜湊。候選數量相同時，逐項修補最後生效欄位。數量變更時，重寫該欄位的完整候選值。候選路徑須有內容並避開保留語法字元，權重須為有限正數。既有 Route 欄位至少保留一個候選。Vehicle 接受零個以上的候選，含候選的草稿可補建缺少的欄位，零個候選會清空既有值。完整重新剖析後，呼叫共用交易寫回流程。
 - 開啟 Scenario 時從同一份已建置的快照取得預覽及依序排列的 Route 候選。各 Route 相對於 Scenario 解析，所有候選皆檢查是否為一般檔案。`kv_resolve_scenario_routes()` 提供外部候選查詢。
 
 #### `src/maploader/diagnostics.h` 與 `src/maploader/diagnostics.cpp`
 
 - 標頭檔宣告記錄回呼、last-error 和 info/warn/error 介面。回呼透過原子讀寫釋出，各呼叫執行緒以 `thread_local` 儲存最後錯誤。
-- `emit_log_at()` 為每行記錄加上層級和原始檔名，交給回呼或標準輸出。ABI 例外處理透過 `set_last_error()` 儲存目前執行緒的錯誤。
+- `emit_log()` 轉發完整記錄行；`log_info_at()`、`log_warn_at()`、`log_error_at()` 新增級別與原始檔名。ABI 捕捉區塊透過 `set_last_error()` 儲存可查詢的錯誤。
 
 #### `src/maploader/c_api.h` 與 `src/maploader/c_api.cpp`
 

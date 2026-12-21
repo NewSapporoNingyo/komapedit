@@ -395,6 +395,9 @@ KV_API const KvScenarioRouteCandidate* kv_resolve_scenario_routes(
         std::vector<kme::maploader::detail::ScenarioRouteCandidate> candidates =
             kme::maploader::detail::resolve_scenario_route_candidates(
                 path_from_utf8(scenario_path));
+        if (candidates.empty()) {
+            throw std::runtime_error("scenario has no Route entry");
+        }
 
         // One allocation holds the candidate array and every string so the
         // caller releases the whole result with a single free call.

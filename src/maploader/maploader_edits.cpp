@@ -148,7 +148,6 @@ struct TextReplacement {
     size_t end = 0;
     std::string text;
     std::vector<TextReplacementIdentity> identities;
-    size_t sequence = 0;
 };
 
 struct SourcePatch {
@@ -249,7 +248,6 @@ std::string newline_text(const std::string& newline) {
 }
 
 SourcePatch load_source_patch(const MapContext& ctx, const SourceFileRecord& record) {
-    record.source_encoding.require_writable(record.encoding, record.file_path);
     MapTiming::Stage timing(kme::timing::MapStage::SourcePatchReadDecodeHash);
     const std::string bytes = read_binary_file(path_from_utf8(record.file_path));
     const auto override_it = ctx.source_overrides.find(record.source_key);
@@ -266,7 +264,7 @@ SourcePatch load_source_patch(const MapContext& ctx, const SourceFileRecord& rec
         patch.text = source.text;
         patch.utf8_bom = source.utf8_bom;
     } else {
-        patch.utf8_bom = record.source_encoding.has_bom && record.encoding == "utf-8";
+        patch.utf8_bom = has_utf8_bom(bytes);
         patch.text = decode_text_bytes(bytes, record.encoding);
     }
     patch.line_starts = build_line_starts(patch.text);
@@ -588,7 +586,9 @@ std::string suggested_distance_expression_for_target(
     return append_delta_to_distance_expression(source_expression, delta);
 }
 
-std::vector<std::string> parse_bve_argument_fields(const std::string& line) {
+std::vector<std::string> parse_bve_argument_fields(
+    const std::string& line,
+    std::vector<std::pair<size_t, size_t>>* value_spans = nullptr) {
     std::vector<std::string> fields;
     if (line.empty()) return fields;
 
@@ -616,7 +616,18 @@ std::vector<std::string> parse_bve_argument_fields(const std::string& line) {
         if (!at_end && (ch != ',' || single_quoted || double_quoted ||
                         paren_depth != 0)) continue;
 
-        fields.push_back(line.substr(field_begin, index - field_begin));
+        size_t value_begin = field_begin;
+        size_t value_end = index;
+        while (value_begin < value_end &&
+               (line[value_begin] == ' ' || line[value_begin] == '\t')) {
+            ++value_begin;
+        }
+        while (value_end > value_begin &&
+               (line[value_end - 1] == ' ' || line[value_end - 1] == '\t')) {
+            --value_end;
+        }
+        fields.push_back(line.substr(value_begin, value_end - value_begin));
+        if (value_spans) value_spans->emplace_back(value_begin, value_end);
         field_begin = index + 1;
     }
     return fields;
@@ -654,23 +665,55 @@ std::string field_text_or(const MapEditChange& change, const std::string& key,
     return it == change.field_changes.end() ? fallback : it->second;
 }
 
-std::string required_string_field(const MapEditChange& change, const std::string& key) {
-    std::string value = trim_field_copy(field_text_or(change, key, ""));
+const std::string* raw_arg_at(const std::vector<std::string>& raw_args, size_t index) {
+    return index < raw_args.size() ? &raw_args[index] : nullptr;
+}
+
+std::string required_string_field(const MapEditChange& change, const std::string& key,
+                                  const std::string& fallback) {
+    std::string value = trim_field_copy(field_text_or(change, key, fallback));
     if (value.empty()) throw std::runtime_error("required edit field is empty: " + key);
     return value;
 }
 
-std::string optional_numeric_value_field(const MapEditChange& change, const std::string& key,
-                                         const Value& fallback) {
-    const auto it = change.field_changes.find(key);
-    if (it == change.field_changes.end()) return value_to_bve_arg(fallback);
-    return trim_field_view(it->second).empty() ? std::string{} : normalized_number_arg(it->second);
+std::string numeric_field(const MapEditChange& change, const std::string& key,
+                          double fallback, const std::string* raw_fallback = nullptr) {
+    auto it = change.field_changes.find(key);
+    if (it != change.field_changes.end()) return normalized_number_arg(it->second);
+    if (raw_fallback) return trim_field_copy(*raw_fallback);
+    return fallback_edit_number(fallback);
 }
 
-std::string insert_required_number(const MapEditChange& change, const char* key) {
-    const auto value = optional_numeric_value_field(change, key, Value::null());
-    if (value.empty()) throw std::runtime_error(std::string("required edit field is empty: ") + key);
+std::string optional_numeric_value_field(const MapEditChange& change, const std::string& key,
+                                         const Value& fallback,
+                                         const std::string* raw_fallback = nullptr) {
+    auto it = change.field_changes.find(key);
+    if (it != change.field_changes.end()) {
+        const std::string value = trim_field_copy(it->second);
+        return value.empty() ? std::string{} : normalized_number_arg(value);
+    }
+    if (raw_fallback) return trim_field_copy(*raw_fallback);
+    return value_to_bve_arg(fallback);
+}
+
+std::string required_numeric_value_field(const MapEditChange& change, const std::string& key,
+                                         const Value& fallback,
+                                         const std::string* raw_fallback = nullptr) {
+    const std::string value =
+        optional_numeric_value_field(change, key, fallback, raw_fallback);
+    if (value.empty()) throw std::runtime_error("required edit field is empty: " + key);
     return value;
+}
+
+std::string track_key_field_as_bve_arg(const MapEditChange& change, const std::string& key,
+                                       const Value& fallback,
+                                       const std::string* raw_fallback = nullptr) {
+    auto it = change.field_changes.find(key);
+    if (it == change.field_changes.end()) {
+        if (raw_fallback) return trim_field_copy(*raw_fallback);
+    }
+    if (it == change.field_changes.end()) return value_to_bve_arg(fallback);
+    return value_to_bve_arg(track_key_from_display_text(it->second));
 }
 
 std::string csv_field(const std::string& text) {
@@ -1140,225 +1183,256 @@ inline void validate_station_margin_value(const std::string& field_name,
     }
 }
 
-std::string replace_bve_argument_value(std::string_view raw, std::string_view value) {
-    std::string argument;
-    bool replaced = false;
-    for (size_t i = 0; i < raw.size();) {
-        const char ch = raw[i];
-        if (csv_comment_starts_at(raw, i)) {
-            const size_t next_line = text_line_span(raw, i).next_begin;
-            argument.append(raw.substr(i, next_line - i));
-            i = next_line;
-        } else if (std::isspace(static_cast<unsigned char>(ch))) {
-            argument.push_back(ch);
-            ++i;
-        } else {
-            if (!replaced) argument.append(value);
-            replaced = true;
-            i = ch == '\'' ? raw.find('\'', i + 1) + 1 : i + 1;
-        }
-    }
-    if (!replaced) argument.append(value);
-    return argument;
+std::string build_irregularity_statement(const MapEditChange& change,
+                                         const ParsedStatement& statement,
+                                         const IrregularityChange& row) {
+    const std::vector<std::string> raw_args = parse_bve_argument_fields(statement.raw_arguments);
+    std::ostringstream out;
+    out << "Irregularity.Change("
+        << numeric_field(change, "x", row.x, raw_arg_at(raw_args, 0)) << ","
+        << numeric_field(change, "y", row.y, raw_arg_at(raw_args, 1)) << ","
+        << numeric_field(change, "r", row.r, raw_arg_at(raw_args, 2)) << ","
+        << numeric_field(change, "lx", row.lx, raw_arg_at(raw_args, 3)) << ","
+        << numeric_field(change, "ly", row.ly, raw_arg_at(raw_args, 4)) << ","
+        << numeric_field(change, "lr", row.lr, raw_arg_at(raw_args, 5))
+        << ");";
+    return out.str();
 }
 
-class ArgumentEdit {
-public:
-    ArgumentEdit(const ParsedStatement& source, const MapEditChange& change)
-        : statement(source), fields(change), args(parse_bve_argument_fields(source.raw_arguments)) {}
+bool has_non_distance_field_change(const MapEditChange& change) {
+    return std::any_of(change.field_changes.begin(), change.field_changes.end(),
+                       [](const auto& field) { return field.first != "distance"; });
+}
 
-    void resize(size_t count) {
-        for (size_t i = count; i < args.size(); ++i) trailing += replace_bve_argument_value(args[i], {});
-        args.resize(count);
-    }
-
-    void set(size_t index, const std::string& value) {
-        if (index >= args.size()) args.resize(index + 1);
-        args[index] = replace_bve_argument_value(args[index], value);
-    }
-
-    void numbers(size_t offset, std::initializer_list<const char*> names) {
-        for (const char* name : names) {
-            const auto field = fields.field_changes.find(name);
-            if (field != fields.field_changes.end()) set(offset, normalized_number_arg(field->second));
-            ++offset;
+std::optional<std::pair<size_t, size_t>> raw_object_key_span(const std::string& text) {
+    size_t open = std::string::npos;
+    bool single_quoted = false;
+    bool double_quoted = false;
+    int nested = 0;
+    for (size_t i = 0; i < text.size();) {
+        const char ch = text[i];
+        if (!single_quoted && !double_quoted &&
+            (ch == '#' || (ch == '/' && i + 1 < text.size() && text[i + 1] == '/'))) {
+            i = text_line_span(text, i).next_begin;
+            continue;
         }
-    }
-
-    void track(size_t index, const char* name) {
-        const auto field = fields.field_changes.find(name);
-        if (field != fields.field_changes.end()) {
-            set(index, value_to_bve_arg(track_key_from_display_text(field->second)));
-        }
-    }
-
-    void key(const char* name, bool track_key = false) {
-        if (!statement.key_begin) {
-            // Legacy Station and Structure calls put the key before the regular arguments.
-            positional_key = std::move(args.front());
-            args.erase(args.begin());
-        }
-        const auto field = fields.field_changes.find(name);
-        if (field == fields.field_changes.end()) return;
-        const auto value = trim_field_copy(field->second);
-        if (value.empty()) throw std::runtime_error(std::string("required edit field is empty: ") + name);
-        key_value = track_key ? value_to_bve_arg(track_key_from_display_text(value))
-                              : quoted_bve_string(value);
-        if (positional_key) *positional_key = replace_bve_argument_value(*positional_key, key_value);
-    }
-
-    void offsets(bool was_short, bool is_short) {
-        if (was_short && !is_short) args.insert(args.begin() + 1, 6, "0");
-        if (!was_short && is_short) args.erase(args.begin() + 1, args.begin() + 7);
-        if (!is_short) numbers(1, {"x", "y", "z", "rx", "ry", "rz"});
-    }
-
-    std::string finish(std::string_view method = {}) const {
-        const auto& text = statement.raw_text;
-        std::string out;
-        out.reserve(text.size());
-        size_t cursor = 0;
-        if (!positional_key && !key_value.empty()) {
-            out.append(text, 0, statement.key_begin);
-            out += replace_bve_argument_value(std::string_view(text).substr(
-                statement.key_begin, statement.key_end - statement.key_begin), key_value);
-            cursor = statement.key_end;
-        }
-        if (!method.empty()) {
-            out.append(text, cursor, statement.method_begin - cursor);
-            out += method;
-            const auto name = statement.statement_kind.rfind('.') + 1;
-            cursor = statement.method_begin + statement.statement_kind.size() - name;
-        }
-        out.append(text, cursor, statement.arguments_begin - cursor);
-        if (positional_key) {
-            out += *positional_key;
-            if (!args.empty()) out += ',';
-        }
-        for (size_t i = 0; i < args.size(); ++i) {
-            if (i) out += ',';
-            out += args[i];
-        }
-        out += trailing;
-        out.append(text, statement.arguments_begin + statement.raw_arguments.size());
-        return out;
-    }
-
-    const ParsedStatement& statement;
-    const MapEditChange& fields;
-    std::vector<std::string> args;
-    std::optional<std::string> positional_key;
-    std::string key_value;
-    std::string trailing;
-};
-
-std::string build_station_put_statement(const MapEditChange& change,
-                                        const ParsedStatement& statement, const StationPut&) {
-    ArgumentEdit edit(statement, change);
-    edit.key("stationKey");
-    size_t i = 0;
-    for (const char* field : {"door", "margin1", "margin2"}) {
-        const auto value = change.field_changes.find(field);
-        if (value != change.field_changes.end()) {
-            if (i) validate_station_margin_value(field, value->second);
-            edit.set(i, optional_numeric_value_field(change, field, Value::null()));
+        if (ch == '\'' && !double_quoted) single_quoted = !single_quoted;
+        else if (ch == '"' && !single_quoted) double_quoted = !double_quoted;
+        else if (!single_quoted && !double_quoted) {
+            if (ch == '[') {
+                if (nested++ == 0) open = i;
+            } else if (ch == ']' && open != std::string::npos && --nested == 0) {
+                return std::make_pair(open + 1, i);
+            }
         }
         ++i;
     }
-    size_t count = edit.args.size();
-    while (count && trim_field_view(edit.args[count - 1]).empty()) --count;
-    edit.resize(count);
-    return edit.finish();
+    return {};
+}
+
+std::string raw_object_key_argument(const ParsedStatement& statement) {
+    const auto span = raw_object_key_span(statement.raw_text);
+    return span ? statement.raw_text.substr(
+        span->first, span->second - span->first) : std::string{};
+}
+
+std::string object_key_field_as_bve_arg(const MapEditChange& change,
+                                        const std::string& key,
+                                        const Value& fallback,
+                                        const ParsedStatement& statement) {
+    auto edited = change.field_changes.find(key);
+    if (edited != change.field_changes.end()) {
+        return quoted_bve_string(required_string_field(
+            change, key, value_to_edit_text(fallback)));
+    }
+    std::string raw = raw_object_key_argument(statement);
+    return raw.empty() ? value_to_bve_arg(fallback) : raw;
+}
+
+std::string replace_raw_object_key_argument(const ParsedStatement& statement,
+                                            const std::string& replacement) {
+    const std::string& text = statement.raw_text;
+    const size_t open = text.find('[');
+    if (open == std::string::npos) {
+        throw std::runtime_error("source statement has no object key");
+    }
+    const auto span = raw_object_key_span(text);
+    if (!span) {
+        throw std::runtime_error("source statement has an unterminated object key");
+    }
+    size_t value_begin = span->first;
+    size_t value_end = span->second;
+    while (value_begin < value_end &&
+           (text[value_begin] == ' ' || text[value_begin] == '\t')) ++value_begin;
+    while (value_end > value_begin &&
+           (text[value_end - 1] == ' ' || text[value_end - 1] == '\t')) --value_end;
+    return text.substr(0, value_begin) + replacement + text.substr(value_end);
+}
+
+std::string build_station_put_statement(const MapEditChange& change,
+                                        const ParsedStatement& statement,
+                                        const StationPut& row) {
+    if (!has_non_distance_field_change(change)) return statement.raw_text;
+    std::string raw_args = trim_field_copy(statement.raw_arguments);
+    const bool parameter_change = has_field_change(change, "door") ||
+        has_field_change(change, "margin1") || has_field_change(change, "margin2");
+    if (parameter_change) {
+        if (has_field_change(change, "margin1")) {
+            validate_station_margin_value("margin1", field_text_or(change, "margin1", ""));
+        }
+        if (has_field_change(change, "margin2")) {
+            validate_station_margin_value("margin2", field_text_or(change, "margin2", ""));
+        }
+        std::vector<std::string> args = parse_bve_argument_fields(statement.raw_arguments);
+        if (args.size() < 3) args.resize(3);
+        args[0] = optional_numeric_value_field(change, "door", row.door, raw_arg_at(args, 0));
+        args[1] = optional_numeric_value_field(change, "margin1", row.margin1,
+                                               raw_arg_at(args, 1));
+        args[2] = optional_numeric_value_field(change, "margin2", row.margin2,
+                                               raw_arg_at(args, 2));
+        while (!args.empty() && args.back().empty()) args.pop_back();
+        raw_args.clear();
+        for (size_t index = 0; index < args.size(); ++index) {
+            if (index) raw_args += ",";
+            raw_args += args[index];
+        }
+    }
+    std::ostringstream out;
+    out << "Station[" << object_key_field_as_bve_arg(
+        change, "stationKey", row.station_key, statement) << "].Put(" << raw_args << ");";
+    return out.str();
+}
+
+std::string string_value_field_as_bve_arg(const MapEditChange& change,
+                                          const std::string& key,
+                                          const Value& fallback,
+                                          const std::string* raw_fallback = nullptr) {
+    auto edited = change.field_changes.find(key);
+    if (edited == change.field_changes.end()) {
+        if (raw_fallback) return trim_field_copy(*raw_fallback);
+        return value_to_bve_arg(fallback);
+    }
+    return quoted_bve_string(required_string_field(
+        change, key, value_to_edit_text(fallback)));
+}
+
+std::string source_change_method(const ParsedStatement& statement,
+                                 const char* expected_object) {
+    const std::string lower = ascii_lower(statement.statement_kind);
+    const std::string prefix = ascii_lower(expected_object) + ".";
+    if (lower.rfind(prefix, 0) != 0) {
+        throw std::runtime_error("unexpected source statement kind: " +
+                                 statement.statement_kind);
+    }
+    const std::string method = lower.substr(prefix.size());
+    if (method == "set") return "Set";
+    if (method == "interpolate") return "Interpolate";
+    if (method == "change") return "Change";
+    if (method == "play") return "Play";
+    if (method == "put") return "Put";
+    throw std::runtime_error("unsupported source statement method: " +
+                             statement.statement_kind);
 }
 
 std::string build_pretrain_statement(const MapEditChange& change,
-                                     const ParsedStatement& statement, const PreTrainPass&) {
-    ArgumentEdit edit(statement, change);
-    edit.set(0, value_to_bve_arg(time_from_edit_text(change.field_changes.at("passTime"), "PreTrain.Pass passTime")));
-    return edit.finish();
-}
-
-std::string build_map_sound_statement(const MapEditChange& change,
-                                      const ParsedStatement& statement, const MapSoundPlay&) {
-    ArgumentEdit edit(statement, change);
-    edit.key("soundKey");
-    return edit.finish();
-}
-
-std::string build_map_sound_3d_statement(const MapEditChange& change,
-                                         const ParsedStatement& statement, const MapSound3DPut&) {
-    ArgumentEdit edit(statement, change);
-    edit.key("soundKey");
-    edit.numbers(0, {"x", "y"});
-    return edit.finish();
-}
-
-std::string build_background_statement(const MapEditChange& change,
-                                       const ParsedStatement& statement, const BackgroundChange&) {
-    ArgumentEdit edit(statement, change);
-    edit.set(0, quoted_bve_string(required_string_field(change, "structureKey")));
-    return edit.finish();
-}
-
-std::string build_irregularity_statement(const MapEditChange& change,
-    const ParsedStatement& statement, const IrregularityChange&) {
-    ArgumentEdit edit(statement, change);
-    edit.numbers(0, {"x", "y", "r", "lx", "ly", "lr"});
-    return edit.finish();
+                                     const ParsedStatement& statement,
+                                     const PreTrainPass&) {
+    const auto time = change.field_changes.find("passTime");
+    if (time == change.field_changes.end()) return statement.raw_text;
+    return "PreTrain.Pass(" +
+        value_to_bve_arg(time_from_edit_text(time->second, "PreTrain.Pass passTime")) + ");";
 }
 
 std::string build_beacon_statement(const MapEditChange& change,
-    const ParsedStatement& statement, const BeaconPut&) {
-    ArgumentEdit edit(statement, change);
-    edit.numbers(0, {"type", "section", "sendData"});
-    return edit.finish();
+                                   const ParsedStatement& statement,
+                                   const BeaconPut& row) {
+    if (!has_non_distance_field_change(change)) return statement.raw_text;
+    const std::vector<std::string> args = parse_bve_argument_fields(statement.raw_arguments);
+    std::ostringstream out;
+    out << "Beacon.Put("
+        << required_numeric_value_field(change, "type", row.type, raw_arg_at(args, 0)) << ","
+        << required_numeric_value_field(change, "section", row.section, raw_arg_at(args, 1)) << ","
+        << required_numeric_value_field(change, "sendData", row.send_data, raw_arg_at(args, 2))
+        << ");";
+    return out.str();
+}
+
+std::string build_map_sound_statement(const MapEditChange& change,
+                                      const ParsedStatement& statement,
+                                      const MapSoundPlay& row) {
+    if (!has_non_distance_field_change(change)) return statement.raw_text;
+    std::ostringstream out;
+    out << "Sound[" << object_key_field_as_bve_arg(
+        change, "soundKey", row.sound_key, statement) << "].Play();";
+    return out.str();
+}
+
+std::string build_map_sound_3d_statement(const MapEditChange& change,
+                                         const ParsedStatement& statement,
+                                         const MapSound3DPut& row) {
+    if (!has_non_distance_field_change(change)) return statement.raw_text;
+    const std::vector<std::string> args = parse_bve_argument_fields(statement.raw_arguments);
+    std::ostringstream out;
+    out << "Sound3D[" << object_key_field_as_bve_arg(
+        change, "soundKey", row.sound_key, statement) << "].Put("
+        << numeric_field(change, "x", row.x, raw_arg_at(args, 0)) << ","
+        << numeric_field(change, "y", row.y, raw_arg_at(args, 1)) << ");";
+    return out.str();
 }
 
 template <typename Row>
 std::string build_noise_statement(const MapEditChange& change,
-    const ParsedStatement& statement, const Row&) {
-    ArgumentEdit edit(statement, change);
-    edit.numbers(0, {"index"});
-    return edit.finish();
+                                  const ParsedStatement& statement,
+                                  const Row& row,
+                                  const char* object_name,
+                                  const char* method_name) {
+    if (!has_non_distance_field_change(change)) return statement.raw_text;
+    const std::vector<std::string> args = parse_bve_argument_fields(statement.raw_arguments);
+    std::ostringstream out;
+    out << object_name << "." << method_name << "("
+        << required_numeric_value_field(change, "index", row.index, raw_arg_at(args, 0))
+        << ");";
+    return out.str();
 }
 
-std::string build_legacy_fog_statement(const MapEditChange& change,
-    const ParsedStatement& statement, const LegacyFogChange&) {
-    ArgumentEdit edit(statement, change);
-    edit.numbers(0, {"start", "end", "red", "green", "blue"});
-    return edit.finish();
+std::string build_rolling_noise_statement(const MapEditChange& change,
+                                          const ParsedStatement& statement,
+                                          const RollingNoiseChange& row) {
+    return build_noise_statement(change, statement, row, "RollingNoise", "Change");
 }
 
-std::string build_light_color_statement(const MapEditChange& change,
-    const ParsedStatement& statement, const LightColor&) {
-    ArgumentEdit edit(statement, change);
-    edit.numbers(0, {"red", "green", "blue"});
-    return edit.finish();
+std::string build_flange_noise_statement(const MapEditChange& change,
+                                         const ParsedStatement& statement,
+                                         const FlangeNoiseChange& row) {
+    return build_noise_statement(change, statement, row, "FlangeNoise", "Change");
 }
 
-std::string build_light_direction_statement(const MapEditChange& change,
-    const ParsedStatement& statement, const LightDirection&) {
-    ArgumentEdit edit(statement, change);
-    edit.numbers(0, {"pitch", "yaw"});
-    return edit.finish();
+std::string build_joint_noise_statement(const MapEditChange& change,
+                                        const ParsedStatement& statement,
+                                        const JointNoisePlay& row) {
+    return build_noise_statement(change, statement, row, "JointNoise", "Play");
 }
 
-std::string build_draw_distance_statement(const MapEditChange& change,
-    const ParsedStatement& statement, const DrawDistanceChange&) {
-    ArgumentEdit edit(statement, change);
-    edit.numbers(0, {"value"});
-    return edit.finish();
+std::string build_background_statement(const MapEditChange& change,
+                                       const ParsedStatement& statement,
+                                       const BackgroundChange& row) {
+    if (!has_non_distance_field_change(change)) return statement.raw_text;
+    const std::vector<std::string> args = parse_bve_argument_fields(statement.raw_arguments);
+    return "Background.Change(" + string_value_field_as_bve_arg(
+        change, "structureKey", row.structure_key, raw_arg_at(args, 0)) + ");";
 }
 
-size_t adhesion_argument_count(const std::string& b, const std::string& c) {
+std::string build_adhesion_arguments(const std::string& a,
+                                     const std::string& b,
+                                     const std::string& c) {
     if (b.empty() != c.empty()) {
         throw std::runtime_error("Adhesion.Change requires either 1 or 3 parameters");
     }
-    return b.empty() ? 1 : 3;
+    return a + (b.empty() ? "" : "," + b + "," + c);
 }
 
-size_t fog_argument_count(std::string_view method,
-                          const std::array<std::string, 4>& values) {
+std::string build_fog_arguments(std::string_view method,
+                                const std::array<std::string, 4>& values) {
     const bool density = !values[0].empty();
     const bool color = !values[1].empty() && !values[2].empty() && !values[3].empty();
     const bool any_color = !values[1].empty() || !values[2].empty() || !values[3].empty();
@@ -1367,59 +1441,81 @@ size_t fog_argument_count(std::string_view method,
     } else if (any_color != color || (color && !density)) {
         throw std::runtime_error("Fog.Interpolate requires 0, 1, or 4 parameters");
     }
-    return !density ? 0 : color ? 4 : 1;
-}
-
-std::string build_fog_arguments(std::string_view method, const std::array<std::string, 4>& values) {
-    const auto count = fog_argument_count(method, values);
-    if (count == 0) return {};
-    return values[0] + (count == 4 ? "," + values[1] + "," + values[2] + "," + values[3]
+    if (!density) return {};
+    return values[0] + (color ? "," + values[1] + "," + values[2] + "," + values[3]
                               : std::string{});
 }
 
 std::string build_adhesion_statement(const MapEditChange& change,
-                                     const ParsedStatement& statement, const AdhesionChange& row) {
-    ArgumentEdit edit(statement, change);
-    const auto b = optional_numeric_value_field(change, "b", row.b);
-    const auto c = optional_numeric_value_field(change, "c", row.c);
-    edit.resize(adhesion_argument_count(b, c));
-    edit.numbers(0, {"a"});
-    if (!b.empty()) {
-        if (has_field_change(change, "b")) edit.set(1, b);
-        if (has_field_change(change, "c")) edit.set(2, c);
-    }
-    return edit.finish();
+                                     const ParsedStatement& statement,
+                                     const AdhesionChange& row) {
+    if (!has_non_distance_field_change(change)) return statement.raw_text;
+    const std::vector<std::string> args = parse_bve_argument_fields(statement.raw_arguments);
+    const std::string a = required_numeric_value_field(
+        change, "a", row.a, raw_arg_at(args, 0));
+    const std::string b = optional_numeric_value_field(
+        change, "b", row.b, raw_arg_at(args, 1));
+    const std::string c = optional_numeric_value_field(
+        change, "c", row.c, raw_arg_at(args, 2));
+    return "Adhesion.Change(" + build_adhesion_arguments(a, b, c) + ");";
 }
 
 std::string build_cab_illuminance_statement(const MapEditChange& change,
-                                            const ParsedStatement& statement, const CabIlluminanceChange& row) {
-    ArgumentEdit edit(statement, change);
-    const auto value = optional_numeric_value_field(change, "value", row.value);
-    if (value.empty()) {
-        edit.resize(0);
-        return edit.finish(ascii_lower(statement.statement_kind) == "cabilluminance.set" ? "Interpolate" : "");
-    }
-    edit.set(0, value);
-    return edit.finish();
+                                            const ParsedStatement& statement,
+                                            const CabIlluminanceChange& row) {
+    if (!has_non_distance_field_change(change)) return statement.raw_text;
+    const std::vector<std::string> args = parse_bve_argument_fields(statement.raw_arguments);
+    const std::string value = optional_numeric_value_field(
+        change, "value", row.value, raw_arg_at(args, 0));
+    const std::string method = value.empty()
+        ? "Interpolate"
+        : source_change_method(statement, "CabIlluminance");
+    return "CabIlluminance." + method + "(" + value + ");";
 }
 
 std::string build_fog_statement(const MapEditChange& change,
-                                const ParsedStatement& statement, const FogChange& row) {
-    ArgumentEdit edit(statement, change);
-    const bool is_set = ascii_lower(statement.statement_kind) == "fog.set";
-    const std::array<std::string, 4> values = {
-        optional_numeric_value_field(change, "density", row.density),
-        optional_numeric_value_field(change, "red", row.red),
-        optional_numeric_value_field(change, "green", row.green),
-        optional_numeric_value_field(change, "blue", row.blue),
+                                const ParsedStatement& statement,
+                                const FogChange& row) {
+    if (!has_non_distance_field_change(change)) return statement.raw_text;
+    const std::string method = source_change_method(statement, "Fog");
+    const std::vector<std::string> args = parse_bve_argument_fields(statement.raw_arguments);
+    std::array<std::string, 4> values = {
+        optional_numeric_value_field(change, "density", row.density, raw_arg_at(args, 0)),
+        optional_numeric_value_field(change, "red", row.red, raw_arg_at(args, 1)),
+        optional_numeric_value_field(change, "green", row.green, raw_arg_at(args, 2)),
+        optional_numeric_value_field(change, "blue", row.blue, raw_arg_at(args, 3)),
     };
-    const size_t count = fog_argument_count(is_set ? "Set" : "Interpolate", values);
-    edit.resize(count);
-    constexpr std::array names{"density", "red", "green", "blue"};
-    for (size_t i = 0; i < count; ++i) {
-        if (has_field_change(change, names[i])) edit.set(i, values[i]);
-    }
-    return edit.finish();
+    return "Fog." + method + "(" + build_fog_arguments(method, values) + ");";
+}
+
+std::string build_legacy_fog_statement(const MapEditChange& change,
+                                       const ParsedStatement& statement,
+                                       const LegacyFogChange& row) {
+    if (!has_non_distance_field_change(change)) return statement.raw_text;
+    const std::vector<std::string> args = parse_bve_argument_fields(statement.raw_arguments);
+    return "Legacy.Fog(" + numeric_field(change, "start", row.start, raw_arg_at(args, 0)) + "," +
+        numeric_field(change, "end", row.end, raw_arg_at(args, 1)) + "," +
+        numeric_field(change, "red", row.red, raw_arg_at(args, 2)) + "," +
+        numeric_field(change, "green", row.green, raw_arg_at(args, 3)) + "," +
+        numeric_field(change, "blue", row.blue, raw_arg_at(args, 4)) + ");";
+}
+
+std::string build_light_color_statement(const MapEditChange& change,
+                                        const ParsedStatement& statement,
+                                        const LightColor& row,
+                                        const char* statement_name) {
+    if (!has_non_distance_field_change(change)) return statement.raw_text;
+    const std::vector<std::string> args = parse_bve_argument_fields(statement.raw_arguments);
+    return std::string(statement_name) + "(" +
+        numeric_field(change, "red", row.red, raw_arg_at(args, 0)) + "," +
+        numeric_field(change, "green", row.green, raw_arg_at(args, 1)) + "," +
+        numeric_field(change, "blue", row.blue, raw_arg_at(args, 2)) + ");";
+}
+
+std::string build_light_ambient_statement(const MapEditChange& change,
+                                          const ParsedStatement& statement,
+                                          const LightColor& row) {
+    return build_light_color_statement(change, statement, row, "Light.Ambient");
 }
 
 const std::string& creator_message_content_field(const MapEditChange& change) {
@@ -1447,69 +1543,196 @@ std::string build_creator_message_statement(const MapEditChange& change,
         statement.raw_text.substr(content_start + row.content.size());
 }
 
-std::string build_speed_limit_statement(const MapEditChange& change,
-                                        const ParsedStatement& statement, const SpeedLimitEvent& row) {
-    if (row.speed.is_null()) throw std::runtime_error("SpeedLimit.End does not have a speed field");
-    ArgumentEdit edit(statement, change);
-    edit.numbers(0, {"speed"});
-    return edit.finish();
+std::string build_light_diffuse_statement(const MapEditChange& change,
+                                          const ParsedStatement& statement,
+                                          const LightColor& row) {
+    return build_light_color_statement(change, statement, row, "Light.Diffuse");
 }
 
-template <typename Row>
+std::string build_light_direction_statement(const MapEditChange& change,
+                                            const ParsedStatement& statement,
+                                            const LightDirection& row) {
+    if (!has_non_distance_field_change(change)) return statement.raw_text;
+    const std::vector<std::string> args = parse_bve_argument_fields(statement.raw_arguments);
+    return "Light.Direction(" +
+        numeric_field(change, "pitch", row.pitch, raw_arg_at(args, 0)) + "," +
+        numeric_field(change, "yaw", row.yaw, raw_arg_at(args, 1)) + ");";
+}
+
+std::string build_draw_distance_statement(const MapEditChange& change,
+                                          const ParsedStatement& statement,
+                                          const DrawDistanceChange& row) {
+    if (!has_non_distance_field_change(change)) return statement.raw_text;
+    const std::vector<std::string> args = parse_bve_argument_fields(statement.raw_arguments);
+    return "DrawDistance.Change(" +
+        numeric_field(change, "value", row.value, raw_arg_at(args, 0)) + ");";
+}
+
+std::string build_speed_limit_statement(const MapEditChange& change,
+                                        const ParsedStatement& statement,
+                                        const SpeedLimitEvent& row) {
+    if (!has_non_distance_field_change(change)) return statement.raw_text;
+    if (row.speed.is_null()) {
+        throw std::runtime_error("SpeedLimit.End does not have a speed field");
+    }
+    const std::vector<std::string> args =
+        parse_bve_argument_fields(statement.raw_arguments);
+    return "SpeedLimit.Begin(" + required_numeric_value_field(
+        change, "speed", row.speed, raw_arg_at(args, 0)) + ");";
+}
+
 std::string build_section_statement(const MapEditChange& change,
-                                    const ParsedStatement& statement, const Row&) {
+                                    const ParsedStatement& statement,
+                                    const std::string& method) {
+    if (!has_non_distance_field_change(change)) return statement.raw_text;
     const SectionValuesEdit values = validate_section_edit_fields(change);
-    if (!values.changed) throw std::runtime_error("Section statement change requires at least one parameter field");
-    ArgumentEdit edit(statement, change);
+    if (!values.changed) {
+        throw std::runtime_error(
+            "Section statement change requires at least one parameter field");
+    }
+    std::string arguments;
     if (values.has_count) {
-        edit.resize(values.values.size());
-        for (size_t i = 0; i < values.values.size(); ++i) {
-            edit.set(i, normalized_number_arg(values.values[i]));
+        for (size_t index = 0; index < values.values.size(); ++index) {
+            if (index) arguments += ",";
+            arguments += normalized_number_arg(values.values[index]);
         }
     } else {
-        validate_section_sparse_indices(values, edit.args.size());
-        for (const auto& [index, value] : values.index_values) {
-            edit.set(index, normalized_number_arg(value));
+        const std::vector<std::string> raw_args =
+            parse_bve_argument_fields(statement.raw_arguments);
+        validate_section_sparse_indices(values, raw_args.size());
+        for (size_t index = 0; index < raw_args.size(); ++index) {
+            if (index) arguments += ",";
+            const auto edited = values.index_values.find(index);
+            if (edited != values.index_values.end()) {
+                arguments += normalized_number_arg(edited->second);
+            } else {
+                arguments += trim_field_copy(raw_args[index]);
+            }
         }
     }
-    return edit.finish();
+    return method + "(" + arguments + ");";
+}
+
+std::string build_section_begin_statement(const MapEditChange& change,
+                                          const ParsedStatement& statement,
+                                          const SectionBegin& row) {
+    return build_section_statement(change, statement, row.method);
+}
+
+std::string build_section_speed_limit_statement(const MapEditChange& change,
+                                                const ParsedStatement& statement,
+                                                const SectionSpeedLimit& row) {
+    return build_section_statement(change, statement, row.method);
+}
+
+std::string replace_bve_argument_value(std::string_view raw, std::string_view value) {
+    std::string argument;
+    bool replaced = false;
+    for (size_t i = 0; i < raw.size();) {
+        const char ch = raw[i];
+        if (csv_comment_starts_at(raw, i)) {
+            const size_t next_line = text_line_span(raw, i).next_begin;
+            argument.append(raw.substr(i, next_line - i));
+            i = next_line;
+        } else if (std::isspace(static_cast<unsigned char>(ch))) {
+            argument.push_back(ch);
+            ++i;
+        } else {
+            if (!replaced) argument.append(value);
+            replaced = true;
+            i = ch == '\'' ? raw.find('\'', i + 1) + 1 : i + 1;
+        }
+    }
+    if (!replaced) argument.append(value);
+    return argument;
+}
+
+std::string replace_first_own_track_argument(const ParsedStatement& statement,
+                                            std::pair<size_t, size_t> span,
+                                            std::string_view value) {
+    const size_t args_start = statement.raw_text.find(
+        statement.raw_arguments, statement.raw_text.find('(') + 1);
+    if (args_start == std::string::npos) {
+        throw std::runtime_error("own-track argument span is unavailable");
+    }
+    const auto raw = std::string_view(statement.raw_arguments).substr(span.first, span.second - span.first);
+    std::string result = statement.raw_text;
+    result.replace(args_start + span.first, raw.size(),
+                   replace_bve_argument_value(raw, value));
+    return result;
 }
 
 template <typename Row>
 std::string build_other_train_statement(const MapEditChange& change,
-                                        const ParsedStatement& statement, const Row&) {
-    ArgumentEdit edit(statement, change);
-    if constexpr (std::is_same_v<Row, OtherTrainEnable>) {
-        edit.set(0, value_to_bve_arg(time_from_edit_text(change.field_changes.at("time"), "Train.Enable time", true)));
-    } else {
-        edit.numbers(0, {"decelerate", "stopTime", "accelerate", "speed"});
+                                        const ParsedStatement& statement,
+                                        const Row&) {
+    if (!has_non_distance_field_change(change)) return statement.raw_text;
+    constexpr bool enable = std::is_same_v<Row, OtherTrainEnable>;
+    constexpr std::array stop_fields{"decelerate", "stopTime", "accelerate", "speed"};
+    std::vector<std::pair<size_t, size_t>> spans;
+    parse_bve_argument_fields(statement.raw_arguments, &spans);
+    size_t method_open = raw_object_key_span(statement.raw_text).value().second + 1;
+    while (statement.raw_text[method_open] != '(') {
+        if (csv_comment_starts_at(statement.raw_text, method_open)) {
+            method_open = text_line_span(statement.raw_text, method_open).next_begin;
+        } else {
+            ++method_open;
+        }
     }
-    return edit.finish();
+    std::string result = statement.raw_text;
+    for (size_t index = enable ? 1 : stop_fields.size(); index-- > 0;) {
+        const auto field = change.field_changes.find(enable ? "time" : stop_fields[index]);
+        if (field == change.field_changes.end()) continue;
+        const std::string value = enable
+            ? value_to_bve_arg(time_from_edit_text(field->second, "Train.Enable time", true))
+            : normalized_number_arg(field->second);
+        const auto [begin, end] = spans.at(index);
+        const auto raw = std::string_view(statement.raw_arguments).substr(begin, end - begin);
+        result.replace(method_open + 1 + begin, raw.size(),
+                       replace_bve_argument_value(raw, value));
+    }
+    return result;
 }
 
 std::string build_curve_statement(const MapEditChange& change,
-                                  const ParsedStatement& statement, const CurveEditRow& row) {
-    if (row.argument_count == 0) throw std::runtime_error(row.method + " has no editable value fields");
-    if (row.argument_count != 2 && has_field_change(change, "cant")) {
-        throw std::runtime_error(row.method + " source statement has no cant field");
+                                  const ParsedStatement& statement,
+                                  const CurveEditRow& row) {
+    if (!has_non_distance_field_change(change)) return statement.raw_text;
+    if (row.argument_count == 0) {
+        throw std::runtime_error(row.method + " has no editable value fields");
     }
+    std::vector<std::pair<size_t, size_t>> spans;
+    const std::vector<std::string> args =
+        parse_bve_argument_fields(statement.raw_arguments, &spans);
+    std::string arguments = required_numeric_value_field(
+        change, "radius", row.radius, raw_arg_at(args, 0));
     if (row.method == "Curve.SetFunction") {
-        double id;
-        if (!parse_finite_number(change.field_changes.at("radius"), id) || !valid_cant_function(id)) {
+        double id = 0.0;
+        if (!parse_finite_number(arguments, id) || (id != 0.0 && id != 1.0)) {
             throw std::runtime_error("Curve.SetFunction requires id 0 or 1");
         }
     }
-    ArgumentEdit edit(statement, change);
-    edit.numbers(0, {"radius", "cant"});
-    return edit.finish();
+    if (has_field_change(change, "radius") && !has_field_change(change, "cant")) {
+        return replace_first_own_track_argument(statement, spans.at(0), arguments);
+    }
+    if (row.argument_count == 2) {
+        arguments += "," + required_numeric_value_field(
+            change, "cant", row.cant, raw_arg_at(args, 1));
+    } else if (change.field_changes.find("cant") != change.field_changes.end()) {
+        throw std::runtime_error(row.method + " source statement has no cant field");
+    }
+    return row.method + "(" + arguments + ");";
 }
 
 std::string build_gradient_statement(const MapEditChange& change,
-                                     const ParsedStatement& statement, const GradientEditRow& row) {
-    if (row.argument_count == 0) throw std::runtime_error(row.method + " has no editable gradient field");
-    ArgumentEdit edit(statement, change);
-    edit.numbers(0, {"gradient"});
-    return edit.finish();
+                                     const ParsedStatement& statement,
+                                     const GradientEditRow& row) {
+    if (!has_non_distance_field_change(change)) return statement.raw_text;
+    if (row.argument_count == 0) {
+        throw std::runtime_error(row.method + " has no editable gradient field");
+    }
+    return replace_first_own_track_argument(statement, {0, statement.raw_arguments.size()},
+        required_numeric_value_field(change, "gradient", row.gradient, &statement.raw_arguments));
 }
 
 size_t other_track_parameter_index(const std::string& field) {
@@ -1532,8 +1755,22 @@ size_t other_track_parameter_index(const std::string& field) {
 std::string build_other_track_change_statement(
     const MapEditChange& change, const ParsedStatement& statement,
     const OtherTrackChange& row) {
-    ArgumentEdit edit(statement, change);
-    edit.key("trackKey", true);
+    if (!has_non_distance_field_change(change)) return statement.raw_text;
+    std::string source_text = statement.raw_text;
+    const auto key_change = change.field_changes.find("trackKey");
+    if (key_change != change.field_changes.end()) {
+        source_text = replace_raw_object_key_argument(
+            statement,
+            track_key_field_as_bve_arg(change, "trackKey", row.track_key));
+    }
+    std::vector<std::pair<size_t, size_t>> argument_spans;
+    std::vector<std::string> args =
+        parse_bve_argument_fields(statement.raw_arguments, &argument_spans);
+    if (args.size() != row.parameters.size()) {
+        throw std::runtime_error(
+            "other-track source parameter count no longer matches parsed row");
+    }
+    std::vector<std::optional<std::string>> replacements(args.size());
     for (const auto& field : change.field_changes) {
         if (field.first == "distance" || field.first == "trackKey") continue;
         constexpr std::string_view prefix = "parameter";
@@ -1541,21 +1778,41 @@ std::string build_other_track_change_statement(
             throw std::runtime_error("other-track method is read-only");
         }
         const size_t index = other_track_parameter_index(field.first);
-        if (index >= edit.args.size()) {
+        if (index >= args.size()) {
             throw std::runtime_error(
                 "other-track source statement has no " + field.first);
         }
-        if (row.method == "Track.Cant.SetFunction") {
-            double id;
-            if (!parse_finite_number(field.second, id) || !valid_cant_function(id)) {
-                throw std::runtime_error("Track.Cant.SetFunction requires id 0 or 1");
-            }
-            edit.set(index, id == 0.0 ? "0" : "1");
-        } else {
-            edit.set(index, normalized_number_arg(field.second));
-        }
+        replacements[index] = required_numeric_value_field(
+            change, field.first, row.parameters[index], raw_arg_at(args, index));
     }
-    return edit.finish();
+
+    if (argument_spans.size() != args.size()) {
+        throw std::runtime_error(
+            "other-track source argument layout no longer matches parsed row");
+    }
+    std::string raw_arguments = statement.raw_arguments;
+    for (size_t index = replacements.size(); index-- > 0;) {
+        if (!replacements[index]) continue;
+        const auto [begin, end] = argument_spans[index];
+        raw_arguments.replace(begin, end - begin, *replacements[index]);
+    }
+
+    const auto key_span = raw_object_key_span(source_text);
+    const size_t open = key_span ? source_text.find('(', key_span->second + 1) :
+                                  std::string::npos;
+    if (open == std::string::npos ||
+        statement.raw_arguments.size() >= source_text.size() - open - 1) {
+        throw std::runtime_error("other-track source statement shape is invalid");
+    }
+    const size_t close = open + 1 + statement.raw_arguments.size();
+    if (source_text[close] != ')' ||
+        source_text.compare(open + 1, statement.raw_arguments.size(), statement.raw_arguments) != 0) {
+        throw std::runtime_error("other-track source statement shape is invalid");
+    }
+    std::string output = source_text.substr(0, open + 1);
+    output += raw_arguments;
+    output += source_text.substr(close);
+    return output;
 }
 
 template <typename Row, auto Builder>
@@ -1567,53 +1824,107 @@ std::string build_statement_adapter(const MapEditChange& change,
 
 template <bool between>
 std::string build_structure_put_statement(const MapEditChange& change,
-                                          const ParsedStatement& statement, const StructurePut& row) {
-    ArgumentEdit edit(statement, change);
-    edit.key("structureKey");
-    if constexpr (between) {
-        if (has_field_change(change, "method")) {
+                                          const ParsedStatement& statement,
+                                          const StructurePut& row) {
+    if (!has_non_distance_field_change(change)) return statement.raw_text;
+    std::vector<std::string> raw_args = parse_bve_argument_fields(statement.raw_arguments);
+    const bool source_put0 = ascii_lower(row.method) == "put0";
+    std::string output_method = row.method;
+    auto method_change = change.field_changes.find("method");
+    if (method_change != change.field_changes.end()) {
+        const std::string requested_method = ascii_lower(
+            trim_field_copy(method_change->second));
+        const bool supported_conversion =
+            (source_put0 && requested_method == "put") ||
+            (!source_put0 && requested_method == "put0");
+        if (between || !supported_conversion) {
             throw std::runtime_error("unsupported Structure placement method conversion");
         }
-        edit.track(0, "trackKey1");
-        edit.track(1, "trackKey2");
-        edit.numbers(2, {"flag"});
-        return edit.finish();
+        output_method = requested_method == "put0" ? "Put0" : "Put";
     }
-    const bool was_short = row.method == "Put0";
-    const bool convert = has_field_change(change, "method");
-    if (convert && ascii_lower(trim_field_copy(change.field_changes.at("method"))) !=
-                       (was_short ? "put" : "put0")) {
-        throw std::runtime_error("unsupported Structure placement method conversion");
+    const bool output_put0 = ascii_lower(output_method) == "put0";
+    std::ostringstream out;
+    out << "Structure[" << object_key_field_as_bve_arg(
+        change, "structureKey", row.structure_key, statement) << "]." << output_method << "(";
+    if (between) {
+        out << track_key_field_as_bve_arg(change, "trackKey1", row.track_key1, raw_arg_at(raw_args, 0)) << ","
+            << track_key_field_as_bve_arg(change, "trackKey2", row.track_key2, raw_arg_at(raw_args, 1)) << ","
+            << numeric_field(change, "flag", row.flag, raw_arg_at(raw_args, 2));
+    } else if (output_put0) {
+        const size_t tilt_index = source_put0 ? 1 : 7;
+        const size_t span_index = source_put0 ? 2 : 8;
+        out << track_key_field_as_bve_arg(change, "trackKey", row.track_key, raw_arg_at(raw_args, 0)) << ","
+            << numeric_field(change, "tilt", row.tilt, raw_arg_at(raw_args, tilt_index)) << ","
+            << numeric_field(change, "span", row.span, raw_arg_at(raw_args, span_index));
+    } else if (source_put0) {
+        out << track_key_field_as_bve_arg(change, "trackKey", row.track_key, raw_arg_at(raw_args, 0)) << ","
+            << numeric_field(change, "x", 0.0) << ","
+            << numeric_field(change, "y", 0.0) << ","
+            << numeric_field(change, "z", 0.0) << ","
+            << numeric_field(change, "rx", 0.0) << ","
+            << numeric_field(change, "ry", 0.0) << ","
+            << numeric_field(change, "rz", 0.0) << ","
+            << numeric_field(change, "tilt", row.tilt, raw_arg_at(raw_args, 1)) << ","
+            << numeric_field(change, "span", row.span, raw_arg_at(raw_args, 2));
+    } else {
+        out << track_key_field_as_bve_arg(change, "trackKey", row.track_key, raw_arg_at(raw_args, 0)) << ","
+            << numeric_field(change, "x", row.x, raw_arg_at(raw_args, 1)) << ","
+            << numeric_field(change, "y", row.y, raw_arg_at(raw_args, 2)) << ","
+            << numeric_field(change, "z", row.z, raw_arg_at(raw_args, 3)) << ","
+            << numeric_field(change, "rx", row.rx, raw_arg_at(raw_args, 4)) << ","
+            << numeric_field(change, "ry", row.ry, raw_arg_at(raw_args, 5)) << ","
+            << numeric_field(change, "rz", row.rz, raw_arg_at(raw_args, 6)) << ","
+            << numeric_field(change, "tilt", row.tilt, raw_arg_at(raw_args, 7)) << ","
+            << numeric_field(change, "span", row.span, raw_arg_at(raw_args, 8));
     }
-    const bool is_short = was_short != convert;
-    edit.track(0, "trackKey");
-    edit.offsets(was_short, is_short);
-    edit.numbers(is_short ? 1 : 7, {"tilt", "span"});
-    return edit.finish(convert ? (is_short ? "Put0" : "Put") : "");
+    out << ");";
+    return out.str();
 }
 
 std::string build_signal_put_statement(const MapEditChange& change,
-                                       const ParsedStatement& statement, const SignalPut&) {
-    ArgumentEdit edit(statement, change);
-    const bool short_form = edit.args.size() == 4;
-    const auto form = change.field_changes.find("form");
-    if (form != change.field_changes.end()) {
-        if (!short_form || ascii_lower(trim_field_copy(form->second)) != "full") {
-            throw std::runtime_error("unsupported Signal.Put form conversion");
-        }
-        edit.args.resize(10, "0");
-    } else if (short_form) {
-        for (const char* name : {"z", "rx", "ry", "rz", "tilt", "span"}) {
-            if (has_field_change(change, name)) {
-                throw std::runtime_error("short Signal.Put requires confirmation before editing full-form fields");
-            }
+                                       const ParsedStatement& statement,
+                                       const SignalPut& row) {
+    if (!has_non_distance_field_change(change)) return statement.raw_text;
+    std::vector<std::string> raw_args =
+        parse_bve_argument_fields(statement.raw_arguments);
+    const bool source_short_form = raw_args.size() == 4;
+    const std::string requested_form =
+        trim_field_copy(field_text_or(change, "form", source_short_form ? "short" : "full"));
+    const bool convert_to_full = source_short_form && ascii_lower(requested_form) == "full";
+    if ((!source_short_form && has_field_change(change, "form")) ||
+        (source_short_form && has_field_change(change, "form") && !convert_to_full)) {
+        throw std::runtime_error("unsupported Signal.Put form conversion");
+    }
+    for (const char* field : {"z", "rx", "ry", "rz", "tilt", "span"}) {
+        if (source_short_form && !convert_to_full && has_field_change(change, field)) {
+            throw std::runtime_error(
+                "short Signal.Put requires confirmation before editing full-form fields");
         }
     }
-    edit.key("signalAspectKey");
-    edit.numbers(0, {"section"});
-    edit.track(1, "trackKey");
-    edit.numbers(2, {"x", "y", "z", "rx", "ry", "rz", "tilt", "span"});
-    return edit.finish();
+
+    const std::string aspect_key_arg = object_key_field_as_bve_arg(
+        change, "signalAspectKey", row.signal_aspect_key, statement);
+    if (aspect_key_arg.empty()) {
+        throw std::runtime_error("required edit field is empty: signalAspectKey");
+    }
+    std::ostringstream out;
+    out << "Signal[" << aspect_key_arg << "].Put("
+        << required_numeric_value_field(change, "section", row.section,
+                                        raw_arg_at(raw_args, 0)) << ","
+        << track_key_field_as_bve_arg(change, "trackKey", row.track_key,
+                                      raw_arg_at(raw_args, 1)) << ","
+        << numeric_field(change, "x", row.x, raw_arg_at(raw_args, 2)) << ","
+        << numeric_field(change, "y", row.y, raw_arg_at(raw_args, 3));
+    if (!source_short_form || convert_to_full) {
+        out << "," << numeric_field(change, "z", row.z, raw_arg_at(raw_args, 4))
+            << "," << numeric_field(change, "rx", row.rx, raw_arg_at(raw_args, 5))
+            << "," << numeric_field(change, "ry", row.ry, raw_arg_at(raw_args, 6))
+            << "," << numeric_field(change, "rz", row.rz, raw_arg_at(raw_args, 7))
+            << "," << numeric_field(change, "tilt", row.tilt, raw_arg_at(raw_args, 8))
+            << "," << numeric_field(change, "span", row.span, raw_arg_at(raw_args, 9));
+    }
+    out << ");";
+    return out.str();
 }
 
 void reject_repeater_position_fields(const MapEditChange& change,
@@ -1625,48 +1936,117 @@ void reject_repeater_position_fields(const MapEditChange& change,
     }
 }
 
+void append_repeater_structure_keys(std::ostringstream& out,
+                                    const RepeaterStructureKeyEdit& edited_keys,
+                                    const std::vector<Value>& fallback_keys,
+                                    const std::vector<std::string>& raw_args,
+                                    size_t raw_start) {
+    if (edited_keys.changed) {
+        for (const std::string& key : edited_keys.values) {
+            out << "," << quoted_bve_string(key);
+        }
+        return;
+    }
+    for (size_t index = 0; index < fallback_keys.size(); ++index) {
+        const std::string* raw = raw_arg_at(raw_args, raw_start + index);
+        out << "," << (raw ? trim_field_copy(*raw) : value_to_bve_arg(fallback_keys[index]));
+    }
+}
+
 std::string build_repeater_statement(const MapEditChange& change,
-                                     const ParsedStatement& statement, const RepeaterEvent& row) {
-    const auto keys = validate_repeater_edit_fields(change);
-    ArgumentEdit edit(statement, change);
-    edit.key("repeaterKey");
-    if (row.method == "End") {
+                                     const ParsedStatement& statement,
+                                     const RepeaterEvent& row) {
+    const RepeaterStructureKeyEdit edited_keys = validate_repeater_edit_fields(change);
+    if (!has_non_distance_field_change(change)) return statement.raw_text;
+    const std::string key = object_key_field_as_bve_arg(
+        change, "repeaterKey", row.repeater_key, statement);
+    if (key.empty()) throw std::runtime_error("Repeater key is empty");
+    if (change.field_changes.size() == 1 &&
+        has_field_change(change, "repeaterKey")) {
+        return replace_raw_object_key_argument(statement, key);
+    }
+    const std::string source_method = ascii_lower(row.method);
+    const std::vector<std::string> raw_args = parse_bve_argument_fields(statement.raw_arguments);
+
+    if (source_method == "end") {
         for (const auto& field : change.field_changes) {
             if (field.first != "distance" && field.first != "repeaterKey") {
-                throw std::runtime_error("only distance and repeaterKey can be edited on Repeater.End");
+                throw std::runtime_error(
+                    "only distance and repeaterKey can be edited on Repeater.End");
             }
         }
-        return edit.finish();
+        return "Repeater[" + key + "].End();";
     }
-    const bool was_short = row.method == "Begin0";
-    const auto method = change.field_changes.find("method");
-    const bool convert = method != change.field_changes.end();
-    if (convert) {
-        const auto requested = ascii_lower(trim_field_copy(method->second));
-        if (requested == "end") {
-            if (change.field_changes.size() != 1) {
-                throw std::runtime_error("Repeater Begin to End conversion only supports the method field");
+    if (source_method != "begin" && source_method != "begin0") {
+        throw std::runtime_error("unsupported Repeater method: " + row.method);
+    }
+
+    const bool source_begin0 = source_method == "begin0";
+    std::string output_method = row.method;
+    if (has_field_change(change, "method")) {
+        const std::string requested_method = ascii_lower(
+            trim_field_copy(field_text_or(change, "method", row.method)));
+        if (requested_method == "end") {
+            for (const auto& field : change.field_changes) {
+                if (field.first != "method") {
+                    throw std::runtime_error(
+                        "Repeater Begin to End conversion only supports the method field");
+                }
             }
-            edit.resize(0);
-            return edit.finish("End");
+            return "Repeater[" + key + "].End();";
         }
-        if (requested != (was_short ? "begin" : "begin0")) {
+        const bool supported_conversion =
+            (source_begin0 && requested_method == "begin") ||
+            (!source_begin0 && requested_method == "begin0");
+        if (!supported_conversion) {
             throw std::runtime_error("unsupported Repeater method conversion");
         }
-    } else if (was_short) {
+        output_method = requested_method == "begin0" ? "Begin0" : "Begin";
+    }
+    const bool output_begin0 = ascii_lower(output_method) == "begin0";
+    if (source_begin0 && output_begin0) {
         reject_repeater_position_fields(
             change, "Repeater.Begin0 requires conversion to Begin before editing position");
     }
-    const bool is_short = was_short != convert;
-    edit.track(0, "trackKey");
-    edit.offsets(was_short, is_short);
-    edit.numbers(is_short ? 1 : 7, {"tilt", "span", "interval"});
-    if (keys.changed) {
-        const size_t first = is_short ? 4 : 10;
-        edit.resize(first + keys.values.size());
-        for (size_t i = 0; i < keys.values.size(); ++i) edit.set(first + i, quoted_bve_string(keys.values[i]));
+
+    std::ostringstream out;
+    out << "Repeater[" << key << "]." << output_method << "("
+        << track_key_field_as_bve_arg(change, "trackKey", row.track_key, raw_arg_at(raw_args, 0));
+    if (output_begin0) {
+        const size_t tilt_index = source_begin0 ? 1 : 7;
+        const size_t span_index = source_begin0 ? 2 : 8;
+        const size_t interval_index = source_begin0 ? 3 : 9;
+        const size_t structure_key_index = source_begin0 ? 4 : 10;
+        out << "," << numeric_field(change, "tilt", row.tilt, raw_arg_at(raw_args, tilt_index))
+            << "," << numeric_field(change, "span", row.span, raw_arg_at(raw_args, span_index))
+            << "," << numeric_field(change, "interval", row.interval, raw_arg_at(raw_args, interval_index));
+        append_repeater_structure_keys(
+            out, edited_keys, row.structure_keys, raw_args, structure_key_index);
+    } else if (source_begin0) {
+        out << "," << numeric_field(change, "x", 0.0)
+            << "," << numeric_field(change, "y", 0.0)
+            << "," << numeric_field(change, "z", 0.0)
+            << "," << numeric_field(change, "rx", 0.0)
+            << "," << numeric_field(change, "ry", 0.0)
+            << "," << numeric_field(change, "rz", 0.0)
+            << "," << numeric_field(change, "tilt", row.tilt, raw_arg_at(raw_args, 1))
+            << "," << numeric_field(change, "span", row.span, raw_arg_at(raw_args, 2))
+            << "," << numeric_field(change, "interval", row.interval, raw_arg_at(raw_args, 3));
+        append_repeater_structure_keys(out, edited_keys, row.structure_keys, raw_args, 4);
+    } else {
+        out << "," << numeric_field(change, "x", row.x, raw_arg_at(raw_args, 1))
+            << "," << numeric_field(change, "y", row.y, raw_arg_at(raw_args, 2))
+            << "," << numeric_field(change, "z", row.z, raw_arg_at(raw_args, 3))
+            << "," << numeric_field(change, "rx", row.rx, raw_arg_at(raw_args, 4))
+            << "," << numeric_field(change, "ry", row.ry, raw_arg_at(raw_args, 5))
+            << "," << numeric_field(change, "rz", row.rz, raw_arg_at(raw_args, 6))
+            << "," << numeric_field(change, "tilt", row.tilt, raw_arg_at(raw_args, 7))
+            << "," << numeric_field(change, "span", row.span, raw_arg_at(raw_args, 8))
+            << "," << numeric_field(change, "interval", row.interval, raw_arg_at(raw_args, 9));
+        append_repeater_structure_keys(out, edited_keys, row.structure_keys, raw_args, 10);
     }
-    return edit.finish(convert ? (is_short ? "Begin0" : "Begin") : "");
+    out << ");";
+    return out.str();
 }
 
 bool source_start_less(const SourceSpan& a, const SourceSpan& b) {
@@ -2082,21 +2462,21 @@ static constexpr EditableRowFamily k_editable_row_families[] = {
     editable_row_family<&MapContext::pretrains, build_pretrain_statement>("preTrain.pass", "preTrain"),
     editable_row_family<&MapContext::other_train_enables, build_other_train_statement<OtherTrainEnable>>("otherTrain.enable", "otherTrain.enable"),
     editable_row_family<&MapContext::other_train_stops, build_other_train_statement<OtherTrainStop>>("otherTrain.stop", "otherTrain.stop"),
-    editable_row_family<&MapContext::section_begins, build_section_statement<SectionBegin>>("section.begin", "section.begin"),
-    editable_row_family<&MapContext::section_speed_limits, build_section_statement<SectionSpeedLimit>>("section.speedLimit", "section.speedLimit"),
+    editable_row_family<&MapContext::section_begins, build_section_begin_statement>("section.begin", "section.begin"),
+    editable_row_family<&MapContext::section_speed_limits, build_section_speed_limit_statement>("section.speedLimit", "section.speedLimit"),
     editable_row_family<&MapContext::map_sounds, build_map_sound_statement>("mapSound.play", "mapSound"),
     editable_row_family<&MapContext::map_sound_3d, build_map_sound_3d_statement>("mapSound3D.put", "mapSound3D"),
-    editable_row_family<&MapContext::rolling_noises, build_noise_statement<RollingNoiseChange>>("rollingNoise.change", "rollingNoise"),
-    editable_row_family<&MapContext::flange_noises, build_noise_statement<FlangeNoiseChange>>("flangeNoise.change", "flangeNoise"),
-    editable_row_family<&MapContext::joint_noises, build_noise_statement<JointNoisePlay>>("jointNoise.play", "jointNoise"),
+    editable_row_family<&MapContext::rolling_noises, build_rolling_noise_statement>("rollingNoise.change", "rollingNoise"),
+    editable_row_family<&MapContext::flange_noises, build_flange_noise_statement>("flangeNoise.change", "flangeNoise"),
+    editable_row_family<&MapContext::joint_noises, build_joint_noise_statement>("jointNoise.play", "jointNoise"),
     editable_row_family<&MapContext::backgrounds, build_background_statement>("background.change", "background"),
     editable_row_family<&MapContext::adhesions, build_adhesion_statement>("adhesion.change", "adhesion"),
     editable_row_family<&MapContext::cab_illuminance, build_cab_illuminance_statement>("cabIlluminance.change", "cabIlluminance"),
     editable_row_family<&MapContext::fogs, build_fog_statement>("fog.change", "fog"),
     editable_row_family<&MapContext::legacy_fogs, build_legacy_fog_statement>("legacyFog.change", "legacyFog"),
-    editable_row_family<&MapContext::light_ambient, build_light_color_statement>("light.ambient", "light.ambient"),
+    editable_row_family<&MapContext::light_ambient, build_light_ambient_statement>("light.ambient", "light.ambient"),
     editable_row_family<&MapContext::creator_messages, build_creator_message_statement>("creator.message", "creator.message"),
-    editable_row_family<&MapContext::light_diffuse, build_light_color_statement>("light.diffuse", "light.diffuse"),
+    editable_row_family<&MapContext::light_diffuse, build_light_diffuse_statement>("light.diffuse", "light.diffuse"),
     editable_row_family<&MapContext::light_direction, build_light_direction_statement>("light.direction", "light.direction"),
     editable_row_family<&MapContext::draw_distances, build_draw_distance_statement>("drawDistance.change", "drawDistance"),
     editable_row_family<&MapContext::speedlimits, build_speed_limit_statement>("speedlimit", "speedlimit"),
@@ -2190,7 +2570,7 @@ const KvEditTargetSnapshot& build_edit_target_snapshot(MapContext& ctx,
     KvEditTargetSnapshot& view = storage->view;
     view.version = KV_EDIT_TARGET_SNAPSHOT_VERSION;
     if (target.row_kind == "signal.put" &&
-        statement.evaluated_values.size() == 4) {
+        parse_bve_argument_fields(statement.raw_arguments).size() == 4) {
         view.flags |= KV_EDIT_TARGET_FLAG_SIGNAL_SHORT_FORM;
     }
     view.structure_size = sizeof(KvEditTargetSnapshot);
@@ -2239,14 +2619,16 @@ std::string build_replacement_statement(const MapEditChange& change,
         !change.replacement_statement.empty()) {
         throw std::runtime_error("other-train edits require structured fields");
     }
-    if (!change.replacement_statement.empty() &&
-        !resource_list_edit_spec_for_content_row_kind(target.row_kind)) {
+    const bool editable_csv_list =
+        target.row_kind == "station.list" ||
+        target.row_kind == "signal.aspect" ||
+        target.row_kind == "structure.model" ||
+        target.row_kind == "sound.list" ||
+        target.row_kind == "sound3D.list";
+    if (!change.replacement_statement.empty() && !editable_csv_list) {
         return change.replacement_statement;
     }
     if (target.build_statement) {
-        if (change.field_changes.size() == 1 && has_field_change(change, "distance")) {
-            return statement.raw_text;
-        }
         return target.build_statement(change, statement, target.row);
     }
     throw std::runtime_error("unsupported editable target: " + target.row_kind);
@@ -2274,11 +2656,43 @@ std::string path_from_single_field_change(const MapEditChange& change,
     return new_path;
 }
 
-std::string build_path_statement(const ParsedStatement& statement, const std::string& new_path) {
-    std::string text = statement.raw_text;
-    text.replace(statement.arguments_begin, statement.raw_arguments.size(),
-                 replace_bve_argument_value(statement.raw_arguments, quoted_bve_string(new_path)));
-    return text;
+std::string build_path_statement(const MapEditChange& change,
+                                 const ParsedStatement& statement,
+                                 const std::string& new_path,
+                                 const char* target_name) {
+    const std::string replacement_arguments = "'" + new_path + "'";
+    // Replace only the argument slice inside the original statement text so
+    // the statement kind spelling and surrounding spacing survive unchanged.
+    // raw_arguments is a trimmed contiguous slice of raw_text, so the search
+    // succeeds for every parseable source statement with a path argument.
+    if (!statement.raw_arguments.empty()) {
+        const size_t position = statement.raw_text.find(statement.raw_arguments);
+        if (position != std::string::npos) {
+            return statement.raw_text.substr(0, position) + replacement_arguments +
+                statement.raw_text.substr(position + statement.raw_arguments.size());
+        }
+    }
+    // Fallback for statements without a recoverable argument slice: rebuild
+    // from the original kind spelling while preserving the official form.
+    size_t kind_end = 0;
+    while (kind_end < statement.raw_text.size() &&
+           (statement.raw_text[kind_end] == ' ' || statement.raw_text[kind_end] == '\t')) {
+        ++kind_end;
+    }
+    const size_t kind_start = kind_end;
+    while (kind_end < statement.raw_text.size() &&
+           statement.raw_text[kind_end] != ' ' &&
+           statement.raw_text[kind_end] != '\t' &&
+           statement.raw_text[kind_end] != ';') {
+        ++kind_end;
+    }
+    if (kind_end == kind_start) {
+        throw std::runtime_error(
+            std::string("failed to rewrite the ") + target_name +
+            " statement: " + change.edit_id);
+    }
+    return statement.raw_text.substr(kind_start, kind_end - kind_start) +
+        " " + replacement_arguments + ";";
 }
 
 std::string include_path_from_change(const MapEditChange& change) {
@@ -2340,12 +2754,15 @@ const char* resource_list_insert_statement_kind(const ResourceListEditSpec& spec
 
 std::string build_include_statement(const MapEditChange& change,
                                     const ParsedStatement& statement) {
-    return build_path_statement(statement, include_path_from_change(change));
+    return build_path_statement(
+        change, statement, include_path_from_change(change), "include");
 }
 
 std::string build_resource_list_load_statement(const MapEditChange& change,
                                                const ParsedStatement& statement) {
-    return build_path_statement(statement, resource_list_path_from_change(change));
+    return build_path_statement(
+        change, statement, resource_list_path_from_change(change),
+        "resource list");
 }
 
 void validate_resource_list_header_path(MapContext& ctx, const std::string& path,
@@ -2536,6 +2953,12 @@ size_t other_track_insert_parameter_count(const MapEditChange& change) {
     return count;
 }
 
+struct ValidatedInsert {
+    std::string method;
+    size_t parameter_count = 0;
+    RepeaterStructureKeyEdit repeater_keys;
+};
+
 void validate_other_track_insert_change(const MapEditChange& change, ValidatedInsert& form) {
     form.method = insert_method_or_default(change, "");
     form.parameter_count = other_track_insert_parameter_count(change);
@@ -2582,9 +3005,11 @@ void validate_other_track_insert_change(const MapEditChange& change, ValidatedIn
     }
 
     if (method == "Track.Cant.SetFunction") {
-        double id;
-        if (!parse_finite_number(change.field_changes.at("parameter0"), id) || !valid_cant_function(id)) {
-            throw std::runtime_error("Track.Cant.SetFunction insert requires id 0 or 1");
+        double function = 0.0;
+        if (!parse_finite_number(change.field_changes.at("parameter0"), function) ||
+            (function != 0.0 && function != 1.0)) {
+            throw std::runtime_error(
+                "Track.Cant.SetFunction insert requires id 0 or 1");
         }
     }
 }
@@ -2611,7 +3036,7 @@ void validate_own_track_insert_change(const MapEditChange& change, ValidatedInse
             }
             return;
         }
-        (void)insert_required_number(change, "radius");
+        (void)required_numeric_value_field(change, "radius", Value::null());
         if (method == "Curve.SetGauge" || method == "Curve.SetCenter" ||
             method == "Curve.SetFunction") {
             if (change.field_changes.find("cant") != change.field_changes.end()) {
@@ -2634,7 +3059,7 @@ void validate_own_track_insert_change(const MapEditChange& change, ValidatedInse
             return;
         }
         if (change.field_changes.find("cant") != change.field_changes.end()) {
-            (void)insert_required_number(change, "cant");
+            (void)required_numeric_value_field(change, "cant", Value::null());
         }
         return;
     }
@@ -2649,7 +3074,7 @@ void validate_own_track_insert_change(const MapEditChange& change, ValidatedInse
         }
         return;
     }
-    (void)insert_required_number(change, "gradient");
+    (void)required_numeric_value_field(change, "gradient", Value::null());
 }
 
 void validate_light_insert_distance(const MapEditChange& change) {
@@ -2694,7 +3119,6 @@ ValidatedInsert validate_insert_change(const MapEditChange& change) {
         return form;
     }
     if (content_spec) {
-        form.list_content = true;
         validate_resource_list_content_insert_change(change);
         return form;
     }
@@ -2728,7 +3152,6 @@ ValidatedInsert validate_insert_change(const MapEditChange& change) {
                 change, "Repeater.Begin0 insert cannot include coordinate offsets");
         }
     } else if (row_kind == "structure.between") {
-        form.method = "PutBetween";
         validate_insert_field_names(change,
                                     {"distance", "structureKey", "trackKey1", "trackKey2", "flag"});
     } else if (row_kind == "station.put") {
@@ -2801,12 +3224,20 @@ ValidatedInsert validate_insert_change(const MapEditChange& change) {
     return form;
 }
 
+std::string insert_required_number(const MapEditChange& change, const char* key) {
+    return required_numeric_value_field(change, key, Value::null());
+}
+
 std::string insert_required_key(const MapEditChange& change, const char* key) {
-    return quoted_bve_string(required_string_field(change, key));
+    return quoted_bve_string(required_string_field(change, key, ""));
 }
 
 std::string insert_required_track_key(const MapEditChange& change, const char* key) {
-    return value_to_bve_arg(track_key_from_display_text(required_string_field(change, key)));
+    const std::string value = track_key_field_as_bve_arg(change, key, Value::null());
+    if (value.empty()) {
+        throw std::runtime_error(std::string("required edit field is empty: ") + key);
+    }
+    return value;
 }
 
 template <size_t FieldCount, typename Normalize>
@@ -2911,8 +3342,9 @@ std::string build_resource_list_content_insert_statement(
 // its field values alone. There is no existing source row or raw argument
 // text to preserve, so every emitted argument comes from the change fields
 // with the same BVE quoting/number normalization the update builders use.
-std::string build_insert_statement(const MapEditChange& change, const ValidatedInsert& form,
+std::string build_insert_statement(const MapEditChange& change,
                                    std::string_view inserted_newline) {
+    const ValidatedInsert form = validate_insert_change(change);
     const std::string& method = form.method;
     const std::string& row_kind = change.row_kind;
     if (row_kind == "creator.message") {
@@ -2927,7 +3359,7 @@ std::string build_insert_statement(const MapEditChange& change, const ValidatedI
         return std::string(resource_list_insert_statement_kind(*spec)) + "('" +
             resource_list_insert_path_from_change(change) + "');";
     }
-    if (form.list_content) {
+    if (resource_list_edit_spec_for_content_row_kind(row_kind)) {
         return build_resource_list_content_insert_statement(
             change, inserted_newline);
     }
@@ -3063,12 +3495,12 @@ std::string build_insert_statement(const MapEditChange& change, const ValidatedI
     }
     if (row_kind == "preTrain.pass") {
         return "PreTrain.Pass(" + value_to_bve_arg(time_from_edit_text(
-            required_string_field(change, "passTime"), "PreTrain.Pass passTime")) + ");";
+            required_string_field(change, "passTime", ""), "PreTrain.Pass passTime")) + ");";
     }
     if (row_kind == "otherTrain.enable") {
         return "Train[" + insert_required_key(change, "trainKey") + "].Enable(" +
             value_to_bve_arg(time_from_edit_text(
-                required_string_field(change, "time"), "Train.Enable time", true)) + ");";
+                required_string_field(change, "time", ""), "Train.Enable time", true)) + ");";
     }
     if (row_kind == "otherTrain.stop") {
         return "Train[" + insert_required_key(change, "trainKey") + "].Stop(" +
@@ -3101,7 +3533,7 @@ std::string build_insert_statement(const MapEditChange& change, const ValidatedI
         const std::string a = insert_required_number(change, "a");
         const std::string b = optional_numeric_value_field(change, "b", Value::null());
         const std::string c = optional_numeric_value_field(change, "c", Value::null());
-        return "Adhesion.Change(" + a + (adhesion_argument_count(b, c) == 1 ? "" : "," + b + "," + c) + ");";
+        return "Adhesion.Change(" + build_adhesion_arguments(a, b, c) + ");";
     }
     if (row_kind == "cabIlluminance.change") {
         const std::string value = optional_numeric_value_field(
@@ -5032,7 +5464,7 @@ void validate_repeater_insert_key_overlaps(
             InsertEvent event;
             event.change = change;
             event.key = repeater_linkage::canonical_key(
-                required_string_field(*change, "repeaterKey"));
+                required_string_field(*change, "repeaterKey", ""));
             event.method = ascii_lower(form.method);
             const std::string distance_text = insert_required_number(*change, "distance");
             if (event.key.empty() || !parse_finite_number(distance_text, event.distance)) {
@@ -5261,7 +5693,6 @@ bool final_environment_matches_include_edits(
 
 void validate_edit_report(MapContext& baseline,
                           const EditChangesView& changes,
-                          std::map<std::string, std::string>& expected_target_canonical,
                           MapEditReport& report) {
     MapTiming::Stage timing(kme::timing::MapStage::ValidationReparse);
     std::unique_ptr<MapContext> candidate;
@@ -5301,6 +5732,7 @@ void validate_edit_report(MapContext& baseline,
     std::set<std::string> excluded_before;
     std::set<std::string> insert_edit_ids;
     std::set<std::string> include_insert_edit_ids;
+    std::map<std::string, std::string> expected_target_canonical;
     int expected_distance_target_count = 0;
     std::vector<size_t> include_delete_statements;
     std::set<std::string> include_delete_edit_ids;
@@ -5488,6 +5920,8 @@ void validate_edit_report(MapContext& baseline,
                         throw std::runtime_error("Unknown trainKey '" + key + "'");
                     }
                 }
+                expected_target_canonical.emplace(
+                    change.edit_id, expected_insert_semantic(baseline, change));
             } catch (const std::exception& e) {
                 report.blocking_errors.push_back(std::string("target validation failed for ") +
                                                  change.edit_id + ": " + e.what());
@@ -6553,12 +6987,10 @@ static void apply_source_patches(std::map<size_t, SourcePatch>& patches, MapEdit
     for (auto& patch_entry : patches) {
         SourcePatch& patch = patch_entry.second;
         if (!patch.record || patch.replacements.empty()) continue;
-        for (size_t i = 0; i < patch.replacements.size(); ++i) patch.replacements[i].sequence = i;
         std::sort(patch.replacements.begin(), patch.replacements.end(),
                   [](const TextReplacement& a, const TextReplacement& b) {
                       if (a.begin != b.begin) return a.begin > b.begin;
-                      if (a.end != b.end) return a.end > b.end;
-                      return a.sequence > b.sequence;
+                      return a.end > b.end;
                   });
         for (size_t i = 1; i < patch.replacements.size(); ++i) {
             const TextReplacement& previous = patch.replacements[i - 1];
@@ -6664,8 +7096,7 @@ static void apply_source_patches(std::map<size_t, SourcePatch>& patches, MapEdit
 }
 
 std::optional<std::map<size_t, SourcePatch>> plan_source_patches(
-    MapContext& ctx, EditChangesView& effective_changes, MapEditReport& report,
-    std::map<std::string, std::string>& expected_inserts) {
+    MapContext& ctx, EditChangesView& effective_changes, MapEditReport& report) {
     std::map<size_t, SourcePatch> patches;
     const auto prepare_source = [&](size_t file_index, const MapEditChange& change) -> SourcePatch* {
         const auto& file = ctx.source_files[file_index];
@@ -6806,12 +7237,7 @@ std::optional<std::map<size_t, SourcePatch>> plan_source_patches(
                 if (!target_source) continue;
                 SourcePatch& target_patch = *target_source;
                 const SourceFileRecord& file = *target_patch.record;
-                const auto form = validate_insert_change(change);
-                std::string inserted_statement = build_insert_statement(change, form, newline_text(file.newline));
-                if (change.row_kind != "include" && change.row_kind != "resourceList.load") {
-                    expected_inserts.emplace(change.edit_id,
-                        expected_insert_semantic(file, change, form, inserted_statement));
-                }
+                std::string inserted_statement = build_insert_statement(change, newline_text(file.newline));
                 if (const ResourceListEditSpec* content_spec =
                         resource_list_edit_spec_for_content_row_kind(change.row_kind)) {
                     const ResourceListContentInsertionPlan insertion =
@@ -7779,14 +8205,13 @@ std::optional<std::map<size_t, SourcePatch>> plan_source_patches(
 MapEditReport build_edit_report(MapContext& ctx, EditChangesView effective_changes) {
     MapTiming::Stage timing(kme::timing::MapStage::PlanPrepare);
     MapEditReport report;
-    std::map<std::string, std::string> expected_targets;
-    auto patches = plan_source_patches(ctx, effective_changes, report, expected_targets);
+    auto patches = plan_source_patches(ctx, effective_changes, report);
     if (!patches) return report;
     timing.next(kme::timing::MapStage::PlanPatchSources);
     apply_source_patches(*patches, report);
     if (!report.ok()) return report;
     timing.next(kme::timing::MapStage::PlanValidate);
-    validate_edit_report(ctx, effective_changes, expected_targets, report);
+    validate_edit_report(ctx, effective_changes, report);
     return report;
 }
 
@@ -7928,23 +8353,29 @@ MapEditReport plan_staged_edit_batch(MapContext& ctx,
     prepend_stage(staged.identity_origins, final.identity_origins);
     final.insert_count += staged.insert_count;
 
-    std::unordered_map<std::string, size_t> by_source;
-    for (size_t i = 0; i < staged.patched_files.size(); ++i) {
-        by_source.emplace(staged.patched_files[i].source_key, i);
-    }
-    for (auto& file : final.patched_files) {
-        const auto [entry, added] = by_source.emplace(file.source_key, staged.patched_files.size());
-        if (added) {
-            staged.changed_files.push_back(file.file_path);
-            staged.patched_files.push_back(std::move(file));
-        } else {
-            // Stage two already includes the Load text. Keep the original disk guard.
-            auto& earlier = staged.patched_files[entry->second];
-            file.base_hash = std::move(earlier.base_hash);
-            earlier = std::move(file);
+    for (std::string& file_path : final.changed_files) {
+        if (std::find(staged.changed_files.begin(), staged.changed_files.end(), file_path) ==
+            staged.changed_files.end()) {
+            staged.changed_files.push_back(std::move(file_path));
         }
     }
     final.changed_files = std::move(staged.changed_files);
+
+    for (MapEditPatchedFile& file : final.patched_files) {
+        const std::string path_key = normalized_source_key(file.file_path);
+        const bool conflicts = std::any_of(
+            staged.patched_files.begin(), staged.patched_files.end(),
+            [&](const MapEditPatchedFile& existing) {
+                return existing.source_key == file.source_key ||
+                    normalized_source_key(existing.file_path) == path_key;
+            });
+        if (conflicts) {
+            final.blocking_errors.push_back(
+                "two planning stages produced conflicting patches for: " + file.file_path);
+        } else {
+            staged.patched_files.push_back(std::move(file));
+        }
+    }
     final.patched_files = std::move(staged.patched_files);
     return final;
 }

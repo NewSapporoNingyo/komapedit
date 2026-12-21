@@ -23,16 +23,12 @@ struct MapObject {
     std::string label;
     Value key;
     bool has_key = false;
-    size_t key_begin = 0;
-    size_t key_end = 0;
 };
 
 struct MapFunction {
     std::string label;
     std::vector<Value> args;
     std::string raw_arguments;
-    size_t arguments_begin = 0;
-    size_t method_begin = 0;
 };
 
 struct ParsedMapElement {
@@ -79,12 +75,13 @@ public:
             skip();
             if (eof()) break;
             current_statement_start_ = pos_;
-            completed_kind_.clear();
             try {
                 parse_statement();
-            } catch (const StatementError& e) {
-                add_warning(current_statement_start_, completed_kind_.empty() ? "Syntax" : completed_kind_, e.what());
-                if (completed_kind_.empty()) synchronize_statement();
+            } catch (const FatalParseError&) {
+                throw;
+            } catch (const std::exception& e) {
+                add_warning(current_statement_start_, "Syntax", e.what());
+                synchronize_statement();
             }
         }
         flush_pending_includes();
@@ -124,7 +121,6 @@ private:
     const std::string& src_;
     size_t pos_ = 0;
     size_t current_statement_start_ = 0;
-    std::string completed_kind_;
     std::vector<PendingInclude> pending_includes_;
     std::unordered_map<std::string, size_t> include_call_occurrences_;
     size_t include_random_ordinal_ = 0;
@@ -180,7 +176,7 @@ private:
         if (!accept(ch)) {
             std::ostringstream out;
             out << "Expected '" << ch << "' at byte " << pos_;
-            throw StatementError(out.str());
+            throw std::runtime_error(out.str());
         }
     }
 
@@ -213,18 +209,19 @@ private:
         ctx_.diagnostics.push_back(diagnostic_source(position, statement_kind, message));
     }
 
-    void finish_statement(size_t statement_start, const std::string& statement_kind) {
+    bool finish_statement(size_t statement_start, const std::string& statement_kind) {
         skip();
-        completed_kind_ = statement_kind;
-        if (peek() == ';') ++pos_;
-        else add_warning(statement_start, statement_kind, "Missing statement terminator ';'.");
+        if (peek() == ';') {
+            ++pos_;
+            return true;
+        }
+        add_warning(statement_start, statement_kind, "Missing statement terminator ';'.");
+        return false;
     }
 
     void synchronize_statement() {
         bool in_string = false;
         while (!eof()) {
-            if (!in_string) skip_at(pos_);
-            if (eof()) break;
             const char ch = src_[pos_++];
             if (ch == '\'') {
                 in_string = !in_string;
@@ -259,7 +256,7 @@ private:
     std::string parse_label() {
         skip();
         if (eof() || !is_ident_start(static_cast<unsigned char>(peek()))) {
-            throw StatementError("Expected label at byte " + std::to_string(pos_));
+            throw std::runtime_error("Expected label at byte " + std::to_string(pos_));
         }
         size_t start = pos_;
         skip_identifier_at(pos_);
@@ -269,7 +266,7 @@ private:
     std::string parse_variable_name() {
         skip();
         if (eof() || !is_ident_part(static_cast<unsigned char>(peek()))) {
-            throw StatementError("Expected variable name at byte " + std::to_string(pos_));
+            throw std::runtime_error("Expected variable name at byte " + std::to_string(pos_));
         }
         size_t start = pos_;
         skip_identifier_at(pos_);
@@ -378,13 +375,11 @@ private:
                 size_t args_end = pos_;
                 finish_statement(statement_start, "Include");
                 if (ctx_.parse_options.collect_edit_metadata) {
-                    const auto raw = trim_field_view(std::string_view(src_).substr(args_start, args_end - args_start));
-                    const auto index = add_parsed_statement(ctx_, "Include",
+                    add_parsed_statement(ctx_, "Include",
                                          make_source_span(ctx_, loaded_, statement_start, pos_, ctx_.include_stack),
                                          src_.substr(statement_start, pos_ - statement_start),
-                                         std::string(raw),
+                                         trim_field_copy(src_.substr(args_start, args_end - args_start)),
                                          {path}, ctx_.distance_expression, ctx_.distance);
-                    ctx_.parsed_statements[index].arguments_begin = raw.data() - (src_.data() + statement_start);
                 }
                 queue_include(as_text(path), statement_start, pos_);
                 return;
@@ -405,11 +400,6 @@ private:
                         element.function.args,
                         ctx_.distance_expression,
                         ctx_.distance);
-                    auto& statement = ctx_.parsed_statements[statement_index];
-                    statement.arguments_begin = element.function.arguments_begin;
-                    statement.method_begin = element.function.method_begin;
-                    statement.key_begin = element.objects.front().key_begin;
-                    statement.key_end = element.objects.front().key_end;
                 }
                 ActiveStatementScope active(ctx_, statement_index);
                 dispatch(element.objects, element.function);
@@ -478,18 +468,28 @@ private:
                                                const SourceTextOverrides& overrides) {
         IncludeResult result;
         result.context = std::move(seed);
+        bool child_header_loaded = false;
         try {
             ActiveTimingScope active(result.context.timing);
             LoadedText loaded = load_header_text(child, "BveTs Map ", 2.0, &overrides,
                                                  result.context.parse_options.collect_edit_metadata);
-            result.context.file_structure.front().absolute_path = loaded.normalized_path;
+            child_header_loaded = true;
+            register_source_file_index(result.context, loaded);
+            result.context.current_file_path = loaded.normalized_path;
+            if (!result.context.file_structure.empty()) {
+                result.context.file_structure.front().absolute_path = loaded.normalized_path;
+            }
             Parser nested(result.context, std::move(loaded), overrides);
             nested.parse();
         } catch (const FatalParseError& e) {
             result.error = e.what();
             result.fatal = true;
-        } catch (const SourceInputError& e) {
+        } catch (const std::bad_alloc&) {
+            result.error = "out of memory while loading Include";
+            result.fatal = true;
+        } catch (const std::exception& e) {
             result.error = e.what();
+            result.fatal = child_header_loaded;
         }
         return result;
     }
@@ -705,7 +705,13 @@ private:
 
         std::string first_fatal_error;
         for (auto& pending : pending_includes_) {
-            IncludeResult result = pending.future.get();
+            IncludeResult result;
+            try {
+                result = pending.future.get();
+            } catch (const std::exception& e) {
+                result.error = e.what();
+                result.fatal = true;
+            }
             if (include_result_is_stale(pending, result.context)) {
                 result = parse_include_context(
                     make_child_seed(pending.source_path, pending.include_path,
@@ -771,9 +777,7 @@ private:
         object.label = parse_label();
         if (accept('[')) {
             object.has_key = true;
-            object.key_begin = pos_ - current_statement_start_;
             object.key = parse_expression();
-            object.key_end = pos_ - current_statement_start_;
             expect(']');
         }
         return object;
@@ -782,12 +786,11 @@ private:
     MapFunction parse_map_function() {
         MapFunction function;
         function.label = parse_label();
-        function.method_begin = pos_ - current_statement_start_ - function.label.size();
         expect('(');
         size_t args_start = pos_;
-        function.arguments_begin = pos_ - current_statement_start_;
         parse_map_args(function.args);
-        function.raw_arguments = src_.substr(args_start, pos_ - 1 - args_start);
+        size_t args_end = pos_ > args_start ? pos_ - 1 : args_start;
+        function.raw_arguments = src_.substr(args_start, args_end - args_start);
         return function;
     }
 
@@ -851,7 +854,7 @@ private:
             std::string name = ascii_lower(parse_variable_name());
             note_variable_read(ctx_, name);
             auto it = ctx_.variables.find(name);
-            if (it == ctx_.variables.end()) throw StatementError("Undefined variable: " + name);
+            if (it == ctx_.variables.end()) throw std::runtime_error("Undefined variable: " + name);
             return it->second;
         }
         if (std::isdigit(static_cast<unsigned char>(peek())) || peek() == '.') {
@@ -878,9 +881,9 @@ private:
             if (lower == "distance") {
                 return Value::num(ctx_.distance);
             }
-            throw StatementError("Unknown predefined variable: " + label);
+            throw std::runtime_error("Unknown predefined variable: " + label);
         }
-        throw StatementError("Expected expression at byte " + std::to_string(pos_));
+        throw std::runtime_error("Expected expression at byte " + std::to_string(pos_));
     }
 
     bool next_is_variable_assignment() const {
@@ -911,7 +914,7 @@ private:
         errno = 0;
         double value = std::strtod(begin, &end);
         if (end == begin || errno == ERANGE) {
-            throw StatementError("Invalid number at byte " + std::to_string(pos_));
+            throw std::runtime_error("Invalid number at byte " + std::to_string(pos_));
         }
         pos_ += static_cast<size_t>(end - begin);
         return Value::num(value);
@@ -941,10 +944,10 @@ private:
 
     Value call_function(const std::string& label, const std::vector<Value>& args) {
         if (label == "rand") {
-            if (args.size() > 1) throw StatementError("rand expects zero or one argument");
+            if (args.size() > 1) throw std::runtime_error("rand expects zero or one argument");
             const double upper = args.empty() ? 1.0 : as_number(args.front());
             if (!std::isfinite(upper) || upper <= 0.0) {
-                throw StatementError("rand upper bound must be positive and finite");
+                throw std::runtime_error("rand upper bound must be positive and finite");
             }
             const double sample = std::uniform_real_distribution<double>(0.0, upper)(random_engine_);
             // Rounding can reach the upper endpoint for subnormal bounds.
@@ -956,16 +959,16 @@ private:
         };
         for (const auto& [name, function] : unary) {
             if (name != label) continue;
-            if (args.size() != 1) throw StatementError(label + " expects one argument");
+            if (args.size() != 1) throw std::runtime_error(label + " expects one argument");
             return Value::num(function(as_number(args.front())));
         }
         if (label == "atan2" || label == "pow") {
-            if (args.size() != 2) throw StatementError(label + " expects two arguments");
+            if (args.size() != 2) throw std::runtime_error(label + " expects two arguments");
             const double a = as_number(args[0]);
             const double b = as_number(args[1]);
             return Value::num(label == "atan2" ? std::atan2(a, b) : std::pow(a, b));
         }
-        throw StatementError("Unknown function: " + label);
+        throw std::runtime_error("Unknown function: " + label);
     }
 
     enum class RuleArgumentKind {
@@ -1234,16 +1237,6 @@ private:
             }
         }
 
-        if (rule_key == "track.cant.setfunction" &&
-            (!arguments[1].is_number() || !valid_cant_function(arguments[1].number))) {
-            add_warning(current_statement_start_, rule_key, "Track.Cant.SetFunction requires id 0 or 1");
-            return std::nullopt;
-        }
-        if (method == "load" && path != "train" && trim_field_view(arguments[0].text).empty()) {
-            add_warning(current_statement_start_, rule_key, "Resource list path is empty.");
-            return std::nullopt;
-        }
-
         const bool ignored_key = has_key && rule.key_use == RuleKeyUse::IgnoredLegacyKey;
         const bool positional_key = !has_key && rule.key_use == RuleKeyUse::KeyOrFirstArgument;
         const bool null_curve_value = !arguments.parameters.empty() &&
@@ -1365,7 +1358,7 @@ private:
         } else if (first == "legacy") {
             dispatch_legacy(fn, a);
         } else if (first == "station") {
-            dispatch_station(fn, *arguments);
+            dispatch_station(fn, *arguments, function.raw_arguments);
         } else if (first == "track") {
             dispatch_track(*arguments->key, labels, fn, a);
         } else if (first == "speedlimit") {
@@ -1373,15 +1366,15 @@ private:
         } else if (first == "section") {
             dispatch_section(fn, a);
         } else if (first == "signal") {
-            dispatch_signal(fn, *arguments);
+            dispatch_signal(fn, *arguments, function.raw_arguments);
         } else if (first == "structure") {
-            dispatch_structure(fn, *arguments);
+            dispatch_structure(fn, *arguments, function.raw_arguments);
         } else if (first == "beacon") {
             dispatch_beacon(a);
         } else if (first == "pretrain") {
             dispatch_pretrain(a);
         } else if (first == "sound" || first == "sound3d") {
-            dispatch_sound(fn, *arguments, first == "sound3d");
+            dispatch_sound(fn, *arguments, first == "sound3d", function.raw_arguments);
         } else if (first == "train") {
             dispatch_train(fn, *arguments);
         } else if (first == "rollingnoise") {
@@ -1431,7 +1424,7 @@ private:
             put_own(ctx_, "center", arg_or_null(a));
         } else if (fn == "setfunction") {
             const double id = as_number(arg_or_null(a));
-            if (!valid_cant_function(id)) {
+            if (id != 0.0 && id != 1.0) {
                 throw FatalParseError("Curve.SetFunction requires id 0 or 1");
             }
             add_edit_row("Curve.SetFunction");
@@ -1516,33 +1509,46 @@ private:
         }
     }
 
-    void load_resource_list(ResourceListLoadKind kind, const StatementArguments& arguments,
-                            const std::string& statement_kind) {
-        const auto& path_text = arguments[0].text;
-        const auto path = std::filesystem::absolute(join_utf8_path(ctx_.rootpath, path_text)).lexically_normal();
-        ResourceListLoad row;
-        row.kind = kind;
-        row.evaluated_path = path_text;
-        row.raw_argument = trim_field_copy(arguments.function.raw_arguments);
-        row.resolved_path = path_to_utf8(path);
-        row.file_path = ctx_.current_file_path;
-        row.order = ctx_.next_parse_order();
-        row.include_depth = ctx_.include_stack.size() - 1;
-        row.source = diagnostic_source(current_statement_start_, statement_kind);
-        ctx_.resource_list_loads.push_back(std::move(row));
-
-        const auto& header = resource_list_header(kind);
+    template <typename ParseCallback>
+    void load_resource_list(const std::string& path_text,
+                            ResourceListLoadKind kind,
+                            const std::string& statement_kind,
+                            ParseCallback&& parse_callback) {
+        if (path_text.empty()) return;
         try {
-            const auto loaded = load_header_text(path, header.prefix, header.minimum_version,
+            const std::filesystem::path path = join_utf8_path(ctx_.rootpath, path_text);
+            const auto& header = resource_list_header(kind);
+            LoadedText loaded = load_header_text(path, header.prefix, header.minimum_version,
                                                  &source_overrides_, ctx_.parse_options.collect_edit_metadata);
-            parse_resource_list(loaded, kind);
-        } catch (const SourceInputError& e) {
+            parse_callback(loaded);
+        } catch (const std::exception& e) {
             add_warning(current_statement_start_, statement_kind,
                         "Resource list load failed: " + std::string(e.what()));
         }
     }
 
-    void dispatch_station(const std::string& fn, const StatementArguments& a) {
+    void record_resource_list_load(ResourceListLoadKind kind,
+                                   const std::string& path_text,
+                                   const std::string& raw_argument,
+                                   const std::string& statement_kind) {
+        ResourceListLoad row;
+        row.kind = kind;
+        row.evaluated_path = path_text;
+        row.raw_argument = trim_field_copy(raw_argument);
+        const std::filesystem::path joined = join_utf8_path(ctx_.rootpath, path_text);
+        std::error_code ec;
+        std::filesystem::path resolved = std::filesystem::absolute(joined, ec);
+        if (ec) resolved = joined;
+        row.resolved_path = path_to_utf8(resolved.lexically_normal());
+        row.file_path = ctx_.current_file_path;
+        row.order = ctx_.next_parse_order();
+        row.include_depth = ctx_.include_stack.size() - 1;
+        row.source = diagnostic_source(current_statement_start_, statement_kind);
+        ctx_.resource_list_loads.push_back(std::move(row));
+    }
+
+    void dispatch_station(const std::string& fn, const StatementArguments& a,
+                          const std::string& raw_arguments) {
         if (fn == "put") {
             std::string key = key_text(a[0]);
             ctx_.station_position[ctx_.distance] = key;
@@ -1558,114 +1564,153 @@ private:
             attach_active_edit_ref(ctx_, row);
             ctx_.station_puts.push_back(std::move(row));
         } else {
-            load_resource_list(ResourceListLoadKind::Station, a, "station.load");
+            const std::string list_path = as_text(a[0]);
+            record_resource_list_load(ResourceListLoadKind::Station,
+                                      list_path, raw_arguments,
+                                      "station.load");
+            load_resource_list(list_path, ResourceListLoadKind::Station,
+                               "station.load",
+                               [&](const LoadedText& loaded) { parse_station_list(loaded); });
         }
     }
 
-    void parse_resource_list(const LoadedText& loaded, ResourceListLoadKind kind) {
-        const size_t file_index = register_source_file_index(ctx_, loaded);
-        const auto stack = include_stack_for_file(ctx_, loaded.path);
-        SignalAspect* aspect = nullptr;
-        for_each_loaded_body_line(loaded, [&](const std::string& line, size_t begin,
-                                              size_t end, int number) {
-            const auto text = trim_field_view(line);
-            if (text.empty() || csv_comment_starts_at(text, 0)) return;
+    void parse_station_list(const LoadedText& loaded) {
+        register_source_file_index(ctx_, loaded);
+        std::vector<std::string> stack = include_stack_for_file(ctx_, loaded.path);
+        for_each_loaded_body_line(loaded, [&](const std::string& line, size_t line_start,
+                                              size_t line_end, int line_number) {
+            auto [fields, comment] = parse_resource_list_line(line);
+            if (fields.size() < 2) return;
+
+            StationListEntry row;
+            row.comment = std::move(comment);
+            for (size_t i = 0; i < row.fields.size() && i < fields.size(); ++i) row.fields[i] = fields[i];
+            row.order = ctx_.next_parse_order();
+            row.edit_ref = add_loaded_line_statement(ctx_, loaded, stack, "StationList.Row",
+                                                     line_start, line_end, line, fields, true);
+            std::string key = ascii_lower(row.fields[0]);
+            if (!key.empty()) ctx_.station_key[key] = row.fields[1];
+            add_loaded_deferred_key(DeferredKeyKind::Sound, row.fields[9], loaded,
+                                    line_number, "StationList.Row");
+            add_loaded_deferred_key(DeferredKeyKind::Sound, row.fields[10], loaded,
+                                    line_number, "StationList.Row");
+            ctx_.station_list.push_back(std::move(row));
+        });
+    }
+
+    void parse_structure_list(const LoadedText& loaded) {
+        const size_t source_file_index = register_source_file_index(ctx_, loaded);
+        std::vector<std::string> stack = include_stack_for_file(ctx_, loaded.path);
+        for_each_loaded_body_line(loaded, [&](const std::string& line, size_t line_start,
+                                              size_t line_end, int) {
+            std::string trimmed = trim_field_copy(line);
+            if (trimmed.empty() || trimmed[0] == '#') return;
+
             auto [fields, comment] = parse_resource_list_line(line);
             if (fields.empty()) return;
-            const auto record = [&](const char* label) {
-                return add_loaded_line_statement(ctx_, loaded, stack, label, begin, end, line, fields, true);
-            };
-            const auto warn = [&](const char* label, const char* message) {
-                ctx_.diagnostics.push_back({loaded.normalized_path, number, 1, label, message});
-            };
-            switch (kind) {
-            case ResourceListLoadKind::Station: {
-                if (fields.size() < 2) {
-                    warn("StationList.Row", "Station row requires a key and name.");
-                    return;
-                }
-                StationListEntry row;
+
+            StructureModel row;
+            row.structure_key = fields[0];
+            row.comment = std::move(comment);
+            if (fields.size() > 1) row.file_path = fields[1];
+            row.source_file_index = source_file_index;
+            row.edit_ref = add_loaded_line_statement(ctx_, loaded, stack, "StructureList.Row",
+                                                     line_start, line_end, line, fields, true);
+            ctx_.structure_models.push_back(std::move(row));
+        });
+    }
+
+    void parse_signal_aspect_list(const LoadedText& loaded) {
+        register_source_file_index(ctx_, loaded);
+        std::vector<std::string> stack = include_stack_for_file(ctx_, loaded.path);
+        SignalAspect* current_aspect = nullptr;
+        for_each_loaded_body_line(loaded, [&](const std::string& line, size_t line_start,
+                                              size_t line_end, int line_number) {
+            std::string trimmed = trim_field_copy(line);
+            if (trimmed.empty() || trimmed[0] == '#') return;
+
+            auto [fields, comment] = parse_resource_list_line(line);
+            if (fields.empty()) return;
+            const bool starts_glare_row = fields[0].empty();
+            if (starts_glare_row && !current_aspect) return;
+
+            if (!starts_glare_row) {
+                SignalAspect row;
+                row.signal_aspect_key = fields[0];
                 row.comment = std::move(comment);
-                std::copy_n(fields.begin(), std::min(row.fields.size(), fields.size()), row.fields.begin());
-                row.order = ctx_.next_parse_order();
-                row.edit_ref = record("StationList.Row");
-                const auto key = ascii_lower(row.fields[0]);
-                if (!key.empty()) ctx_.station_key[key] = row.fields[1];
-                for (size_t index : {9u, 10u}) {
-                    add_loaded_deferred_key(DeferredKeyKind::Sound, row.fields[index], loaded,
-                                            number, "StationList.Row");
-                }
-                ctx_.station_list.push_back(std::move(row));
-                break;
+                row.edit_ref = add_loaded_line_statement(ctx_, loaded, stack, "SignalList.Row",
+                                                         line_start, line_end, line, fields, true);
+                ctx_.signal_aspects.push_back(std::move(row));
+                current_aspect = &ctx_.signal_aspects.back();
             }
-            case ResourceListLoadKind::Structure: {
-                StructureModel row;
-                row.structure_key = fields[0];
-                row.comment = std::move(comment);
-                if (fields.size() > 1) row.file_path = fields[1];
-                row.source_file_index = file_index;
-                row.edit_ref = record("StructureList.Row");
-                ctx_.structure_models.push_back(std::move(row));
-                break;
+            for (size_t i = 1; i < fields.size(); ++i) {
+                current_aspect->structure_keys.push_back(fields[i]);
+                add_loaded_deferred_key(DeferredKeyKind::Structure, fields[i], loaded,
+                                        line_number, "SignalList.Row");
             }
-            case ResourceListLoadKind::Signal: {
-                const bool glare = fields[0].empty();
-                if (!glare) {
-                    aspect = &ctx_.signal_aspects.emplace_back();
-                    aspect->signal_aspect_key = fields[0];
-                    aspect->comment = std::move(comment);
-                    aspect->edit_ref = record("SignalList.Row");
-                    aspect->main_structure_key_count = fields.size() - 1;
-                } else if (!aspect) {
-                    warn("SignalList.Row", "Glare row requires a preceding aspect.");
-                    return;
-                }
-                for (size_t i = 1; i < fields.size(); ++i) {
-                    aspect->structure_keys.push_back(fields[i]);
-                    add_loaded_deferred_key(DeferredKeyKind::Structure, fields[i], loaded,
-                                            number, "SignalList.Row");
-                }
-                if (glare) {
-                    aspect->glare_comments.push_back(std::move(comment));
-                    if (ctx_.parse_options.collect_edit_metadata) {
-                        std::vector<std::string> flattened;
-                        flattened.reserve(aspect->structure_keys.size() + 1);
-                        flattened.push_back(aspect->signal_aspect_key);
-                        flattened.insert(flattened.end(), aspect->structure_keys.begin(), aspect->structure_keys.end());
-                        extend_loaded_line_statement(ctx_, loaded, stack, aspect->edit_ref, end, flattened);
-                    }
-                }
-                break;
+            if (!starts_glare_row) {
+                current_aspect->main_structure_key_count =
+                    current_aspect->structure_keys.size();
             }
-            case ResourceListLoadKind::Sound:
-            case ResourceListLoadKind::Sound3D: {
-                SoundListEntry row;
-                row.is_3d = kind == ResourceListLoadKind::Sound3D;
-                const char* label = row.is_3d ? "Sound3DList.Row" : "SoundList.Row";
-                row.sound_key = fields[0];
-                row.comment = std::move(comment);
-                if (fields.size() > 1) row.file_path = fields[1];
-                if (fields.size() > 2) {
-                    const auto count = parse_sound_buffer_count(fields[2]);
-                    row.buffer_count = count.value;
-                    if (count.kind == SoundBufferCountKind::Invalid) {
-                        warn(label, "bufferCount must be a positive integer. Preview uses 1.");
-                    }
-                }
-                row.source_file_index = file_index;
-                row.edit_ref = record(label);
-                ctx_.sound_list.push_back(std::move(row));
-                break;
-            }
+            if (starts_glare_row) {
+                current_aspect->glare_comments.push_back(std::move(comment));
+                std::vector<std::string> flattened_fields;
+                flattened_fields.reserve(
+                    current_aspect->structure_keys.size() + 1);
+                flattened_fields.push_back(current_aspect->signal_aspect_key);
+                flattened_fields.insert(
+                    flattened_fields.end(),
+                    current_aspect->structure_keys.begin(),
+                    current_aspect->structure_keys.end());
+                extend_loaded_line_statement(
+                    ctx_, loaded, stack, current_aspect->edit_ref,
+                    line_end, flattened_fields);
             }
         });
     }
 
+    void parse_sound_list(const LoadedText& loaded, bool is_3d) {
+        const size_t source_file_index = register_source_file_index(ctx_, loaded);
+        std::vector<std::string> stack = include_stack_for_file(ctx_, loaded.path);
+        const char* row_kind = is_3d ? "Sound3DList.Row" : "SoundList.Row";
+        for_each_loaded_body_line(loaded, [&](const std::string& line, size_t line_start,
+                                              size_t line_end, int line_number) {
+            std::string trimmed = trim_field_copy(line);
+            if (trimmed.empty() || trimmed[0] == '#') return;
+
+            auto [fields, comment] = parse_resource_list_line(line);
+            if (fields.empty()) return;
+
+            SoundListEntry row;
+            row.sound_key = fields[0];
+            row.comment = std::move(comment);
+            row.is_3d = is_3d;
+            if (fields.size() > 1) row.file_path = fields[1];
+            if (fields.size() > 2) {
+                const auto count = parse_sound_buffer_count(fields[2]);
+                row.buffer_count = count.value;
+                if (count.kind == SoundBufferCountKind::Invalid) {
+                    ctx_.diagnostics.push_back({loaded.normalized_path, line_number, 1, row_kind,
+                        "bufferCount must be a positive integer. Preview uses 1."});
+                }
+            }
+            row.source_file_index = source_file_index;
+            row.edit_ref = add_loaded_line_statement(ctx_, loaded, stack,
+                                                     row_kind,
+                                                     line_start, line_end, line, fields, true);
+            ctx_.sound_list.push_back(std::move(row));
+        });
+    }
+
     void parse_other_train_file(const std::filesystem::path& path) {
-        const std::string path_key = path_to_utf8(path);
+        std::error_code ec;
+        std::filesystem::path abs = std::filesystem::absolute(path, ec);
+        if (ec) abs = path;
+        abs = abs.lexically_normal();
+        std::string path_key = path_to_utf8(abs);
         if (!ctx_.parsed_other_train_files.insert(path_key).second) return;
 
-        LoadedText loaded = load_header_text(path, "BveTs Train ", 0.0, &source_overrides_,
+        LoadedText loaded = load_header_text(abs, "BveTs Train ", 0.0, &source_overrides_,
                                              ctx_.parse_options.collect_edit_metadata);
         register_source_file_index(ctx_, loaded);
         std::vector<std::string> stack = include_stack_for_file(ctx_, loaded.path);
@@ -1784,9 +1829,16 @@ private:
         }
     }
 
-    void dispatch_signal(const std::string& fn, const StatementArguments& a) {
+    void dispatch_signal(const std::string& fn, const StatementArguments& a,
+                         const std::string& raw_arguments) {
         if (fn == "load") {
-            load_resource_list(ResourceListLoadKind::Signal, a, "signal.load");
+            std::string list_path_text = as_text(a[0]);
+            record_resource_list_load(ResourceListLoadKind::Signal,
+                                      list_path_text, raw_arguments,
+                                      "signal.load");
+            load_resource_list(list_path_text, ResourceListLoadKind::Signal,
+                               "signal.load",
+                               [&](const LoadedText& loaded) { parse_signal_aspect_list(loaded); });
         } else if (fn == "speedlimit") {
             SectionSpeedLimit row;
             row.distance = ctx_.distance;
@@ -1841,7 +1893,8 @@ private:
         ctx_.pretrains.push_back(std::move(row));
     }
 
-    void dispatch_structure(const std::string& fn, const StatementArguments& a) {
+    void dispatch_structure(const std::string& fn, const StatementArguments& a,
+                            const std::string& raw_arguments) {
         if (fn == "load") {
             StructureLoad row;
             row.distance = ctx_.distance;
@@ -1851,7 +1904,13 @@ private:
             row.order = ctx_.next_parse_order();
             attach_active_noneditable_ref(ctx_, row);
             ctx_.structure_loads.push_back(row);
-            load_resource_list(ResourceListLoadKind::Structure, a, "structure.load");
+            std::string list_path_text = as_text(row.load_file_path);
+            record_resource_list_load(ResourceListLoadKind::Structure,
+                                      list_path_text, raw_arguments,
+                                      "structure.load");
+            load_resource_list(list_path_text, ResourceListLoadKind::Structure,
+                               "structure.load",
+                               [&](const LoadedText& loaded) { parse_structure_list(loaded); });
         } else if (fn == "put") {
             StructurePut row;
             row.distance = ctx_.distance;
@@ -1892,10 +1951,17 @@ private:
     }
 
     void dispatch_sound(const std::string& fn, const StatementArguments& a,
-                        bool is_3d) {
+                        bool is_3d, const std::string& raw_arguments) {
         if (fn == "load") {
-            load_resource_list(is_3d ? ResourceListLoadKind::Sound3D : ResourceListLoadKind::Sound,
-                               a, is_3d ? "sound3d.load" : "sound.load");
+            std::string list_path_text = as_text(a[0]);
+            record_resource_list_load(
+                is_3d ? ResourceListLoadKind::Sound3D : ResourceListLoadKind::Sound,
+                list_path_text, raw_arguments,
+                is_3d ? "sound3d.load" : "sound.load");
+            load_resource_list(
+                list_path_text, is_3d ? ResourceListLoadKind::Sound3D : ResourceListLoadKind::Sound,
+                is_3d ? "sound3d.load" : "sound.load",
+                [&](const LoadedText& loaded) { parse_sound_list(loaded, is_3d); });
         } else if (fn == "play") {
             MapSoundPlay row;
             row.distance = ctx_.distance;
@@ -1935,13 +2001,17 @@ private:
 
         std::string path_text = as_text(file_path);
         if (!path_text.empty()) {
-            const auto path = std::filesystem::absolute(join_utf8_path(ctx_.rootpath, path_text)).lexically_normal();
+            std::filesystem::path path = join_utf8_path(ctx_.rootpath, path_text);
+            std::error_code ec;
+            std::filesystem::path abs = std::filesystem::absolute(path, ec);
+            if (!ec) path = abs;
+            path = path.lexically_normal();
             row.resolved_file_path = path_to_utf8(path);
             try {
                 parse_other_train_file(path);
-            } catch (const SourceInputError& e) {
+            } catch (const std::exception& e) {
                 add_warning(current_statement_start_, "train.load",
-                            "Train load failed: " + std::string(e.what()));
+                            "Resource list load failed: " + std::string(e.what()));
             }
         }
 

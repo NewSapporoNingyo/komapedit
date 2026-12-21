@@ -104,17 +104,7 @@ std::string canonical_number(double value);
 std::uint64_t stable_hash64(const std::string& text);
 std::string hex64(std::uint64_t value);
 double parse_first_version(const std::string& header);
-class StatementError : public std::runtime_error {
-public:
-    using std::runtime_error::runtime_error;
-};
-
-struct SourceEncoding {
-    std::string declared;
-    bool has_bom = false;
-
-    void require_writable(const std::string& actual, const std::string& path) const;
-};
+std::string declared_encoding_from_header(const std::string& header);
 std::vector<size_t> build_line_starts(const std::string& text);
 struct LoadedText {
     std::string body;
@@ -129,7 +119,6 @@ struct LoadedText {
     size_t byte_length = 0;
     size_t body_offset = 0;
     int body_start_line = 1;
-    SourceEncoding source_encoding;
 };
 
 struct MapParseOptions {
@@ -137,10 +126,6 @@ struct MapParseOptions {
     bool has_random_seed = false;
     std::uint64_t random_seed = 0;
 };
-
-inline bool valid_cant_function(double id) {
-    return id == 0.0 || id == 1.0;
-}
 
 struct SourceTextOverride {
     std::string file_path;
@@ -162,7 +147,8 @@ LoadedText load_header_text(const std::filesystem::path& path,
                             double min_version,
                             const SourceTextOverrides* overrides = nullptr,
                             bool collect_source_metadata = true,
-                            std::string* full_text = nullptr);
+                            std::string* full_text = nullptr,
+                            bool* utf8_bom = nullptr);
 
 /* Shared source-backed transaction primitive used by map and Scenario
    writeback. It verifies expected_hash immediately before replacement and
@@ -266,7 +252,6 @@ struct SourceFileRecord {
     std::string newline;
     std::string source_hash;
     size_t byte_length = 0;
-    SourceEncoding source_encoding;
 };
 
 struct FileStructureRecord {
@@ -294,10 +279,6 @@ struct ParsedStatement {
     std::string raw_text;
     std::string raw_text_preview;
     std::string raw_arguments;
-    size_t arguments_begin = 0;
-    size_t method_begin = 0;
-    size_t key_begin = 0;
-    size_t key_end = 0;
     std::vector<Value> evaluated_values;
     std::shared_ptr<const VariableEnvironment> variable_environment;
     std::string distance_expression;
@@ -1606,20 +1587,18 @@ struct SemanticMapSnapshot {
 };
 
 SemanticMapSnapshot build_semantic_map_snapshot(MapContext& ctx);
-struct ValidatedInsert {
-    std::string method;
-    size_t parameter_count = 0;
-    RepeaterStructureKeyEdit repeater_keys;
-    bool list_content = false;
-};
+std::string build_insert_statement(const MapEditChange& change,
+                                   std::string_view inserted_newline = "\n");
+std::string insert_method_or_default(const MapEditChange& change,
+                                     const char* fallback);
 std::string expected_target_semantic(MapContext& ctx,
                                      const SemanticElementSnapshot& target,
                                      const MapEditChange& change);
 // Computes the expected canonical semantic of a newly inserted element purely
 // from the insert change fields and its target file. Used by insert validation
 // because there is no baseline row to transform.
-std::string expected_insert_semantic(const SourceFileRecord& target, const MapEditChange& change,
-                                     const ValidatedInsert& form, const std::string& statement);
+std::string expected_insert_semantic(MapContext& ctx,
+                                     const MapEditChange& change);
 
 struct DistanceResolutionBoundary {
     std::string token;

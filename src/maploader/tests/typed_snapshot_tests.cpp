@@ -1068,29 +1068,6 @@ int snapshot_contract() {
               "invalid Curve.SetFunction syntax is rejected deterministically");
     }
 
-    {
-        TempFixture recovery;
-        std::ofstream(recovery.map_path, std::ios::binary)
-            << "BveTs Map 2.02\n'bad distance'; Structure.Load(''); Structure.Load('structures.csv');\n"
-               "'bad distance'; Track['t'].Position(2, 0);\n"
-               "Track['t'].Cant.SetFunction(0.5); Track['t'].Cant.SetFunction(0);\n"
-               "Track['t'].Cant.SetFunction(2); Track['t'].Cant.SetFunction(1);\n";
-        MapHandle recovered(kv_load_map_ex(recovery.path_utf8().c_str(), 25.0,
-                                           KV_LOAD_PREVIEW | KV_LOAD_EDIT_METADATA));
-        KvMapSnapshot snapshot{};
-        check(recovered.value && kv_get_map_snapshot(recovered.value, KV_MAP_SNAPSHOT_VERSION,
-                                                     &snapshot, sizeof(snapshot)) &&
-                  snapshot.resource_list_load_count == 1 && snapshot.other_track_change_count == 3,
-              "invalid Load and cant IDs leave following statements intact");
-        for (const char* header : {"BveTs Map 2.02:invalid", "BveTs Map 2.02: utf8",
-                                   "BveTs Map 2.02 :utf8",
-                                   "\xef\xbb\xbf" "BveTs Map 2.02:sjis"}) {
-            std::ofstream(recovery.map_path, std::ios::binary) << header << "\n0;\n";
-            MapHandle invalid(kv_load_map_ex(recovery.path_utf8().c_str(), 25.0, KV_LOAD_PREVIEW));
-            check(!invalid.value, "invalid or BOM-incompatible encoding rejected");
-        }
-    }
-
     scenario_route_contract();
     std::cout << "typed snapshot contract " << (failures ? "FAIL" : "PASS") << '\n';
     return failures;
@@ -1934,44 +1911,6 @@ int scenario_route_contract() {
         std::ifstream file(path, std::ios::binary);
         return std::string((std::istreambuf_iterator<char>(file)), {});
     };
-    {
-        const auto path = directory / "encoding.txt";
-        for (bool declared : {false, true}) {
-            const std::string bytes = std::string("BveTs Scenario 2.00") +
-                (declared ? ":UTF-8" : "") + "\r\nTitle = \x93\xfa\r\nRoute = maps\\map-a.txt\r\n";
-            write_bytes(path, bytes);
-            const auto* baseline = load_snapshot(path);
-            check(baseline && scenario_string(*baseline, baseline->title) == u8"日",
-                  "CP932 compatibility read retains the text");
-            if (!baseline) continue;
-            const auto* saved = save_vehicle_draft(path, *baseline, {}, u8"日本");
-            check(declared ? !saved && read_bytes(path) == bytes
-                           : saved && read_bytes(path).find("\x93\xfa\x96\x7b\r\n") != std::string::npos,
-                  "only undeclared CP932 compatibility input can be written");
-            kv_free_scenario_snapshot(saved);
-            kv_free_scenario_snapshot(baseline);
-        }
-        const std::string original = "BveTs Scenario 2.00\nTitle = A\nTitle = A\nRoute = maps\\map-a.txt\n";
-        write_bytes(path, original);
-        diagnostic_logs.clear();
-        kv_set_log_callback(diagnostic_log_callback);
-        const auto* baseline = load_snapshot(path);
-        kv_set_log_callback(nullptr);
-        check(baseline && std::any_of(diagnostic_logs.begin(), diagnostic_logs.end(), [](const auto& log) {
-                  return log.find("multiple Title") != std::string::npos;
-              }), "identical duplicate Scenario fields warn");
-        if (baseline) {
-            for (const auto& value : std::vector<std::string>{" A", "A\t", "a#b", "a;b", std::string("a\0b", 3)}) {
-                const auto* saved = save_vehicle_draft(path, *baseline, {}, value);
-                check(!saved && read_bytes(path) == original, "reserved Scenario scalar rejected before write");
-                kv_free_scenario_snapshot(saved);
-                const auto* vehicle = save_vehicle_draft(path, *baseline, {{utf8_view(value), 1, 0, 0}}, "A");
-                check(!vehicle && read_bytes(path) == original, "reserved Scenario path rejected before write");
-                kv_free_scenario_snapshot(vehicle);
-            }
-            kv_free_scenario_snapshot(baseline);
-        }
-    }
     struct VehicleEditCase {
         const char* name;
         const char* source;
@@ -2455,34 +2394,11 @@ struct UpdateBatch {
 };
 
 void review_format_contract() {
-    for (bool conflict : {false, true}) {
-        TempFixture input;
-        const std::string source = std::string("BveTs Map 2.02:utf-8\n") +
-            (conflict ? "# \x93\xfa\n" : "") + "Track['T'].Cant.SetFunction(1);\n";
-        std::ofstream(input.map_path, std::ios::binary) << source;
-        MapHandle map(kv_load_map_ex(input.path_utf8().c_str(), 25.0,
-                                     KV_LOAD_PREVIEW | KV_LOAD_EDIT_METADATA));
-        KvMapSnapshot snapshot{};
-        const bool loaded = map.value && kv_get_map_snapshot(map.value, KV_MAP_SNAPSHOT_VERSION,
-            &snapshot, sizeof(snapshot)) && snapshot.other_track_change_count == 1;
-        check(loaded, "cant function edit fixture loads");
-        if (!loaded) continue;
-        const auto& metadata = snapshot.other_track_changes[0].metadata;
-        const auto id = map_string(snapshot, metadata.edit_id);
-        const auto hash = map_string(snapshot, snapshot.source_files[metadata.source_file_index].source_hash);
-        for (const std::string value : {"0.5", "0"}) {
-            UpdateBatch edit(id, hash, value, "parameter0");
-            KvEditReportSnapshot report{};
-            check(kv_edit_dry_run_typed(map.value, &edit.batch, &report, sizeof(report)) &&
-                      (report.ok != 0) == (!conflict && value == "0"),
-                  "cant function update checks both encoding and ID");
-        }
-    }
     TempFixture fixture;
     const auto sound = fixture.directory / "review-sound.csv";
     const auto sound3d = fixture.directory / "review-sound3d.csv";
     const std::string original =
-        "BveTs Sound List 2.00:\r\n"
+        "BveTs Sound List 2.00\r\n"
         "omit,omit.wav\r\n"
         "blank,blank.wav,\r\n"
         "valid,valid.wav,3\r\n"
@@ -2551,9 +2467,6 @@ void review_format_contract() {
           saw("rand expects zero or one argument", "map.txt") &&
           saw("rand upper bound must be positive and finite", "map.txt"),
           "invalid math calls produce diagnostics");
-    check(saw("empty encoding declaration", "review-sound.csv") &&
-          saw("empty encoding declaration", "review-sound3d.csv"),
-          "empty Sound and Sound3D declarations warn and remain writable");
     check(saw("bufferCount must be a positive integer", "review-sound.csv") &&
           saw("bufferCount must be a positive integer", "review-sound3d.csv"),
           "both sound lists report explicit invalid counts");
@@ -2777,7 +2690,7 @@ struct RepeaterInsertBatch {
             };
             append("rowKind", "repeater");
             append("distance", spec.distance);
-            if (!spec.method.empty()) append("method", spec.method);
+            append("method", spec.method);
             append("repeaterKey", spec.repeater_key);
             if (!spec.pair_id.empty()) append("repeaterPairId", spec.pair_id);
             if (spec.method != "End") {
@@ -4201,7 +4114,7 @@ void repeater_insert_contract() {
           "Repeater disjoint insert allowed");
 
     RepeaterInsertBatch valid(source_path, {
-        {"typed-contract-repeater-begin", "", "insert-full", "160", "'1'", true,
+        {"typed-contract-repeater-begin", "Begin", "insert-full", "160", "'1'", true,
          {"pole", "main1"}, "full-pair"},
         {"typed-contract-repeater-full-end", "End", "insert-full", "165", "", false,
          {}, "full-pair"},
@@ -7422,15 +7335,13 @@ void light_edit_contract() {
         return text;
     };
     const std::string updated_memory = memory_source();
-    const std::string expected =
-        "BveTs Map 2.02:utf-8\n"
-        "$ambientRed=0.1;\n"
-        "$diffuseBlue=0.6;\n"
-        "0;\n"
-        "Light.Ambient($ambientRed, 0.25, 0.3);\n"
-        "Light.Diffuse(0.45, 0.5, $diffuseBlue);\n"
-        "Light.Direction(1.25, -0.75);\n";
-    check(updated_memory == expected, "light updates preserve expressions and whitespace");
+    check(updated_memory.find("Light.Ambient($ambientRed,0.25,0.3);") !=
+              std::string::npos &&
+              updated_memory.find("Light.Diffuse(0.45,0.5,$diffuseBlue);") !=
+                  std::string::npos &&
+              updated_memory.find("Light.Direction(1.25,-0.75);") !=
+                  std::string::npos,
+          "light updates preserve untouched source expressions");
     check(read_disk() == source_before,
           "light Apply keeps the map file unchanged before Save");
 
@@ -9277,7 +9188,7 @@ void staged_resource_list_workflow_contract() {
     const auto add_field = [&](const char* name, const char* value) {
         staged.fields.push_back({keep(name), keep(value)});
     };
-    staged.changes.resize(5);
+    staged.changes.resize(4);
     // 0: update an existing station row loaded by a reference in this batch.
     {
         KvEditChange& change = staged.changes[0];
@@ -9326,16 +9237,6 @@ void staged_resource_list_workflow_contract() {
         add_field("resourceListPath", "stations.csv");
         second.fields = KvSpan{static_cast<std::uint64_t>(field_begin), 3};
     }
-    {
-        auto& marker = staged.changes[4];
-        marker.change_id = marker.edit_id = keep("stage-b-map-insert");
-        marker.operation = KV_EDIT_INSERT;
-        marker.target_file_path = keep(fixture.map_path.u8string());
-        marker.fields = KvSpan{static_cast<std::uint64_t>(staged.fields.size()), 3};
-        add_field("rowKind", "drawDistance.change");
-        add_field("distance", "100");
-        add_field("value", "500");
-    }
     KvEditBatch staged_batch{staged.changes.data(),
                              static_cast<std::uint64_t>(staged.changes.size()),
                              staged.fields.data(),
@@ -9346,8 +9247,7 @@ void staged_resource_list_workflow_contract() {
         handle.value, &staged_batch, &staged_dry, sizeof(staged_dry)) != 0;
     staged_dump_blocking_errors("stage-b-dry", staged_dry);
     check(staged_dry_ok && staged_dry.ok && staged_dry.full_reparse_ok &&
-              staged_dry.insert_count == 4 && staged_dry.update_count == 1 &&
-              staged_dry.changed_file_count == 3 &&
+              staged_dry.insert_count == 3 && staged_dry.update_count == 1 &&
               staged_dry.non_target_changed_count == 0,
           "staged workflow plans mixed Load-and-row batch in one dry run");
 
@@ -9356,7 +9256,7 @@ void staged_resource_list_workflow_contract() {
                                         &staged_apply,
                                         sizeof(staged_apply)) != 0 &&
               staged_apply.ok && staged_apply.full_reparse_ok &&
-              staged_apply.insert_count == 4 && staged_apply.update_count == 1,
+              staged_apply.insert_count == 3 && staged_apply.update_count == 1,
           "staged workflow applies mixed Load-and-row batch to memory");
 
     KvMapSnapshot applied{};
@@ -9394,11 +9294,10 @@ void staged_resource_list_workflow_contract() {
     const std::string committed_map = read_bytes(fixture.map_path);
     const std::string committed_structures = read_bytes(fixture.structures_path);
     const std::string committed_stations = read_bytes(fixture.stations_path);
-    check(committed_map.find(
+    check(committed_map ==
               std::string("BveTs Map 2.02:utf-8\r\n") +
               "Structure.Load('structures.csv');\r\n" +
-              "Station.Load('stations.csv');\r\n") == 0 &&
-              committed_map.find("DrawDistance.Change(500);") != std::string::npos,
+              "Station.Load('stations.csv');\r\n",
           "staged workflow commits both references in source order");
     check(committed_structures ==
               std::string("BveTs Structure List 2.00:utf-8\r\nstNew,stNew.x\r\n"),
@@ -9415,9 +9314,6 @@ void staged_resource_list_workflow_contract() {
         kv_get_map_snapshot(reloaded.value, KV_MAP_SNAPSHOT_VERSION,
                             &reloaded_snapshot, sizeof(reloaded_snapshot)) != 0 &&
         reloaded_snapshot.structure_model_count == 1 &&
-        reloaded_snapshot.draw_distance_count == 1 &&
-        reloaded_snapshot.draw_distances[0].distance == 100 &&
-        reloaded_snapshot.draw_distances[0].value == 500 &&
         reloaded_snapshot.station_list_count == 1 &&
         reloaded_snapshot.resource_list_load_count == 2;
     if (reload_matches) {
@@ -10430,7 +10326,6 @@ void distance_placement_lifecycle_contract() {
         {"same line and EOF comment", "BveTs Map 2.02:utf-8\n0; DrawDistance.Change(500); 100; // retained EOF", "150", false},
         {"BOM and CRLF", "\xEF\xBB\xBF" "BveTs Map 2.02:utf-8\r\n0;\r\nDrawDistance.Change(500);\r\n100;\r\n# retained\r\n", "150", false},
         {"CP932 source", "BveTs Map 2.02:shift_jis\r\n0;\r\nDrawDistance.Change(500);\r\n100;\r\n# \x93\xFA\x96\x7B\r\n", "150", false},
-        {"empty encoding", "BveTs Map 2.02:\r\n0;\r\nDrawDistance.Change(500);\r\n100;\r\n", "150", false},
         {"empty insert", "BveTs Map 2.02:utf-8\n# retained\n", "25", true},
         {"single anchor insert before", "BveTs Map 2.02:utf-8\n100;\nDrawDistance.Change(600);\n", "25", true},
         {"decreasing insert EOF", "BveTs Map 2.02:utf-8\n200;\n100;\n", "50", true},
@@ -10914,14 +10809,6 @@ void untouched_object_key_contract() {
         size_t row = 0;
     };
     const std::vector<Case> cases{
-        {"Station.Put($station, 1, -5, 5);", "margin2", "8",
-         "Station.Put($station, 1, -5, 8);", 1},
-        {"Structure.Put0('pole' # key\n, 0,0,25);", "structureKey", "main1",
-         "Structure.Put0('main1' # key\n, 0,0,25);", 0},
-        {"Structure.Put0($s+'le',0,0,25);", "method", "Put",
-         "Structure.Put($s+'le',0,0,0,0,0,0,0,0,25);", 0},
-        {"Structure.PutBetween('pole', 0,'1');", "trackKey1", "'1'",
-         "Structure.PutBetween('pole', '1','1');", 4},
         {"Structure[$s+'le'].Put(0,1,2,3,0,0,0,0,25);", "x", "7",
          "Structure[$s+'le'].Put(0,7,2,3,0,0,0,0,25);", 0},
         {"Structure[$s+'le'].Put0(0,0,25);", "span", "30",
@@ -10930,18 +10817,6 @@ void untouched_object_key_contract() {
          "Structure[$s+'le'].Put(0,0,0,0,0,0,0,0,25);", 0},
         {"Structure[$s+'le'].PutBetween(0,'1',0);", "flag", "1",
          "Structure[$s+'le'].PutBetween(0,'1',1);", 4},
-        {"Structure['pole'].PutBetween(0, '1');", "trackKey1", "'1'",
-         "Structure['pole'].PutBetween('1', '1');", 4},
-        {"Structure['pole'].PutBetween(0, '1');", "flag", "1",
-         "Structure['pole'].PutBetween(0, '1',1);", 4},
-        {"sTructure[$s+'le'].pUt0( 0, 0, // span\n 25 );", "span", "30",
-         "sTructure[$s+'le'].pUt0( 0, 0, // span\n 30 );", 0},
-        {"Signal[$signal].Put(0, 0, 1 # x\n , 2);", "x", "7",
-         "Signal[$signal].Put(0, 0, 7 # x\n , 2);", 2},
-        {"Station[$station].Put(1, -5, # margin\n 5);", "margin2", "8",
-         "Station[$station].Put(1, -5, # margin\n 8);", 1},
-        {"Repeater[$repeat].Begin0(0,0, 25, // interval\n 25,'pole');", "interval", "30",
-         "Repeater[$repeat].Begin0(0,0, 25, // interval\n 30,'pole');", 3},
         {"Station[$station].Put(1,-5,5);", "margin2", "8",
          "Station[$station].Put(1,-5,8);", 1},
         {"Signal[$signal].Put(0,0,1,2);", "x", "7",
@@ -11079,11 +10954,10 @@ void untouched_object_key_contract() {
             check(kv_edit_apply_to_memory_typed(handle.value, &update.batch,
                                                &report, sizeof(report)) && report.ok,
                   "raw object-key reapply succeeds");
-            const bool committed = kv_edit_commit_typed(handle.value, &report, sizeof(report)) && report.ok;
-            const auto saved = read_disk();
-            check(committed && saved.find(expected) != std::string::npos &&
-                      saved.find(non_ascii) != std::string::npos &&
-                      (std::string_view(test.field) == "distance" || saved == expected_bytes),
+            check(kv_edit_commit_typed(handle.value, &report, sizeof(report)) && report.ok &&
+                      read_disk().find(expected) != std::string::npos &&
+                      read_disk().find(non_ascii) != std::string::npos &&
+                      (std::string_view(test.field) == "distance" || read_disk() == expected_bytes),
                   "raw object-key commit preserves expressions and encoding");
             if (cp932) {
                 std::ifstream input(fixture.map_path, std::ios::binary);

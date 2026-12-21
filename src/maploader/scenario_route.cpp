@@ -80,7 +80,7 @@ BveFileKind probe_bve_file_kind(const std::filesystem::path& path) {
         if (ascii_starts_with(lower, "bvets scenario")) return BveFileKind::Scenario;
         if (ascii_starts_with(lower, "bvets map")) return BveFileKind::Map;
         return BveFileKind::Unknown;
-    } catch (const SourceInputError&) {
+    } catch (...) {
         return BveFileKind::Unknown;
     }
 }
@@ -182,36 +182,50 @@ ScenarioDocument parse_scenario_loaded_document(const LoadedText& loaded) {
     ScenarioDocument document;
     document.root = loaded.root;
     document.source_hash = loaded.source_hash;
-    std::array<std::string_view, k_scenario_field_count> values{};
-    scan_scenario_fields(loaded.body, [&](size_t index, std::string_view value) {
-        const auto bit = 1u << index;
-        if (document.present_fields & bit) {
+    std::array<bool, k_scenario_field_count> seen{};
+    std::array<std::string, k_scenario_field_count> values;
+    auto set_field = [&](size_t index, const std::string& value, auto& target, auto parsed) {
+        if (seen[index] && values[index] != value) {
             KME_MAPLOADER_LOG_WARN(path_to_utf8(loaded.path.filename()) + " declares multiple " +
                                     k_scenario_fields[index].name + " entries; the last one wins.");
         }
+        target = std::move(parsed);
         values[index] = value;
-        document.present_fields |= bit;
-    });
-    for (size_t index = 0; index < values.size(); ++index) {
-        if (!(document.present_fields & (1u << index))) continue;
+        seen[index] = true;
+        document.present_fields |= (1u << static_cast<unsigned>(index));
+    };
+    scan_scenario_fields(loaded.body, [&](size_t index, std::string_view field_value) {
         const auto& field = k_scenario_fields[index];
+        const std::string value(field_value);
         if (field.document) {
-            document.*field.document = values[index];
-        } else if (index == k_scenario_vehicle_field && values[index].empty()) {
-            KME_MAPLOADER_LOG_WARN(path_to_utf8(loaded.path.filename()) +
-                                   " has an empty Vehicle entry; Route loading continues.");
+            set_field(index, value, document.*field.document, value);
+        } else if (index == k_scenario_route_field) {
+            set_field(index, value, document.routes, parse_weighted_path_terms(value, field.name));
         } else {
-            auto& paths = index == k_scenario_route_field ? document.routes : document.vehicles;
-            paths = parse_weighted_path_terms(std::string(values[index]), field.name);
+            set_field(index, value, document.vehicles,
+                      value.empty() ? std::vector<ScenarioPathWeight>{}
+                                    : parse_weighted_path_terms(value, field.name));
+            if (value.empty()) {
+                KME_MAPLOADER_LOG_WARN(path_to_utf8(loaded.path.filename()) +
+                                      " has an empty Vehicle entry; Route loading continues.");
+            }
         }
-    }
+    });
     return document;
 }
 
 struct ScenarioSourceText {
     LoadedText loaded;
     std::string text;
+    bool utf8_bom = false;
 };
+
+ScenarioSourceText load_scenario_source_text(const std::filesystem::path& path) {
+    ScenarioSourceText source;
+    source.loaded = load_header_text(path, "BveTs Scenario", 2.00, nullptr, true,
+                                     &source.text, &source.utf8_bom);
+    return source;
+}
 
 struct ScenarioFieldRange {
     bool present = false;
@@ -260,13 +274,6 @@ double serialized_scenario_weight(double weight) {
     return serialized;
 }
 
-void validate_scenario_text(const std::string& value, const char* field_name) {
-    if (trim_field_view(value) != value || value.find_first_of("\r\n#;\0", 0, 5) != std::string::npos) {
-        throw std::runtime_error(std::string("Scenario ") + field_name +
-                                 " contains reserved syntax or surrounding whitespace");
-    }
-}
-
 void validate_scenario_edit_path(const ScenarioEditPath& row, const char* field_name);
 
 std::string serialize_scenario_path_value(
@@ -290,11 +297,10 @@ std::string serialize_scenario_path_value(
 }
 
 void validate_scenario_edit_path(const ScenarioEditPath& row, const char* field_name) {
-    validate_scenario_text(row.path, field_name);
-    if (row.path.empty()) {
+    if (trim_field_copy(row.path).empty()) {
         throw std::runtime_error(std::string("Scenario ") + field_name + " path cannot be empty");
     }
-    if (row.path.find_first_of("|*") != std::string::npos) {
+    if (row.path.find_first_of("\r\n|") != std::string::npos || row.path.find('*') != std::string::npos) {
         throw std::runtime_error(std::string("Scenario ") + field_name + " path contains reserved syntax");
     }
     if (!std::isfinite(row.weight) || row.weight <= 0.0) {
@@ -364,18 +370,20 @@ void patch_scenario_path_value(const std::string& source_text,
 } // namespace
 
 ScenarioDocument load_scenario_document(const std::filesystem::path& scenario_path) {
-    return parse_scenario_loaded_document(
-        load_header_text(scenario_path, "BveTs Scenario", 2.00, nullptr, false));
+    // Validates the official "BveTs Scenario 2.00:<encoding>" header and
+    // decodes the body with the declared encoding (UTF-8 default, CP932 for
+    // shift_jis/sjis), mirroring map file loading.
+    const LoadedText loaded =
+        load_header_text(scenario_path, "BveTs Scenario", 2.00, nullptr, true);
+    return parse_scenario_loaded_document(loaded);
 }
 
 ScenarioDocument save_scenario_document(const std::filesystem::path& scenario_path,
                                         const ScenarioEditRequest& request) {
+    ScenarioSourceText source = load_scenario_source_text(scenario_path);
     if (request.expected_source_hash.empty()) {
         throw std::runtime_error("Scenario expected source hash is empty");
     }
-    ScenarioSourceText source;
-    source.loaded = load_header_text(scenario_path, "BveTs Scenario", 2.00, nullptr, false, &source.text);
-    source.loaded.source_encoding.require_writable(source.loaded.encoding, source.loaded.normalized_path);
     if (source.loaded.source_hash != request.expected_source_hash) {
         throw std::runtime_error("Scenario source file changed externally; reload before saving");
     }
@@ -391,7 +399,6 @@ ScenarioDocument save_scenario_document(const std::filesystem::path& scenario_pa
         std::string desired;
         if (field.edit) {
             desired = request.*field.edit;
-            validate_scenario_text(desired, field.name);
         } else {
             const auto& paths = i == k_scenario_route_field ? request.routes : request.vehicles;
             if (ranges[i].present) {
@@ -448,17 +455,14 @@ ScenarioDocument save_scenario_document(const std::filesystem::path& scenario_pa
             throw std::runtime_error("Scenario source patch ranges overlap");
         }
     }
-    std::string patched = std::move(source.text);
+    std::string patched = source.text;
     for (const ScenarioReplacement& replacement : replacements) {
         patched.replace(replacement.begin, replacement.end - replacement.begin, replacement.text);
     }
 
-    const std::string encoded = encode_text_for_writeback(
-        patched, source.loaded.encoding, source.loaded.source_encoding.has_bom);
-    source.loaded.body = patched.substr(source.loaded.body_offset);
-    const auto old_hash = std::move(source.loaded.source_hash);
-    source.loaded.source_hash = hex64(stable_hash64(encoded));
-    auto expected = parse_scenario_loaded_document(source.loaded);
+    LoadedText patched_loaded = source.loaded;
+    patched_loaded.body = patched.substr(source.loaded.body_offset);
+    const ScenarioDocument expected = parse_scenario_loaded_document(patched_loaded);
     if (expected.title != request.title || expected.route_title != request.route_title ||
         expected.vehicle_title != request.vehicle_title || expected.author != request.author ||
         expected.image != request.image || expected.comment != request.comment ||
@@ -470,10 +474,17 @@ ScenarioDocument save_scenario_document(const std::filesystem::path& scenario_pa
                             const std::vector<ScenarioEditPath>& desired,
                             const char* field) {
         for (size_t i = 0; i < actual.size(); ++i) {
+            const double serialized_weight = desired[i].has_explicit_weight
+                ? serialized_scenario_weight(desired[i].weight)
+                : desired[i].weight;
+            const auto weight_matches = [&](double expected_weight) {
+                return std::abs(actual[i].weight - expected_weight) <=
+                    std::max(1e-12, std::abs(expected_weight) * 1e-12);
+            };
             if (actual[i].path_text != desired[i].path ||
                 actual[i].has_explicit_weight != desired[i].has_explicit_weight ||
-                (actual[i].weight != desired[i].weight &&
-                 actual[i].weight != serialized_scenario_weight(desired[i].weight))) {
+                (!weight_matches(desired[i].weight) &&
+                 !weight_matches(serialized_weight))) {
                 throw std::runtime_error(std::string("Scenario save validation did not match ") + field);
             }
         }
@@ -481,10 +492,15 @@ ScenarioDocument save_scenario_document(const std::filesystem::path& scenario_pa
     compare_paths(expected.routes, request.routes, "Route candidates");
     compare_paths(expected.vehicles, request.vehicles, "Vehicle candidates");
 
-    if (expected.source_hash != old_hash) {
-        transactional_write_file(scenario_path, encoded, old_hash, expected.source_hash);
+    const std::string encoded = encode_text_for_writeback(
+        patched, source.loaded.encoding, source.utf8_bom);
+    const std::string new_hash = hex64(stable_hash64(encoded));
+    if (new_hash != source.loaded.source_hash) {
+        transactional_write_file(scenario_path, encoded, source.loaded.source_hash, new_hash);
     }
-    return expected;
+    ScenarioDocument result = load_scenario_document(scenario_path);
+    if (result.source_hash.empty()) result.source_hash = new_hash;
+    return result;
 }
 
 std::vector<ScenarioRouteCandidate> resolve_scenario_route_candidates(

@@ -4,7 +4,6 @@
  * Licensed under Apache License 2.0; see LICENSE and NOTICE.
  */
 
-#define WINVER 0x0A00
 #include "text_decoder.h"
 
 #include <limits>
@@ -63,41 +62,30 @@ std::string file_open_failure_message(const std::filesystem::path& path) {
 }
 
 std::string path_to_utf8(const std::filesystem::path& path) {
-    return wide_to_utf8(path.native());
+    return path.u8string();
 }
 
-static int conversion_length(size_t size) {
-    if (size > static_cast<size_t>(std::numeric_limits<int>::max())) {
-        throw std::length_error("Text exceeds the Win32 conversion limit");
+static int strict_utf8_wide_length(const std::string& utf8, const char* message) {
+    if (utf8.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
+        throw std::length_error(message);
     }
-    return static_cast<int>(size);
-}
-
-static int wide_length(const std::string& bytes, UINT page, const char* message) {
-    const int length = MultiByteToWideChar(page, MB_ERR_INVALID_CHARS, bytes.data(),
-                                           conversion_length(bytes.size()), nullptr, 0);
-    if (length) return length;
-    const DWORD error = GetLastError();
-    if (error == ERROR_NO_UNICODE_TRANSLATION) {
-        if (page == CP_UTF8) throw InvalidUtf8(message);
-        throw SourceInputError(message);
-    }
-    throw std::system_error(error, std::system_category(), message);
-}
-
-static std::wstring decode_wide(const std::string& bytes, UINT page, const char* message) {
-    if (bytes.empty()) return {};
-    const int length = wide_length(bytes, page, message);
-    std::wstring wide(length, L'\0');
-    if (!MultiByteToWideChar(page, MB_ERR_INVALID_CHARS, bytes.data(),
-                             static_cast<int>(bytes.size()), wide.data(), length)) {
-        throw std::system_error(GetLastError(), std::system_category(), message);
-    }
-    return wide;
+    const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+                                           static_cast<int>(utf8.size()), nullptr, 0);
+    if (length != 0) return length;
+    if (GetLastError() == ERROR_NO_UNICODE_TRANSLATION) throw InvalidUtf8(message);
+    throw std::runtime_error(message);
 }
 
 std::wstring utf8_path_to_wide(const std::string& utf8) {
-    return decode_wide(utf8, CP_UTF8, "UTF-8 path decode failed");
+    if (utf8.empty()) return {};
+    constexpr char message[] = "UTF-8 path decode failed";
+    const int length = strict_utf8_wide_length(utf8, message);
+    std::wstring wide(length, L'\0');
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+                             static_cast<int>(utf8.size()), wide.data(), length)) {
+        throw std::runtime_error(message);
+    }
+    return wide;
 }
 
 std::filesystem::path path_from_utf8(const std::string& utf8) {
@@ -116,7 +104,7 @@ std::string read_binary_file(const std::filesystem::path& path) {
     std::unique_ptr<FILE, decltype(&std::fclose)> input(
         _wfopen(path.c_str(), L"rb"), &std::fclose);
     if (!input) {
-        throw SourceInputError(file_open_failure_message(path));
+        throw std::runtime_error(file_open_failure_message(path));
     }
     std::string result;
     char buffer[8192];
@@ -125,7 +113,7 @@ std::string read_binary_file(const std::filesystem::path& path) {
         if (n > 0) result.append(buffer, n);
         if (n < sizeof(buffer)) {
             if (std::ferror(input.get())) {
-                throw SourceInputError("File read error: " + path_to_utf8(path));
+                throw std::runtime_error("File read error: " + path_to_utf8(path));
             }
             break;
         }
@@ -135,16 +123,32 @@ std::string read_binary_file(const std::filesystem::path& path) {
 
 std::string wide_to_utf8(const std::wstring& wide) {
     if (wide.empty()) return {};
-    const int size = conversion_length(wide.size());
-    const int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide.data(), size,
-                                          nullptr, 0, nullptr, nullptr);
-    if (!bytes) throw std::system_error(GetLastError(), std::system_category(), "UTF-16 conversion");
+    int bytes = WideCharToMultiByte(CP_UTF8, 0, wide.data(),
+                                    static_cast<int>(wide.size()),
+                                    nullptr, 0, nullptr, nullptr);
+    if (bytes <= 0) throw std::runtime_error("WideCharToMultiByte failed");
     std::string out(bytes, '\0');
-    if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide.data(), size,
-                             out.data(), bytes, nullptr, nullptr)) {
-        throw std::system_error(GetLastError(), std::system_category(), "UTF-16 conversion");
-    }
+    WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
+                        out.data(), bytes, nullptr, nullptr);
     return out;
+}
+
+std::string decode_codepage(const std::string& bytes, unsigned int codepage, bool strict) {
+    if (bytes.empty()) return {};
+    if (strict && codepage == CP_UTF8) {
+        strict_utf8_wide_length(bytes, "text decode failed");
+        return bytes;
+    }
+    int wide_len = MultiByteToWideChar(codepage, 0, bytes.data(),
+                                       static_cast<int>(bytes.size()),
+                                       nullptr, 0);
+    if (wide_len <= 0) {
+        throw std::runtime_error("text decode failed");
+    }
+    std::wstring wide(wide_len, L'\0');
+    MultiByteToWideChar(codepage, 0, bytes.data(), static_cast<int>(bytes.size()),
+                        wide.data(), wide_len);
+    return wide_to_utf8(wide);
 }
 
 void append_utf8_codepoint(std::string& out, char32_t cp) {
@@ -175,7 +179,7 @@ std::string decode_utf16(const std::string& bytes, bool little_endian) {
         }
     }
     if ((bytes.size() - start) % 2 != 0) {
-        throw SourceInputError("UTF-16 input has an incomplete trailing code unit");
+        throw std::runtime_error("UTF-16 input has an incomplete trailing code unit");
     }
     std::string out;
     out.reserve(bytes.size() - start);
@@ -187,7 +191,7 @@ std::string decode_utf16(const std::string& bytes, bool little_endian) {
             : static_cast<uint16_t>((a << 8) | b);
         if (unit >= 0xD800 && unit <= 0xDBFF) {
             if (i + 3 >= bytes.size()) {
-                throw SourceInputError("UTF-16 input ends with an unpaired high surrogate");
+                throw std::runtime_error("UTF-16 input ends with an unpaired high surrogate");
             }
             unsigned char c = static_cast<unsigned char>(bytes[i + 2]);
             unsigned char d = static_cast<unsigned char>(bytes[i + 3]);
@@ -200,24 +204,32 @@ std::string decode_utf16(const std::string& bytes, bool little_endian) {
                 i += 2;
                 continue;
             }
-            throw SourceInputError("UTF-16 input contains an unpaired high surrogate");
+            throw std::runtime_error("UTF-16 input contains an unpaired high surrogate");
         }
         if (unit >= 0xDC00 && unit <= 0xDFFF) {
-            throw SourceInputError("UTF-16 input contains an unpaired low surrogate");
+            throw std::runtime_error("UTF-16 input contains an unpaired low surrogate");
         }
         append_utf8_codepoint(out, unit);
     }
     return out;
 }
 
-std::string decode_text_bytes(const std::string& bytes, const std::string& encoding) {
-    if (encoding == "utf-16le") return decode_utf16(bytes, true);
-    if (encoding == "utf-16be") return decode_utf16(bytes, false);
-    if (encoding == "cp932") return wide_to_utf8(decode_wide(bytes, 932, "Invalid CP932 text"));
-    if (encoding != "utf-8") throw SourceInputError("Unsupported source encoding: " + encoding);
-    std::string text = has_utf8_bom(bytes) ? bytes.substr(3) : bytes;
-    if (!text.empty()) wide_length(text, CP_UTF8, "Invalid UTF-8 text");
+std::string ascii_lower_in_place(std::string text) {
+    for (char& ch : text) {
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
     return text;
+}
+
+std::string decode_text_bytes(const std::string& bytes, const std::string& encoding) {
+    const std::string lower = ascii_lower_in_place(encoding);
+    if (lower == "utf-16le") return decode_utf16(bytes, true);
+    if (lower == "utf-16be") return decode_utf16(bytes, false);
+    if (lower == "cp932" || lower == "shift_jis" || lower == "sjis") {
+        return decode_codepage(bytes, 932, false);
+    }
+    if (has_utf8_bom(bytes)) return decode_codepage(bytes.substr(3), 65001, true);
+    return decode_codepage(bytes, 65001, true);
 }
 
 std::string first_line_ascii(const std::string& bytes) {
@@ -264,14 +276,15 @@ std::string append_utf16_bytes(const std::wstring& wide, bool little_endian) {
 std::string encode_text_for_writeback(const std::string& utf8_text,
                                       const std::string& encoding,
                                       bool utf8_bom) {
-    if (encoding == "utf-8") {
+    const std::string lower = ascii_lower_in_place(encoding);
+    if (lower == "utf-8" || lower == "utf8" || lower.empty()) {
         return utf8_bom ? std::string("\xef\xbb\xbf") + utf8_text : utf8_text;
     }
 
-    std::wstring wide = decode_wide(utf8_text, CP_UTF8, "Invalid UTF-8 text");
-    if (encoding == "utf-16le") return append_utf16_bytes(wide, true);
-    if (encoding == "utf-16be") return append_utf16_bytes(wide, false);
-    if (encoding == "cp932") {
+    std::wstring wide = utf8_path_to_wide(utf8_text);
+    if (lower == "utf-16le") return append_utf16_bytes(wide, true);
+    if (lower == "utf-16be") return append_utf16_bytes(wide, false);
+    if (lower == "cp932" || lower == "shift_jis" || lower == "sjis") {
         if (wide.empty()) return {};
         BOOL used_default = FALSE;
         int bytes = WideCharToMultiByte(932, WC_NO_BEST_FIT_CHARS,
@@ -282,11 +295,10 @@ std::string encode_text_for_writeback(const std::string& utf8_text,
         }
         std::string out(bytes, '\0');
         used_default = FALSE;
-        if (!WideCharToMultiByte(932, WC_NO_BEST_FIT_CHARS, wide.data(),
-                                 static_cast<int>(wide.size()), out.data(), bytes, nullptr,
-                                 &used_default) || used_default) {
-            throw std::runtime_error("text cannot be represented as CP932");
-        }
+        WideCharToMultiByte(932, WC_NO_BEST_FIT_CHARS,
+                            wide.data(), static_cast<int>(wide.size()),
+                            out.data(), bytes, nullptr, &used_default);
+        if (used_default) throw std::runtime_error("text cannot be represented as CP932");
         return out;
     }
     throw std::runtime_error("unsupported source encoding for writeback: " + encoding);
