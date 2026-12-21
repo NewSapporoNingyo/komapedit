@@ -18,10 +18,10 @@ For day-to-day Map and Scenario queries, edits, and PNG exports, use the [CLI wo
 
 Run examples from the repository root and supply Map, Scenario, or fixture paths as positional arguments to the selected Debug command. `load-map` and `load-scenario` accept `--load-profile preview|edit` and default to `preview`. Set `--unit-distance` on commands that take a sampling interval. Debug Scenario commands with `--scenario-index` use a zero-based Route index. Diagnostics write their report to stdout by default. Add `--headless-output FILE` to write the report to a file.
 
-When the local SSER fixture is available, use its Scenario for a read-only smoke test.
+Replace `<MAP>` with the path to any BVE Map. Run this read-only smoke test.
 
 ```powershell
-.\build\kme-cli.exe debug load-scenario .\testmap\SSER\11A.txt --scenario-index 0 --headless-output .\build\cli-load-scenario.txt
+.\build\kme-cli.exe debug load-scenario <MAP> --scenario-index 0 --headless-output .\build\cli-load-scenario.txt
 $LASTEXITCODE
 Get-Content -Encoding utf8 -LiteralPath .\build\cli-load-scenario.txt
 ```
