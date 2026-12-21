@@ -1,6 +1,6 @@
 ---
 name: komapedit-doc-sync-validation
-description: Validate komapedit documentation after editing. Use for documentation-only diffs, five-language developer guide synchronization, README or AI guide parity, skill indexes, syntax and status tables, UTF-8 and line endings, ignored local documents, or links.
+description: Validate komapedit documentation after editing. Use for documentation-only diffs, five-language developer guide synchronization, README or AI guide parity, skill discovery and references, syntax and status tables, UTF-8 and line endings, ignored local documents, or links.
 ---
 
 # Komapedit Documentation Sync Validation
@@ -16,10 +16,10 @@ Use `komapedit-write-docs` to choose content ownership and establish facts. Use 
 ## Check content
 
 1. Map every changed behavior statement to current source, tests, or build scripts.
-2. Compare changed sections in `docs/dev.md` with each of the four translations listed in `AGENTS.md`. Check meaning, supported-status wording, command examples, and table row and column counts. Apply the same checks to the corresponding editions of other documents in scope.
+2. Compare changed sections across the editions listed in [document ownership](../komapedit-write-docs/SKILL.md#choose-the-document-owner). Check meaning, supported-status wording, command examples, and table row and column counts.
 3. Confirm `TODO.md` contains unfinished work only and completed items are archived in `docs/TODO_done.md`.
-4. Confirm `AGENTS.md` indexes detailed skills/memories instead of duplicating their volatile details.
-5. When skills changed, confirm each `SKILL.md` has valid frontmatter, referenced paths and sibling skill names exist, and matching `agents/openai.yaml` metadata is not contradicted by the workflow text.
+4. Check that `AGENTS.md` retains shared rules, skill discovery, and mandatory triggers. Trace any moved requirement to its owning skill or guide.
+5. Check each changed `SKILL.md` for a matching directory name, a description that identifies the task, valid paths and sibling skill names, and consistency with `agents/openai.yaml`. Check affected references in routing skills and all five AI guides.
 6. Reconcile source-map/module claims with the current tracked inventory and owning CMake source lists. Reconcile command names, arguments, and output expectations with current option parsing, dispatch, and usage text.
 
 ## Check project AI-asset migrations
@@ -28,7 +28,6 @@ Use `komapedit-write-docs` to choose content ownership and establish facts. Use 
 2. Do not copy a mixed global registry into tracked project memories. Check that each distilled conclusion is shareable and still agrees with current source, tests, or build scripts.
 3. Classify raw rollout summaries by normalized header `cwd`, not filename keywords. Compare same-name files and stop on a material conflict; verify copied bytes or an explicitly documented path-prefix-only equivalence.
 4. Confirm `.agents/memories/rollout-summaries/` is ignored and absent from the tracked diff, and check any required external cleanup request independently of Git status.
-5. Confirm the new or moved skill is synchronized across `AGENTS.md`, `.agents/memories/INDEX.md` when relevant, all five AI guides, and routing skills.
 
 ## Check files
 

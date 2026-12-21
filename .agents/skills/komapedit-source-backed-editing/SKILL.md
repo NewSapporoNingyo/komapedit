@@ -24,12 +24,16 @@ For map/list operations, trace parse → source identity → typed snapshot → 
 
 ## Preserve the map/list editing contract
 
-1. Prepare edits in the worker-owned replay session. Publish the candidate and the ledger together for the active document and revision. A successful transaction adds one undo step. Save waits for validation and starts a new history baseline after writing. Revert All clears drafts and history. Reload rereads disk after unsaved-change handling.
+1. Queue completed GUI edits serially in [map_edit_queue.cpp](../../../src/main_window/map_edit_queue.cpp). Prepare the candidate in the worker-owned replay session. Match both document generation and working-copy revision before publishing the candidate, ledger, and view updates together.
 2. Keep `sourceHash` as working-copy identity and `expectedSourceHash` as the disk-baseline concurrency guard across repeated Apply/Delete cycles.
-3. Preserve source file, Include stack, source span, raw argument text, evaluated values, parse order, stable edit ID, encoding, BOM, and line endings.
-4. Reject writes that cannot be represented in the original encoding. Do not silently convert files to UTF-8.
+3. Keep physical paths, Include stacks, `SourceSpan`, original statements and arguments, evaluated values, distance expressions, global parse order, and stable edit IDs in maploader records. Preserve comments, encoding, BOM, and line endings.
+4. Reject writes that cannot be represented in the original encoding.
 5. Fully reparse the patched source set and prove target semantics without changing non-target elements or final variable bindings unexpectedly. A valid edit may change the final current `distance`.
 6. Keep typed input views call-scoped and snapshot/report ownership within the documented DLL lifetime.
+
+Use the [typed edit API](../../../include/maploader.h) according to its write scope. Dry run validates. Memory Apply reparses the working copy for preview. Direct Apply writes to disk. Commit saves the validated working copy. Reset discards memory overrides when needed.
+
+Undo and Redo replay one transaction at a time. Toolbar Save and Ctrl+Shift+S wait for queued validation, commit, and establish a new baseline. Revert All restores the saved baseline and clears drafts and history. Reload confirms unsaved changes before rereading disk.
 
 ## Keep Scenario documents on their separate direct-save path
 
