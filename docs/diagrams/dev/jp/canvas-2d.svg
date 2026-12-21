@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="ja" viewBox="0 0 960 565" width="960" height="565" role="img" aria-labelledby="title desc">
+<title id="title">一つの線形から平面図と縦断面図へ</title>
+<desc id="desc">同じ線形を平面図と縦断面図に使います。平面図のマーカーから編集 ID をたどれます。</desc>
+<rect x="1" y="1" width="958" height="563" rx="18" fill="#FAFCFF" stroke="#CAD6E5" stroke-width="1.5"/>
+<rect x="27" y="21" width="52" height="34" rx="8" fill="#152B46" stroke="none" stroke-width="1.5"/>
+<text x="53" y="45" text-anchor="middle" fill="white" font-family="Arial, sans-serif" font-size="21" font-weight="700">06</text>
+<text x="95" y="47" text-anchor="start" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="26" font-weight="700">一つの線形から平面図と縦断面図へ</text>
+<path d="M28 73H932" fill="none" stroke="#D6DFEA" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="29" y="101" width="418" height="80" rx="12" fill="#EAF3FF" stroke="#9BBFEA" stroke-width="1.5"/>
+<g transform="translate(44 113)">
+<path d="M2 9L14 3L26 9L14 15Z M2 14L14 20L26 14M2 19L14 25L26 19" fill="none" stroke="#1757AA" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="82" y="134" text-anchor="start" fill="#1757AA" font-family="Arial, sans-serif" font-size="20" font-weight="700">MapModel</text>
+<text x="238" y="163" text-anchor="middle" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="400">読み込み済みの軌道点</text>
+<rect x="513" y="101" width="418" height="80" rx="12" fill="#FFF1DE" stroke="#E9B677" stroke-width="1.5"/>
+<g transform="translate(528 113)">
+<path d="M4 19L19 4L24 9L9 24L3 25Z M15 8L20 13M4 19L9 24M15 24H25" fill="none" stroke="#984308" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="566" y="134" text-anchor="start" fill="#984308" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="20" font-weight="700">線形プレビュー</text>
+<text x="722" y="163" text-anchor="middle" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="400">編集中は有効な下書きの形状を使用</text>
+<path d="M238 181 L238 206 L385 206 L385 219" fill="none" stroke="#1757AA" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M385 227l6 -12l-12 0Z" fill="#1757AA"/>
+<path d="M722 181 L722 206 L575 206 L575 219" fill="none" stroke="#984308" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 6"/>
+<path d="M575 227l6 -12l-12 0Z" fill="#984308"/>
+<rect x="258" y="227" width="444" height="46" rx="12" fill="#F1ECFF" stroke="#BDAAE8" stroke-width="1.5"/>
+<text x="480" y="257" text-anchor="middle" fill="#6440A3" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="20" font-weight="700">使用する軌道形状   /   Matrix</text>
+<path d="M385 273 L385 295 L238 295 L238 311" fill="none" stroke="#6440A3" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M238 319l6 -12l-12 0Z" fill="#6440A3"/>
+<path d="M575 273 L575 295 L722 295 L722 311" fill="none" stroke="#6440A3" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M722 319l6 -12l-12 0Z" fill="#6440A3"/>
+<rect x="29" y="319" width="418" height="152" rx="12" fill="#F1ECFF" stroke="#BDAAE8" stroke-width="1.5"/>
+<g transform="translate(44 331)">
+<path d="M2 23C14 23 7 4 24 4M6 26C19 26 12 9 26 9M5 19L10 22M10 10L16 14M18 3L20 10" fill="none" stroke="#6440A3" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="82" y="352" text-anchor="start" fill="#6440A3" font-family="Arial, sans-serif" font-size="20" font-weight="700">PlanData</text>
+<text x="238" y="381" text-anchor="middle" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="400">軌道とマーカーを平面に投影</text>
+<rect x="513" y="319" width="418" height="152" rx="12" fill="#F1ECFF" stroke="#BDAAE8" stroke-width="1.5"/>
+<g transform="translate(528 331)">
+<path d="M3 3V24H26M7 18L12 10L17 15L25 5" fill="none" stroke="#6440A3" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="566" y="352" text-anchor="start" fill="#6440A3" font-family="Arial, sans-serif" font-size="20" font-weight="700">ProfileData</text>
+<text x="722" y="381" text-anchor="middle" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="400">距離に対して標高をプロット</text>
+<path d="M65 447H142C220 447 210 402 295 402H410 M65 457H142C220 457 210 412 295 412H410" fill="none" stroke="#6440A3" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M83 443v18" fill="none" stroke="#6440A3" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M112 443v18" fill="none" stroke="#6440A3" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M346 398v18" fill="none" stroke="#6440A3" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M375 398v18" fill="none" stroke="#6440A3" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M549 398V454H893" fill="none" stroke="#91A2BC" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M550 447L660 433Q701 427 745 415L800 401L882 419" fill="none" stroke="#6440A3" stroke-width="3.3" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="224" cy="430" r="7" fill="#B6530E" stroke="white" stroke-width="2"/>
+<circle cx="745" cy="415" r="7" fill="#B6530E" stroke="white" stroke-width="2"/>
+<rect x="28" y="495" width="904" height="44" rx="9" fill="#FFF1DE" stroke="none" stroke-width="1.5"/>
+<text x="480" y="524" text-anchor="middle" fill="#984308" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="700">平面図のマーカー → ヒット判定 → edit_id → インスペクターで対象を開く</text>
+</svg>

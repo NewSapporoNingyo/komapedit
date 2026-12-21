@@ -11,10 +11,14 @@ komapedit는 BVE Trainsim 맵을 보고 편집하는 C++17 Windows 데스크톱 
 런타임 구성 요소는 세 가지입니다.
 
 - `maploader.dll`은 맵과 목록을 파싱하고 Include와 인코딩을 처리합니다. 기준 궤도와 다른 궤도의 선형을 생성하고 버전이 있는 타입 맵·편집 스냅샷을 관리합니다.
-- `model_loader.dll`은 Assimp로 구조물 메시, 재질, 텍스처를 읽고 C ABI로 데이터를 제공합니다.
+- `model_loader.dll`은 Assimp로 구조물 메시, 재질, 텍스처 경로를 읽고 C ABI로 데이터를 제공합니다.
 - `komapedit.exe`는 Win32/DirectX 11 GUI, 표, 2D 차트, 3D 미리 보기와 명령줄 편집을 제공합니다.
 
 콘솔 실행기 `kme-cli.exe`는 같은 디렉터리의 `komapedit.exe`에 `--cli`와 인수, 표준 스트림을 전달합니다. 본체가 끝날 때까지 기다린 후 종료 코드를 반환합니다.
+
+각 그림에서 실선 화살표는 주요 흐름을, 점선 화살표는 피드백, 선택 단계 또는 다른 경로를 나타냅니다.
+
+![kme-cli.exe가 komapedit.exe를 CLI 모드로 실행합니다. 본체는 맵과 모델용 DLL을 각각 호출합니다.](diagrams/dev/ko/runtime-architecture.svg)
 
 구현 동작은 소스와 사용자 매뉴얼을 기준으로 합니다. 미완료 작업은 [`TODO.md`](../TODO.md), 완료 작업은 [`TODO_done.md`](TODO_done.md)에 기록합니다.
 
@@ -125,6 +129,8 @@ SVG와 해당 PNG를 같은 커밋에 포함합니다. CMake는 PNG를 리소스
 
 ## 소스 구성
 
+![main_window가 maploader 데이터를 MapModel에 복사합니다. 세 보기에서 발생한 사용자 작업은 App이 처리합니다.](diagrams/dev/ko/source-modules.svg)
+
 | 영역 | 주요 파일과 역할 |
 | --- | --- |
 | 공개 맵 ABI | `include/maploader.h`, `include/maploader_snapshot.h`. API v15 및 맵 스냅샷 v10 함수, 고정 폭 POD 스냅샷, Scenario v2 스냅샷 및 v2 직접 저장 초안, 편집 배치, 보고서, 범위, 소유권, 버전과 구조체 크기 |
@@ -231,6 +237,8 @@ SVG와 해당 PNG를 같은 커밋에 포함합니다. CMake는 PNG를 리소스
 - Windows 리소스 컴파일과 C++에서 리소스 ID를 공유합니다. `IDI_KOMAPEDIT`는 `komapedit.rc`의 애플리케이션 아이콘을 식별합니다.
 
 ### maploader 상태, 파싱, 스냅샷
+
+![MapContext가 원본 위치와 파싱한 이벤트를 보관합니다. 스냅샷 빌더가 형식화된 행과 선로 형상을 제공합니다.](diagrams/dev/ko/maploader.svg)
 
 #### `src/maploader/maploader_internal.h`
 
@@ -362,6 +370,8 @@ Map 식은 `as_number()`로 피연산자를 변환합니다. 숫자 편집 필�
 
 ### 모델 불러오기
 
+![Assimp가 텍스처 경로를 제공합니다. 본체는 모델을 복사하고 DLL 데이터를 해제한 뒤 WIC로 텍스처를 디코딩합니다.](diagrams/dev/ko/model-loading.svg)
+
 #### `src/model_loader/model_loader.cpp`
 
 - 경로·확장자 도우미는 Assimp 형식 힌트를 정규화합니다. `copy_c_string()`은 재질 텍스처 경로의 ABI 문자열을 할당합니다. `resolved_texture_path()`는 모델 기준 텍스처를 UTF-8 경로로 해석합니다.
@@ -370,6 +380,8 @@ Map 식은 `as_number()`로 피연산자를 변환합니다. 숫자 편집 필�
 - `ml_api_version()`은 v2를 반환합니다. `ml_load_model()`은 출력을 초기화하고 예외를 처리하며 `MlMeshData`를 채웁니다. `ml_free_model()`은 공개 해제 진입점이고 `ml_get_last_error()`는 스레드 로컬 진단을 반환합니다.
 
 ### 기본 창 상태, 불러오기, 편집
+
+![백그라운드에서 불러오기와 편집 결과를 준비합니다. App이 유효한 결과를 반영하고 새 초안을 대기열로 보냅니다.](diagrams/dev/ko/application-state.svg)
 
 #### `src/main_window/kme.h`
 
@@ -441,6 +453,8 @@ Map 식은 `as_number()`로 피연산자를 변환합니다. 숫자 편집 필�
 
 ### 2D 보기와 차트
 
+![현재 선형으로 평면도와 종단면도를 그립니다. 평면도 표식을 선택하면 원본 편집 ID를 찾을 수 있습니다.](diagrams/dev/ko/canvas-2d.svg)
+
 #### `src/canvas2d/canvas2D.cpp`
 
 - `nearest_own_index()`, `track_info_at()`, `speed_at()`, `build_plan_curve_sections()`는 측정과 오버레이에 사용할 값을 샘플링합니다. `current_plan_data()`는 기준 궤도 표본, 역, 제한 속도와 마커를 선형과 표시 상태에 따라 캐시합니다. `fit_plan_view()`는 캐시된 범위에 표시 중인 다른 궤도와 반복 구조물의 끝점 및 블록 모서리를 합칩니다. 합친 범위의 긴 변 길이의 5%만큼 네 방향에 여백을 둡니다. 종단면 데이터도 생성과 조회를 나눕니다.
@@ -487,6 +501,8 @@ Map 식은 `as_number()`로 피연산자를 변환합니다. 숫자 편집 필�
 - `render_radius_plot()`은 거리와 곡선 반경을 그리고 좌·우 곡선을 구분하며 완화 구간 마커 연결을 재사용합니다. `render_plots()`는 현재 2D 모드에 창 공간을 배정하고 캐시한 `ProfileData`를 공유합니다.
 
 ### 3D 렌더링과 장면 구성
+
+![선로 경로에 인스턴스를 배치합니다. 작업 스레드가 모델을 준비하고 메인 스레드가 리소스를 업로드해 그립니다.](diagrams/dev/ko/canvas-3d.svg)
 
 #### 3D 미리 보기 모듈
 
@@ -549,6 +565,8 @@ Map 식은 `as_number()`로 피연산자를 변환합니다. 숫자 편집 필�
 ### 데이터 표와 보기 사이 탐색
 
 다음 파일은 `src/table/`에 있으며 CMake에서 각각 컴파일합니다. `App`이 `TableUiCache`를 소유합니다. `datatable_cache.cpp`가 로컬에서 캐시를 만들어 이동으로 반영하고, `table_navigation.cpp`가 무효화 후 상태 초기화와 보기 사이 탐색을 처리합니다.
+
+![Structure 행에서 평면도 표식과 3D 객체를 찾고 반대로 표의 행을 선택할 수 있습니다. 원본 편집에는 edit_id를 사용합니다.](diagrams/dev/ko/table-navigation.svg)
 
 | 모듈 | 역할 |
 | --- | --- |
@@ -634,6 +652,10 @@ App / MapModel
 
 `MapContext`가 파서와 스냅샷 저장소를 소유합니다. GUI는 필요한 데이터를 `MapModel`에 복사합니다. 캔버스는 리비전별 파생 캐시를 관리합니다. DLL에서 반환한 독립 문자열과 모델 배열은 해당 DLL의 대응 해제 함수로 해제합니다.
 
+GUI는 먼저 맵 미리 보기를 불러옵니다. 편집이 활성화되어 있고 편집 메타데이터가 없으면 맵을 다시 불러옵니다. 결과가 현재 미리 보기와 일치할 때만 원본 위치 정보를 병합합니다.
+
+![GUI가 빌린 스냅샷을 미리 보기용으로 복사합니다. 원본, 행 수, 이벤트가 일치할 때만 편집 메타데이터를 병합합니다.](diagrams/dev/ko/map-loading-flow.svg)
+
 ## 핵심 개발 규칙
 
 ### C++와 ABI
@@ -657,6 +679,8 @@ AI 코딩 도구로 BVE 맵·목록·시나리오의 읽기, 검증, 타입 표�
 
 #### 시나리오
 
+![Route를 사용할 수 없어도 시나리오를 편집할 수 있습니다. 맵 불러오기와 시나리오 저장은 별도 경로로 처리합니다.](diagrams/dev/ko/scenario-flow.svg)
+
 `scenario_route.cpp/.h`는 다음 작업을 관리합니다.
 
 - **읽기와 미리 보기**에서 파일 종류를 판별하고 `BveTs Scenario 2.00` 헤더를 검증하고 선언된 인코딩으로 읽습니다. `#`/`;` 주석을 처리하며 공식 필드 여덟 개마다 마지막 값을 보존합니다. 상대 경로, 가중치, 원본 해시와 필드 존재 비트도 보존합니다. Route 필드나 대상 파일이 빠진 시나리오도 스냅샷으로 미리 볼 수 있습니다.
@@ -673,6 +697,8 @@ AI 코딩 도구로 BVE 맵·목록·시나리오의 읽기, 검증, 타입 표�
 루트 맵과 Include를 병합한 뒤 조명 종류마다 구문이 유효한 선언을 하나만 유지할 수 있습니다. 중복되면 해당 종류의 충돌 행을 모두 무효화하고 모든 물리 위치를 영어 경고로 표시합니다. Ambient/Diffuse RGB 값은 `[0, 1]` 범위이며 Direction의 거리는 `0`이어야 합니다. 유효한 행은 스냅샷에 포함합니다. 수정은 바꾸지 않은 인수 식을 보존하고 전체 의미 검증을 거칩니다.
 
 ### 편집 모델
+
+![적용, 실행 취소, 다시 실행은 편집 기록을 재생합니다. GUI가 유효한 최신 후보를 메모리에 반영하고 저장 시 디스크에 씁니다.](diagrams/dev/ko/editing-flow.svg)
 
 maploader가 원본과 편집 식별 정보를 소유합니다. GUI는 완성된 초안을 타입이 지정된 원장 변경으로 제출합니다. API v15에서 `kv_edit_replay_create()`, `kv_edit_replay_prepare_typed()`, `kv_edit_replay_free()`를 추가했습니다. 재생 세션은 디스크 해시, 안정적인 식별 정보, 선형 설정과 난수 시드를 기록합니다. 작업 스레드가 재생 세션을 소유하고 독립적인 후보 핸들을 준비합니다. 후보는 `kv_free()`로 해제하고 다음 후보를 준비하기 전에 빌린 보고서를 복사합니다.
 

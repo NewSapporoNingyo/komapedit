@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="zh-Hans" viewBox="0 0 960 528" width="960" height="528" role="img" aria-labelledby="title desc">
+<title id="title">运行时架构</title>
+<desc id="desc">kme-cli.exe 以命令行模式启动 komapedit.exe。主程序分别调用地图和模型 DLL。</desc>
+<rect x="1" y="1" width="958" height="526" rx="18" fill="#FAFCFF" stroke="#CAD6E5" stroke-width="1.5"/>
+<rect x="27" y="21" width="52" height="34" rx="8" fill="#152B46" stroke="none" stroke-width="1.5"/>
+<text x="53" y="45" text-anchor="middle" fill="white" font-family="Arial, sans-serif" font-size="21" font-weight="700">01</text>
+<text x="95" y="47" text-anchor="start" fill="#152B46" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="26" font-weight="700">运行时架构</text>
+<path d="M28 73H932" fill="none" stroke="#D6DFEA" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="314" y="98" width="618" height="215" rx="15" fill="#FFFFFF" stroke="#9BBFEA" stroke-width="1.5"/>
+<text x="331" y="126" text-anchor="start" fill="#1757AA" font-family="Arial, sans-serif" font-size="18" font-weight="700">komapedit.exe</text>
+<rect x="29" y="171" width="230" height="80" rx="12" fill="#EDF1F6" stroke="#BECBDC" stroke-width="1.5"/>
+<g transform="translate(44 183)">
+<path d="M3 5H25V23H3Z M7 10L11 14L7 18M14 18H20" fill="none" stroke="#43556F" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="82" y="204" text-anchor="start" fill="#43556F" font-family="Arial, sans-serif" font-size="20" font-weight="700">kme-cli.exe</text>
+<text x="144" y="233" text-anchor="middle" fill="#152B46" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="18" font-weight="400">控制台启动器</text>
+<path d="M259 211 L326 211" fill="none" stroke="#1757AA" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M334 211l-12 -6l0 12Z" fill="#1757AA"/>
+<text x="296" y="195" text-anchor="middle" fill="#1757AA" font-family="Arial, sans-serif" font-size="17" font-weight="700">--cli</text>
+<rect x="334" y="151" width="250" height="106" rx="12" fill="#EAF3FF" stroke="#9BBFEA" stroke-width="1.5"/>
+<g transform="translate(349 163)">
+<path d="M3 5H25V23H3Z M7 10L11 14L7 18M14 18H20" fill="none" stroke="#1757AA" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="387" y="184" text-anchor="start" fill="#1757AA" font-family="Arial, sans-serif" font-size="20" font-weight="700">CLI</text>
+<text x="459" y="213" text-anchor="middle" fill="#152B46" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="18" font-weight="400">命令与会话</text>
+<text x="459" y="239" text-anchor="middle" fill="#152B46" font-family="Arial, sans-serif" font-size="18" font-weight="400">stdin / stdout / stderr</text>
+<rect x="612" y="151" width="300" height="106" rx="12" fill="#EAF3FF" stroke="#9BBFEA" stroke-width="1.5"/>
+<g transform="translate(627 163)">
+<path d="M2 4H26V24H2Z M2 10H26M6 7H7M11 7H12M10 10V24" fill="none" stroke="#1757AA" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="665" y="184" text-anchor="start" fill="#1757AA" font-family="Arial, sans-serif" font-size="20" font-weight="700">GUI</text>
+<text x="762" y="213" text-anchor="middle" fill="#152B46" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="18" font-weight="400">Win32 · ImGui · ImPlot</text>
+<text x="762" y="239" text-anchor="middle" fill="#152B46" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="18" font-weight="400">DirectX 11 · WIC</text>
+<text x="619" y="291" text-anchor="middle" fill="#1757AA" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="17" font-weight="700">main()   /   --cli → CLI   ·   默认 → GUI</text>
+<path d="M405 313 L405 349 L245 349 L245 378" fill="none" stroke="#006C61" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M245 386l6 -12l-12 0Z" fill="#006C61"/>
+<path d="M762 313 L762 378" fill="none" stroke="#6440A3" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M762 386l6 -12l-12 0Z" fill="#6440A3"/>
+<text x="211" y="336" text-anchor="middle" fill="#006C61" font-family="Arial, sans-serif" font-size="17" font-weight="700">kv_*   /   C ABI</text>
+<text x="652" y="357" text-anchor="middle" fill="#6440A3" font-family="Arial, sans-serif" font-size="17" font-weight="700">ml_*   /   C ABI</text>
+<rect x="29" y="386" width="432" height="106" rx="12" fill="#E2F6F0" stroke="#80C9BB" stroke-width="1.5"/>
+<g transform="translate(44 398)">
+<path d="M3 6L10 3L18 6L25 3V22L18 25L10 22L3 25Z M10 3V22M18 6V25" fill="none" stroke="#006C61" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="82" y="419" text-anchor="start" fill="#006C61" font-family="Arial, sans-serif" font-size="20" font-weight="700">maploader.dll</text>
+<text x="245" y="448" text-anchor="middle" fill="#152B46" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="18" font-weight="400">解析地图和列表，生成轨道几何</text>
+<text x="245" y="474" text-anchor="middle" fill="#152B46" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="18" font-weight="400">提供类型化快照，校验并保存编辑</text>
+<rect x="499" y="386" width="432" height="106" rx="12" fill="#F1ECFF" stroke="#BDAAE8" stroke-width="1.5"/>
+<g transform="translate(514 398)">
+<path d="M3 8L14 2L25 8V20L14 26L3 20Z M3 8L14 14L25 8M14 14V26M9 5L20 11" fill="none" stroke="#6440A3" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="552" y="419" text-anchor="start" fill="#6440A3" font-family="Arial, sans-serif" font-size="20" font-weight="700">model_loader.dll</text>
+<text x="715" y="448" text-anchor="middle" fill="#152B46" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="18" font-weight="400">通过 Assimp 导入 Structure 模型</text>
+<text x="715" y="474" text-anchor="middle" fill="#152B46" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="18" font-weight="400">网格、材质和纹理路径</text>
+</svg>

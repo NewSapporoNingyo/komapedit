@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="zh-Hans" viewBox="0 0 960 599" width="960" height="599" role="img" aria-labelledby="title desc">
+<title id="title">Scenario 预览、线路选择与保存</title>
+<desc id="desc">Route 不可用时仍能编辑 Scenario。Map 加载与 Scenario 保存各有独立路径。</desc>
+<rect x="1" y="1" width="958" height="597" rx="18" fill="#FAFCFF" stroke="#CAD6E5" stroke-width="1.5"/>
+<rect x="27" y="21" width="52" height="34" rx="8" fill="#152B46" stroke="none" stroke-width="1.5"/>
+<text x="53" y="45" text-anchor="middle" fill="white" font-family="Arial, sans-serif" font-size="21" font-weight="700">10</text>
+<text x="95" y="47" text-anchor="start" fill="#152B46" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="26" font-weight="700">Scenario 预览、线路选择与保存</text>
+<path d="M28 73H932" fill="none" stroke="#D6DFEA" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="29" y="100" width="410" height="80" rx="12" fill="#E2F6F0" stroke="#80C9BB" stroke-width="1.5"/>
+<g transform="translate(44 112)">
+<path d="M5 2H17L23 8V26H5Z M17 2V8H23M9 13H18M9 18H18M9 22H15" fill="none" stroke="#006C61" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="82" y="133" text-anchor="start" fill="#006C61" font-family="Arial, sans-serif" font-size="20" font-weight="700">KvScenarioSnapshot</text>
+<text x="234" y="162" text-anchor="middle" fill="#152B46" font-family="Arial, sans-serif" font-size="18" font-weight="400">kv_load_scenario_snapshot()</text>
+<rect x="521" y="100" width="410" height="80" rx="12" fill="#EAF3FF" stroke="#9BBFEA" stroke-width="1.5"/>
+<g transform="translate(536 112)">
+<path d="M2 14Q14 -4 26 14Q14 32 2 14Z M18 14A4 4 0 1 1 10 14A4 4 0 1 1 18 14" fill="none" stroke="#1757AA" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="574" y="133" text-anchor="start" fill="#1757AA" font-family="Arial, sans-serif" font-size="20" font-weight="700">ScenarioPreview</text>
+<text x="726" y="162" text-anchor="middle" fill="#152B46" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="18" font-weight="400">复制字段后释放快照</text>
+<path d="M439 140 L513 140" fill="none" stroke="#006C61" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M521 140l-12 -6l0 12Z" fill="#006C61"/>
+<path d="M564 180 L564 205 L262 205 L262 229" fill="none" stroke="#1757AA" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M262 237l6 -12l-12 0Z" fill="#1757AA"/>
+<path d="M743 180 L743 229" fill="none" stroke="#984308" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M743 237l6 -12l-12 0Z" fill="#984308"/>
+<rect x="29" y="237" width="466" height="106" rx="12" fill="#EAF3FF" stroke="#9BBFEA" stroke-width="1.5"/>
+<g transform="translate(44 249)">
+<path d="M6 8V20M6 17Q22 17 22 8M9 5A3 3 0 1 1 3 5A3 3 0 1 1 9 5M9 23A3 3 0 1 1 3 23A3 3 0 1 1 9 23M25 5A3 3 0 1 1 19 5A3 3 0 1 1 25 5" fill="none" stroke="#1757AA" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="82" y="270" text-anchor="start" fill="#1757AA" font-family="Arial, sans-serif" font-size="20" font-weight="700">Route</text>
+<text x="262" y="299" text-anchor="middle" fill="#152B46" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="18" font-weight="400">以 Scenario 所在目录为基准解析路径</text>
+<text x="262" y="325" text-anchor="middle" fill="#152B46" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="18" font-weight="400">单个 → 直接打开    /    多个 → 选择</text>
+<rect x="555" y="237" width="376" height="106" rx="12" fill="#FFF1DE" stroke="#E9B677" stroke-width="1.5"/>
+<g transform="translate(570 249)">
+<path d="M4 19L19 4L24 9L9 24L3 25Z M15 8L20 13M4 19L9 24M15 24H25" fill="none" stroke="#984308" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="608" y="270" text-anchor="start" fill="#984308" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="20" font-weight="700">Scenario 草稿</text>
+<text x="743" y="299" text-anchor="middle" fill="#152B46" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="18" font-weight="400">修改预览字段</text>
+<text x="743" y="325" text-anchor="middle" fill="#152B46" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="18" font-weight="400">与上次保存的基线比较</text>
+<path d="M136 343 L136 402" fill="none" stroke="#1757AA" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M136 410l6 -12l-12 0Z" fill="#1757AA"/>
+<path d="M388 343 L388 402" fill="none" stroke="#43556F" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 6"/>
+<path d="M388 410l6 -12l-12 0Z" fill="#43556F"/>
+<path d="M743 343 L743 402" fill="none" stroke="#984308" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M743 410l6 -12l-12 0Z" fill="#984308"/>
+<text x="85" y="385" text-anchor="middle" fill="#1757AA" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="17" font-weight="700">路径有效</text>
+<text x="483" y="385" text-anchor="middle" fill="#43556F" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="17" font-weight="700">缺少线路或文件</text>
+<text x="828" y="385" text-anchor="middle" fill="#984308" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="17" font-weight="700">保存</text>
+<rect x="29" y="410" width="214" height="80" rx="12" fill="#EAF3FF" stroke="#9BBFEA" stroke-width="1.5"/>
+<g transform="translate(44 422)">
+<path d="M3 6L10 3L18 6L25 3V22L18 25L10 22L3 25Z M10 3V22M18 6V25" fill="none" stroke="#1757AA" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="82" y="443" text-anchor="start" fill="#1757AA" font-family="Arial, sans-serif" font-size="20" font-weight="700">Map</text>
+<text x="136" y="472" text-anchor="middle" fill="#152B46" font-family="Arial, sans-serif" font-size="18" font-weight="400">begin_map_load()</text>
+<rect x="281" y="410" width="214" height="80" rx="12" fill="#EDF1F6" stroke="#BECBDC" stroke-width="1.5"/>
+<g transform="translate(296 422)">
+<path d="M2 14Q14 -4 26 14Q14 32 2 14Z M18 14A4 4 0 1 1 10 14A4 4 0 1 1 18 14" fill="none" stroke="#43556F" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="334" y="443" text-anchor="start" fill="#43556F" font-family="Arial, sans-serif" font-size="20" font-weight="700">Scenario</text>
+<text x="388" y="472" text-anchor="middle" fill="#152B46" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="18" font-weight="400">保留预览</text>
+<rect x="555" y="410" width="376" height="80" rx="12" fill="#FFF1DE" stroke="#E9B677" stroke-width="1.5"/>
+<g transform="translate(570 422)">
+<path d="M3 3H20L25 8V25H3Z M9 3V11H19V3M8 25V16H20V25" fill="none" stroke="#984308" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="608" y="443" text-anchor="start" fill="#984308" font-family="Arial, sans-serif" font-size="20" font-weight="700">kv_save_scenario_document</text>
+<text x="743" y="472" text-anchor="middle" fill="#152B46" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="18" font-weight="400">单独写入 Scenario 文件</text>
+<rect x="28" y="525" width="904" height="44" rx="9" fill="#FFF1DE" stroke="none" stroke-width="1.5"/>
+<text x="480" y="554" text-anchor="middle" fill="#984308" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="18" font-weight="700">若刚保存 Map 且 Route 路径有变，本次暂缓保存 Scenario。</text>
+</svg>

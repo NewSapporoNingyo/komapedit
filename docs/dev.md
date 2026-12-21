@@ -11,10 +11,14 @@ komapedit is a Windows desktop application written in C++17 for viewing and edit
 The application has three runtime components:
 
 - `maploader.dll`: parses maps and lists, handles Include and encodings, generates own-track and other-track geometry, and owns versioned typed map/edit snapshots.
-- `model_loader.dll`: reads Structure meshes, materials, and textures through Assimp and exposes the data through a C ABI.
+- `model_loader.dll`: reads Structure meshes, materials, and texture paths through Assimp and exposes the data through a C ABI.
 - `komapedit.exe` provides the Win32/DirectX 11 GUI, tables, 2D plots, 3D previews, and command-line editing workflows.
 
 The console launcher `kme-cli.exe` starts the adjacent `komapedit.exe` with `--cli`, forwards its arguments and standard streams, waits for the process, and returns its exit code.
+
+In these diagrams, solid arrows trace the main flow. Dashed arrows show feedback, optional steps or alternative paths.
+
+![kme-cli.exe starts komapedit.exe in CLI mode. The EXE calls separate map and model DLLs.](diagrams/dev/en/runtime-architecture.svg)
 
 Implemented behavior is defined by the source and user guide. Pending work is listed in [`TODO.md`](../TODO.md), and completed work in [`TODO_done.md`](TODO_done.md).
 
@@ -125,6 +129,8 @@ The New File and New Map Element wizards use the shared `Apply` and `Close` icon
 
 ## Source map
 
+![main_window copies maploader data into MapModel for three views. User actions return to App.](diagrams/dev/en/source-modules.svg)
+
 | Area | Main files and responsibilities |
 | --- | --- |
 | Public map ABI | `include/maploader.h`, `include/maploader_snapshot.h`: API v15 / map snapshot v10 functions, fixed-width POD snapshots, Scenario v2 snapshots and v2 direct-save drafts, edit batches, reports, spans, ownership, versions, and structure sizes |
@@ -231,6 +237,8 @@ This section describes the main responsibilities of files in `include/` and `src
 - Windows resource compilation and C++ share resource IDs; `IDI_KOMAPEDIT` identifies the application icon in `komapedit.rc`.
 
 ### maploader state, parsing, and snapshots
+
+![MapContext keeps source locations alongside parsed events. The snapshot builder exposes typed rows and geometry.](diagrams/dev/en/maploader.svg)
 
 #### `src/maploader/maploader_internal.h`
 
@@ -362,6 +370,8 @@ The production GUI enables the background edit queue after constructing `App`. I
 
 ### Model loading
 
+![Assimp supplies texture paths. The EXE copies the model, frees DLL data and uses WIC to decode texture files for D3D11.](diagrams/dev/en/model-loading.svg)
+
 #### `src/model_loader/model_loader.cpp`
 
 - Path/extension helpers normalize Assimp format hints; `copy_c_string()` allocates ABI strings for material texture paths; `resolved_texture_path()` resolves model-relative textures into UTF-8 paths.
@@ -370,6 +380,8 @@ The production GUI enables the background edit queue after constructing `App`. I
 - `ml_api_version()` returns v2; `ml_load_model()` clears output, catches exceptions, and fills `MlMeshData`; `ml_free_model()` is the public release entry point; `ml_get_last_error()` returns thread-local diagnostics.
 
 ### Main-window state, loading, and editing
+
+![Background tasks prepare load and edit results. App publishes current results and sends new drafts back through the queue.](diagrams/dev/en/application-state.svg)
 
 #### `src/main_window/kme.h`
 
@@ -441,6 +453,8 @@ The production GUI enables the background edit queue after constructing `App`. I
 
 ### 2D views and plots
 
+![The active alignment feeds the plan and profile. Hit testing connects a plan marker to its source edit ID.](diagrams/dev/en/canvas-2d.svg)
+
 #### `src/canvas2d/canvas2D.cpp`
 
 - **Queries and view data:** `nearest_own_index()`, `track_info_at()`, `speed_at()`, and `build_plan_curve_sections()` sample values for measurements and overlays. `current_plan_data()` caches own-track samples, stations, speed limits, and markers by their geometry and visibility inputs. `fit_plan_view()` combines the cached bounds with visible other tracks and Repeater endpoints and block corners. Each side receives padding equal to 5% of the longest combined edge. Profile data uses the same build/current split.
@@ -487,6 +501,8 @@ The production GUI enables the background edit queue after constructing `App`. I
 - `render_radius_plot()` draws distance/curve radius, separates left and right curves, and reuses transition-marker linkage. `render_plots()` allocates window space for the current 2D mode and shares cached `ProfileData`.
 
 ### 3D rendering and scene construction
+
+![Track paths place instances. Workers prepare CPU models and the main thread uploads resources before drawing.](diagrams/dev/en/canvas-3d.svg)
 
 #### 3D preview modules
 
@@ -549,6 +565,8 @@ The scene pixel shader uses camera-space depth (projection `w`) to calculate exp
 ### Data tables and cross-view navigation
 
 The following files are under `src/table/` and compiled separately by CMake. `App` owns `TableUiCache`; `datatable_cache.cpp` builds it locally and publishes it by move, while `table_navigation.cpp` resets state after invalidation and handles cross-view navigation.
+
+![A Structure row locates a plan marker or a 3D object. The return action selects the table row. Source edits use edit_id.](diagrams/dev/en/table-navigation.svg)
 
 | Module | Responsibility |
 | --- | --- |
@@ -634,6 +652,10 @@ App / MapModel
 
 `MapContext` owns parser and snapshot storage; the GUI copies the data it needs into `MapModel`. Canvases manage derived caches by revision. Standalone strings and model arrays returned by a DLL are freed by that DLL's matching free functions.
 
+The GUI first loads a preview. If editing is enabled and the map still lacks edit metadata, it loads the map again and checks the result against the preview before merging source bindings.
+
+![The GUI copies the borrowed snapshot for preview. Edit metadata is merged only if sources, rows and events still match.](diagrams/dev/en/map-loading-flow.svg)
+
 ## Core engineering rules
 
 ### C++ and ABI
@@ -657,6 +679,8 @@ When AI coding tools change BVE map, list, or Scenario reading, validation, type
 
 #### Scenario
 
+![A Scenario preview stays editable if a Route is unavailable. Map loading and Scenario saving follow separate paths.](diagrams/dev/en/scenario-flow.svg)
+
 `scenario_route.cpp/.h` manages these workflows:
 
 - **Read and preview:** Detect the file type, validate the `BveTs Scenario 2.00` header, decode the declared encoding, process `#`/`;` comments, and retain the last occurrence of each of the eight official fields, relative paths, weights, source hash, and field-presence bits. Snapshots can preview Scenarios with a missing Route field or missing target files.
@@ -673,6 +697,8 @@ When AI coding tools change BVE map, list, or Scenario reading, validation, type
 After merging the root map and Includes, each lighting type can retain at most one syntactically valid declaration. Duplicates invalidate all conflicting rows of that type and produce English warnings with every physical location. Ambient/Diffuse RGB values are limited to `[0, 1]`, and Direction requires distance `0`. Valid rows enter the snapshot; updates preserve unchanged argument expressions and undergo full semantic validation.
 
 ### Editing model
+
+![Apply, Undo and Redo replay the ledger. The GUI publishes valid current candidates in memory. Save commits the working copy to disk.](diagrams/dev/en/editing-flow.svg)
 
 maploader owns sources and edit identity. The GUI submits completed drafts as typed ledger changes. API v15 adds `kv_edit_replay_create()`, `kv_edit_replay_prepare_typed()`, and `kv_edit_replay_free()`. A replay captures the disk hashes, stable identities, geometry settings, and random seed. The worker owns the replay while preparing an independent candidate. Free each candidate with `kv_free()` and copy the borrowed report before preparing another candidate.
 

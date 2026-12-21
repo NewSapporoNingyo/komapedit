@@ -11,10 +11,14 @@ komapedit は、BVE Trainsim マップを表示・編集する、C++17 製の Wi
 実行時の構成は次の 3 コンポーネントです。
 
 - `maploader.dll`：マップとリストの解析、Include と文字コードの処理、自軌道・他軌道の形状生成、バージョン付きの型付きマップ・編集スナップショットの管理。
-- `model_loader.dll`：Assimp によるストラクチャーのメッシュ・マテリアル・テクスチャの読み込みと、C ABI によるデータの提供。
+- `model_loader.dll`：Assimp によるストラクチャーのメッシュ・マテリアル・テクスチャパスの読み込みと、C ABI によるデータの提供。
 - `komapedit.exe` は Win32/DirectX 11 の GUI、テーブル、2D グラフ、3D プレビュー、コマンドラインからの編集を提供します。
 
 コンソールランチャー `kme-cli.exe` は同じディレクトリーの `komapedit.exe` を `--cli` 付きで起動し、引数と標準ストリームを渡します。本体の終了を待ち、終了コードを返します。
+
+各図の実線の矢印は主な処理の流れを、破線の矢印はフィードバックや任意の処理、別の経路を示します。
+
+![kme-cli.exe は komapedit.exe を CLI モードで起動します。本体はマップ用とモデル用の DLL を呼び出します。](diagrams/dev/jp/runtime-architecture.svg)
 
 実装済みの動作はソースとユーザー向け文書を参照してください。未完了の作業は [`TODO.md`](../TODO.md)、完了済みの作業は [`TODO_done.md`](TODO_done.md) に記録します。
 
@@ -125,6 +129,8 @@ foreach ($size in 16, 20, 24, 28, 32, 40, 48, 64, 80) {
 
 ## ソースの構成
 
+![main_window が maploader のデータを MapModel にコピーし、各ビューからの操作を App が受け取ります。](diagrams/dev/jp/source-modules.svg)
+
 | 分野 | 主なファイルと役割 |
 | --- | --- |
 | マップの公開 ABI | `include/maploader.h`、`include/maploader_snapshot.h`：API v15・マップスナップショット v10、固定幅 POD、Scenario v2 スナップショットと v2 直接保存用下書き、編集バッチ、レポート、span、所有権、バージョン、構造体サイズ |
@@ -231,6 +237,8 @@ foreach ($size in 16, 20, 24, 28, 32, 40, 48, 64, 80) {
 - Windows リソースのコンパイルと C++ でリソース ID を共有します。`IDI_KOMAPEDIT` は `komapedit.rc` のアプリアイコンを識別します。
 
 ### maploader の状態・解析・スナップショット
+
+![MapContext がソース位置と解析したイベントを保持し、スナップショットで型付きの行と軌道形状を提供します。](diagrams/dev/jp/maploader.svg)
 
 #### `src/maploader/maploader_internal.h`
 
@@ -362,6 +370,8 @@ Map の式は `as_number()` でオペランドを変換します。数値編集�
 
 ### モデル読み込み
 
+![Assimp がテクスチャパスを返します。本体はモデルをコピーして DLL のデータを解放し、WIC でテクスチャをデコードします。](diagrams/dev/jp/model-loading.svg)
+
 #### `src/model_loader/model_loader.cpp`
 
 - パス・拡張子ヘルパーは Assimp の形式ヒントを正規化します。`copy_c_string()` はマテリアルのテクスチャパスを ABI 文字列として確保し、`resolved_texture_path()` はモデル相対のパスを UTF-8 へ解決します。
@@ -370,6 +380,8 @@ Map の式は `as_number()` でオペランドを変換します。数値編集�
 - `ml_api_version()` は v2 を返します。`ml_load_model()` は出力を初期化し、例外を捕捉して `MlMeshData` を設定します。`ml_free_model()` は公開解放関数、`ml_get_last_error()` はスレッドローカルの診断を返します。
 
 ### メインウィンドウの状態・読み込み・編集
+
+![バックグラウンドで読み込みと編集の結果を準備し、App が有効な結果を反映して新しい下書きをキューに送ります。](diagrams/dev/jp/application-state.svg)
 
 #### `src/main_window/kme.h`
 
@@ -441,6 +453,8 @@ Map の式は `as_number()` でオペランドを変換します。数値編集�
 
 ### 2D ビューとグラフ
 
+![同じ線形を平面図と縦断面図に使います。平面図のマーカーから編集 ID をたどれます。](diagrams/dev/jp/canvas-2d.svg)
+
 #### `src/canvas2d/canvas2D.cpp`
 
 - `nearest_own_index()`、`track_info_at()`、`speed_at()`、`build_plan_curve_sections()` は計測やオーバーレイに使う値をサンプリングします。`current_plan_data()` は自軌道のサンプル、停車場、速度制限、マーカーを形状と表示設定別にキャッシュします。`fit_plan_view()` はキャッシュした範囲に表示中の他軌道と Repeater の端点・ブロックの角を加え、その長辺の 5% を四辺の余白とします。縦断面データも構築と取得を分けます。
@@ -487,6 +501,8 @@ Map の式は `as_number()` でオペランドを変換します。数値編集�
 - `render_radius_plot()` は左右を分けた距離程・曲線半径を描き、移行区間マーカーの対応を共有します。`render_plots()` は現在の 2D モードに応じて領域を配分し、キャッシュ済み `ProfileData` を使います。
 
 ### 3D 描画とシーン構築
+
+![軌道に沿ってインスタンスを配置し、バックグラウンドで準備したモデルをメインスレッドが転送して描画します。](diagrams/dev/jp/canvas-3d.svg)
 
 #### 3D プレビューのモジュール
 
@@ -549,6 +565,8 @@ FPS はシーン描画の呼び出し頻度です。`canvas3d_scene_ui.cpp` は 
 ### データテーブルとビュー間の移動
 
 次のモジュールは `src/table/` にあり、CMake で個別にコンパイルします。`App` が `TableUiCache` を所有し、`datatable_cache.cpp` が局所的に構築して move で公開します。`table_navigation.cpp` は無効化後の状態リセットとビュー間の移動を担当します。
+
+![Structure の行から平面図と 3D の対象を探し、逆に表の行を選択できます。ソース編集には edit_id を使います。](diagrams/dev/jp/table-navigation.svg)
 
 | モジュール | 役割 |
 | --- | --- |
@@ -634,6 +652,10 @@ App / MapModel
 
 `MapContext` はパーサーとスナップショットの格納領域を所有し、GUI は必要なデータを `MapModel` にコピーします。キャンバスはリビジョンで派生キャッシュを管理します。DLL が返す独立した文字列やモデル配列は、その DLL の対応する解放関数で解放します。
 
+GUI はまずマップのプレビューを読み込みます。編集が有効で編集情報が未取得の場合はマップを再度読み込み、現在のプレビューと一致した場合にだけソース位置の情報を統合します。
+
+![GUI は借用したスナップショットをプレビュー用にコピーし、ソース・行数・イベントが一致した場合だけ編集情報を統合します。](diagrams/dev/jp/map-loading-flow.svg)
+
 ## 開発上の基本規則
 
 ### C++ と ABI
@@ -657,6 +679,8 @@ AI ツールで BVE の Map・リスト・Scenario の読み込み、検証、�
 
 #### Scenario
 
+![Route が無効でもシナリオを編集できます。マップの読み込みとシナリオの保存は別の処理です。](diagrams/dev/jp/scenario-flow.svg)
+
 `scenario_route.cpp/.h` が次の処理を管理します。
 
 - **読み込み・表示**：種別、`BveTs Scenario 2.00` ヘッダー、宣言文字コード、`#`・`;` コメントを処理し、公式 8 項目の最後の出現、相対パス、重み、ソースハッシュ、存在ビットを保持します。Route 項目や参照先がない Scenario も表示できます。
@@ -673,6 +697,8 @@ AI ツールで BVE の Map・リスト・Scenario の読み込み、検証、�
 ルートマップと Include の結合後、各光源種別の有効な宣言は最大 1 件です。重複するとその種類の競合行をすべて無効化し、全ソース位置を英語の警告で報告します。Ambient/Diffuse の RGB は `[0, 1]`、Direction は距離程 `0` とします。有効行がスナップショットに入り、更新では未変更の引数式を保持して完全な意味検証を行います。
 
 ### 編集モデル
+
+![適用・元に戻す・やり直しは編集記録を再生します。GUI は有効な最新候補をメモリに反映し、保存時にディスクに書き込みます。](diagrams/dev/jp/editing-flow.svg)
 
 maploader がソースと編集 ID を所有します。GUI は完成した下書きを型付きの台帳変更として送ります。API v15 では `kv_edit_replay_create()`、`kv_edit_replay_prepare_typed()`、`kv_edit_replay_free()` を追加しました。リプレイはディスク上のハッシュ、安定した ID、形状設定、乱数シードを記録します。ワーカーがリプレイを所有し、独立した候補ハンドルを準備します。候補は `kv_free()` で解放し、借用したレポートは次の候補を準備する前にコピーします。
 

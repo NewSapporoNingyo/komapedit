@@ -11,10 +11,14 @@ komapedit 是使用 C++17 编写的 Windows 桌面应用，用于查看和编辑
 应用包含三个运行时组件：
 
 - `maploader.dll`：解析地图和列表、处理 Include 与编码、生成自轨道和他轨道几何，并持有带版本的强类型地图/编辑快照。
-- `model_loader.dll`：通过 Assimp 读取 Structure 网格、材质和纹理，并以 C ABI 提供数据。
+- `model_loader.dll`：通过 Assimp 读取 Structure 网格、材质和纹理路径，并以 C ABI 提供数据。
 - `komapedit.exe` 提供 Win32/DirectX 11 GUI、表格、二维图表、三维预览和命令行编辑流程。
 
 控制台启动器 `kme-cli.exe` 用 `--cli` 启动同目录的 `komapedit.exe`，转发参数和标准流，等待进程结束并返回其退出码。
+
+图中实线箭头表示主要流程，虚线箭头表示反馈、可选步骤或其他分支。
+
+![kme-cli.exe 以命令行模式启动 komapedit.exe。主程序分别调用地图和模型 DLL。](diagrams/dev/zhcn/runtime-architecture.svg)
 
 已实现功能以源码和用户指南为准；待办事项见 [`TODO.md`](../TODO.md)，完成记录见 [`TODO_done.md`](TODO_done.md)。
 
@@ -125,6 +129,8 @@ foreach ($size in 16, 20, 24, 28, 32, 40, 48, 64, 80) {
 
 ## 源码分区
 
+![main_window 将 maploader 数据复制到 MapModel 供三类视图使用。用户操作回到 App。](diagrams/dev/zhcn/source-modules.svg)
+
 | 区域 | 主要文件与职责 |
 | --- | --- |
 | 地图公共 ABI | `include/maploader.h`、`include/maploader_snapshot.h`：API v15 / 地图快照 v10 函数、定宽 POD 快照、Scenario v2 快照与 v2 直写草稿、编辑批次、报告、跨度、所有权、版本与结构尺寸 |
@@ -231,6 +237,8 @@ foreach ($size in 16, 20, 24, 28, 32, 40, 48, 64, 80) {
 - Windows 资源编译器与 C++ 共用资源编号；`IDI_KOMAPEDIT` 对应 `komapedit.rc` 中的应用图标。
 
 ### maploader 内部状态、解析与快照
+
+![MapContext 同时保留源位置和解析事件。快照构建器提供类型化行与轨道几何。](diagrams/dev/zhcn/maploader.svg)
 
 #### `src/maploader/maploader_internal.h`
 
@@ -362,6 +370,8 @@ Map 表达式通过 `as_number()` 转换操作数。数字编辑字段用 `parse
 
 ### 模型加载
 
+![Assimp 提供纹理路径。主程序复制模型并释放 DLL 数据，再由 WIC 为 D3D11 解码纹理。](diagrams/dev/zhcn/model-loading.svg)
+
 #### `src/model_loader/model_loader.cpp`
 
 - 路径/扩展帮助函数规范化 Assimp 格式提示，`copy_c_string()` 为材质贴图路径分配 ABI 字符串，`resolved_texture_path()` 将模型相对贴图解析为 UTF-8 路径。
@@ -370,6 +380,8 @@ Map 表达式通过 `as_number()` 转换操作数。数字编辑字段用 `parse
 - `ml_api_version()` 返回 v2；`ml_load_model()` 清零输出、捕获异常并填充 `MlMeshData`；`ml_free_model()` 是公共释放入口；`ml_get_last_error()` 返回线程局部诊断。
 
 ### 主窗口状态、加载与编辑工作流
+
+![后台任务准备加载和编辑结果。App 发布仍有效的结果，并将新草稿送入编辑队列。](diagrams/dev/zhcn/application-state.svg)
 
 #### `src/main_window/kme.h`
 
@@ -441,6 +453,8 @@ Map 表达式通过 `as_number()` 转换操作数。数字编辑字段用 `parse
 
 ### 二维视图与图表
 
+![当前线形同时用于平面图和纵断面图。平面标记命中测试可定位源编辑 ID。](diagrams/dev/zhcn/canvas-2d.svg)
+
 #### `src/canvas2d/canvas2D.cpp`
 
 - **查询与视图数据**：`nearest_own_index()`、`track_info_at()`、`speed_at()` 和 `build_plan_curve_sections()` 为测量与叠加层采样。`current_plan_data()` 按几何与可见性输入缓存自轨采样、车站、限速和标记。`fit_plan_view()` 合并缓存边界、可见他轨以及 Repeater 端点和块角点，再按合并范围最长边的 5% 向四周留白。纵断面数据也区分构建与读取入口。
@@ -487,6 +501,8 @@ Map 表达式通过 `as_number()` 转换操作数。数字编辑字段用 `parse
 - `render_radius_plot()` 绘制距离-曲线半径，分离左右曲线显示并复用 transition marker 关联规则。`render_plots()` 根据当前 2D mode 分配窗口区域并共用缓存的 `ProfileData`。
 
 ### 三维渲染与场景构建
+
+![轨道路径决定实例位置。后台线程准备模型，主线程上传资源并绘制。](diagrams/dev/zhcn/canvas-3d.svg)
 
 #### 三维预览模块
 
@@ -549,6 +565,8 @@ Map 表达式通过 `as_number()` 转换操作数。数字编辑字段用 `parse
 ### 数据表格与跨视图导航
 
 下列文件位于 `src/table/`，由 CMake 独立编译。`App` 持有 `TableUiCache`；`datatable_cache.cpp` 在局部完成构建后以 move 发布，`table_navigation.cpp` 管理失效后的状态复位和跨视图导航。
+
+![Structure 行可定位平面标记或三维对象。反向定位会选中表格行，源编辑使用 edit_id。](diagrams/dev/zhcn/table-navigation.svg)
 
 | 模块 | 职责 |
 | --- | --- |
@@ -634,6 +652,10 @@ App / MapModel
 
 `MapContext` 拥有解析与快照存储，GUI 复制所需数据到 `MapModel`；画布按 revision 管理派生缓存。DLL 返回的独立字符串和模型数组由对应 DLL 的释放函数回收。
 
+GUI 先加载地图预览。若已启用编辑且尚未取得编辑元数据，GUI 会再次加载地图，将结果与当前预览核对，一致后才合并源位置绑定。
+
+![GUI 复制借用的快照供预览。仅在源文件、行数和事件仍匹配时合并编辑元数据。](diagrams/dev/zhcn/map-loading-flow.svg)
+
 ## 核心工程规则
 
 ### C++ 与 ABI
@@ -657,6 +679,8 @@ AI 编程工具修改 BVE 地图、列表或 Scenario 的读取、校验、类�
 
 #### Scenario
 
+![Route 不可用时仍能编辑 Scenario。Map 加载与 Scenario 保存各有独立路径。](diagrams/dev/zhcn/scenario-flow.svg)
+
 `scenario_route.cpp/.h` 管理以下流程：
 
 - **读取与预览**：探测文件类型，校验 `BveTs Scenario 2.00` 头部并按声明编码解码，处理 `#`/`;` 注释，保留八个官方字段的最后一项，以及相对路径、权重、源哈希和字段存在位。快照可预览缺少 Route 或目标文件的 Scenario。
@@ -673,6 +697,8 @@ AI 编程工具修改 BVE 地图、列表或 Scenario 的读取、校验、类�
 根地图与 Include 合并后，每类光照最多保留一条语法正确的声明。同类重复会使冲突行全部无效，并输出包含各物理位置的英文警告；Ambient/Diffuse RGB 限于 `[0, 1]`，Direction 要求里程 `0`。有效行进入快照，更新保留未改参数表达式并接受完整语义验证。
 
 ### 编辑模型
+
+![应用、撤销、重做均重放编辑记录。GUI 在内存中发布有效且未过期的候选，保存时才写盘。](diagrams/dev/zhcn/editing-flow.svg)
 
 maploader 持有源码和编辑身份。GUI 将已完成的草稿转为类型化账本变更。API v15 增加 `kv_edit_replay_create()`、`kv_edit_replay_prepare_typed()` 和 `kv_edit_replay_free()`。重放会话记录磁盘哈希、稳定身份、几何设置和随机种子。后台独占会话并准备独立候选句柄。用 `kv_free()` 释放候选句柄，并在下一次准备候选前复制借用的报告。
 

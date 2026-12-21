@@ -11,10 +11,14 @@ komapedit 是使用 C++17 編寫的 Windows 桌面應用程式，用於檢視和
 應用程式包含三個執行階段元件：
 
 - `maploader.dll`：剖析地圖和清單、處理 Include 與編碼、產生自軌道和其他軌道幾何，並持有帶版本的強型別地圖/編輯快照。
-- `model_loader.dll`：透過 Assimp 讀取 Structure 網格、材質和貼圖，並以 C ABI 提供資料。
+- `model_loader.dll`：透過 Assimp 讀取 Structure 網格、材質和貼圖路徑，並以 C ABI 提供資料。
 - `komapedit.exe` 提供 Win32/DirectX 11 GUI、表格、二維圖表、三維預覽及命令列編輯流程。
 
 主控台啟動器 `kme-cli.exe` 用 `--cli` 啟動同目錄的 `komapedit.exe`，轉送引數與標準串流，等待處理程序結束並傳回結束代碼。
+
+圖中實線箭頭表示主要流程，虛線箭頭表示回饋、選用步驟或其他分支。
+
+![kme-cli.exe 以命令列模式啟動 komapedit.exe。主程式分別呼叫地圖與模型 DLL。](diagrams/dev/zhtr/runtime-architecture.svg)
 
 已實作功能以原始碼和使用者指南為準；待辦事項見 [`TODO.md`](../TODO.md)，完成記錄見 [`TODO_done.md`](TODO_done.md)。
 
@@ -125,6 +129,8 @@ foreach ($size in 16, 20, 24, 28, 32, 40, 48, 64, 80) {
 
 ## 原始碼導覽
 
+![main_window 將 maploader 資料複製到 MapModel 供三類檢視使用。使用者操作回到 App。](diagrams/dev/zhtr/source-modules.svg)
+
 | 區域 | 主要檔案與職責 |
 | --- | --- |
 | 地圖公開 ABI | `include/maploader.h`、`include/maploader_snapshot.h`：API v15 / 地圖快照 v10 函式、定寬 POD 快照、Scenario v2 快照與 v2 直寫草稿、編輯批次、報告、跨度、所有權、版本與結構尺寸 |
@@ -231,6 +237,8 @@ foreach ($size in 16, 20, 24, 28, 32, 40, 48, 64, 80) {
 - Windows 資源編譯器與 C++ 共用資源編號；`IDI_KOMAPEDIT` 對應 `komapedit.rc` 中的應用程式圖示。
 
 ### maploader 內部狀態、剖析與快照
+
+![MapContext 同時保留來源位置與剖析事件。快照建構器提供型別化資料列與軌道幾何。](diagrams/dev/zhtr/maploader.svg)
 
 #### `src/maploader/maploader_internal.h`
 
@@ -362,6 +370,8 @@ Map 運算式透過 `as_number()` 轉換運算元。數字編輯欄位使用 `pa
 
 ### 模型載入
 
+![Assimp 提供貼圖路徑。主程式複製模型並釋放 DLL 資料，再由 WIC 為 D3D11 解碼貼圖。](diagrams/dev/zhtr/model-loading.svg)
+
 #### `src/model_loader/model_loader.cpp`
 
 - 路徑/擴充輔助函式正規化 Assimp 格式提示，`copy_c_string()` 為材質貼圖路徑配置 ABI 字串，`resolved_texture_path()` 將模型相對貼圖剖析為 UTF-8 路徑。
@@ -370,6 +380,8 @@ Map 運算式透過 `as_number()` 轉換運算元。數字編輯欄位使用 `pa
 - `ml_api_version()` 傳回 v2；`ml_load_model()` 清零輸出、捕捉例外並填充 `MlMeshData`；`ml_free_model()` 是公開釋放入口；`ml_get_last_error()` 傳回執行緒區域診斷。
 
 ### 主視窗狀態、載入與編輯工作流程
+
+![背景工作準備載入與編輯結果。App 發布仍有效的結果，並將新草稿送入編輯佇列。](diagrams/dev/zhtr/application-state.svg)
 
 #### `src/main_window/kme.h`
 
@@ -441,6 +453,8 @@ Map 運算式透過 `as_number()` 轉換運算元。數字編輯欄位使用 `pa
 
 ### 二維檢視與圖表
 
+![目前線形同時用於平面圖與縱斷面圖。平面標記點選測試可定位來源編輯 ID。](diagrams/dev/zhtr/canvas-2d.svg)
+
 #### `src/canvas2d/canvas2D.cpp`
 
 - `nearest_own_index()`、`track_info_at()`、`speed_at()` 和 `build_plan_curve_sections()` 為測量與疊加層提供取樣。`current_plan_data()` 依幾何和可見性快取自軌樣本、車站、限速及標記。`fit_plan_view()` 合併快取邊界、可見他軌道及 Repeater 端點和區塊角點，再按合併範圍長邊的 5% 向四周留白。縱斷面資料同樣分開建置與讀取。
@@ -487,6 +501,8 @@ Map 運算式透過 `as_number()` 轉換運算元。數字編輯欄位使用 `pa
 - `render_radius_plot()` 繪製距離-曲線半徑，分離左右曲線顯示並重用 transition marker 關聯規則。`render_plots()` 依據目前 2D mode 配置視窗區域並共用快取的 `ProfileData`。
 
 ### 三維算繪與場景建置
+
+![軌道路徑決定實例位置。背景執行緒準備模型，主執行緒上傳資源並繪製。](diagrams/dev/zhtr/canvas-3d.svg)
 
 #### 三維預覽模組
 
@@ -549,6 +565,8 @@ Map 運算式透過 `as_number()` 轉換運算元。數字編輯欄位使用 `pa
 ### 資料表格與跨檢視導覽
 
 下列檔案位於 `src/table/`，由 CMake 獨立編譯。`App` 持有 `TableUiCache`；`datatable_cache.cpp` 在區域變數中完成建置後以 move 釋出，`table_navigation.cpp` 管理失效後的狀態重設和跨檢視導覽。
+
+![Structure 資料列可定位平面標記或三維物件。反向定位會選取資料列，來源編輯使用 edit_id。](diagrams/dev/zhtr/table-navigation.svg)
 
 | 模組 | 職責 |
 | --- | --- |
@@ -634,6 +652,10 @@ App / MapModel
 
 `MapContext` 擁有剖析與快照儲存，GUI 複製所需資料到 `MapModel`；畫布按 revision 管理派生快取。DLL 傳回的獨立字串和模型陣列由對應 DLL 的釋放函式回收。
 
+GUI 先載入地圖預覽。若已啟用編輯且尚未取得編輯中繼資料，GUI 會再次載入地圖，將結果與目前預覽核對，一致後才合併來源位置繫結。
+
+![GUI 複製借用的快照供預覽。只有來源檔、列數與事件仍相符時才合併編輯中繼資料。](diagrams/dev/zhtr/map-loading-flow.svg)
+
 ## 核心工程規則
 
 ### C++ 與 ABI
@@ -657,6 +679,8 @@ AI 程式設計工具修改 BVE 地圖、清單或 Scenario 的讀取、驗證�
 
 #### Scenario
 
+![Route 無法使用時仍可編輯 Scenario。Map 載入與 Scenario 儲存各有獨立路徑。](diagrams/dev/zhtr/scenario-flow.svg)
+
 `scenario_route.cpp/.h` 管理以下流程：
 
 - **讀取與預覽**：探測檔案類型，驗證 `BveTs Scenario 2.00` 頭部並按宣告編碼解碼，處理 `#`/`;` 註解，保留八個官方欄位的最後一項，以及相對路徑、權重、來源雜湊和欄位存在位元。快照可預覽缺少 Route 或目標檔案的 Scenario。
@@ -673,6 +697,8 @@ AI 程式設計工具修改 BVE 地圖、清單或 Scenario 的讀取、驗證�
 根地圖與 Include 合併後，每類光照最多保留一條語法正確的宣告。同類重複會使衝突列全部無效，並輸出包含各實體位置的英文警告；Ambient/Diffuse RGB 限於 `[0, 1]`，Direction 要求里程 `0`。有效列進入快照，更新保留未改參數運算式並接受完整語意驗證。
 
 ### 編輯模型
+
+![套用、復原與重做都會重播編輯記錄。GUI 在記憶體中發布有效且未過期的候選，儲存時才寫入磁碟。](diagrams/dev/zhtr/editing-flow.svg)
 
 maploader 持有原始碼與編輯識別資訊。GUI 將已完成的草稿提交為型別化帳本變更。API v15 新增 `kv_edit_replay_create()`、`kv_edit_replay_prepare_typed()` 和 `kv_edit_replay_free()`。重播工作階段記錄磁碟雜湊、穩定識別資訊、幾何設定和亂數種子。背景工作執行緒持有重播工作階段，並準備獨立候選控制代碼。使用 `kv_free()` 釋放候選控制代碼，並在準備下一個候選前複製借用的報告。
 

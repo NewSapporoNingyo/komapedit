@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="ja" viewBox="0 0 960 545" width="960" height="545" role="img" aria-labelledby="title desc">
+<title id="title">モデルの読み込みとテクスチャのデコード</title>
+<desc id="desc">Assimp がテクスチャパスを返します。本体はモデルをコピーして DLL のデータを解放し、WIC でテクスチャをデコードします。</desc>
+<rect x="1" y="1" width="958" height="543" rx="18" fill="#FAFCFF" stroke="#CAD6E5" stroke-width="1.5"/>
+<rect x="27" y="21" width="52" height="34" rx="8" fill="#152B46" stroke="none" stroke-width="1.5"/>
+<text x="53" y="45" text-anchor="middle" fill="white" font-family="Arial, sans-serif" font-size="21" font-weight="700">04</text>
+<text x="95" y="47" text-anchor="start" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="26" font-weight="700">モデルの読み込みとテクスチャのデコード</text>
+<path d="M28 73H932" fill="none" stroke="#D6DFEA" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="29" y="96" width="345" height="420" rx="15" fill="#FFFFFF" stroke="#80C9BB" stroke-width="1.5"/>
+<text x="46" y="124" text-anchor="start" fill="#006C61" font-family="Arial, sans-serif" font-size="18" font-weight="700">model_loader.dll</text>
+<rect x="447" y="96" width="484" height="420" rx="15" fill="#FFFFFF" stroke="#BDAAE8" stroke-width="1.5"/>
+<text x="464" y="124" text-anchor="start" fill="#6440A3" font-family="Arial, sans-serif" font-size="18" font-weight="700">komapedit.exe   /   canvas3d</text>
+<rect x="49" y="146" width="316" height="80" rx="12" fill="#EDF1F6" stroke="#BECBDC" stroke-width="1.5"/>
+<g transform="translate(64 158)">
+<path d="M5 2H17L23 8V26H5Z M17 2V8H23M9 13H18M9 18H18M9 22H15" fill="none" stroke="#43556F" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="102" y="179" text-anchor="start" fill="#43556F" font-family="Arial, sans-serif" font-size="20" font-weight="700">Structure</text>
+<text x="207" y="208" text-anchor="middle" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="400">モデルファイル</text>
+<path d="M207 226 L207 261" fill="none" stroke="#006C61" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M207 269l6 -12l-12 0Z" fill="#006C61"/>
+<rect x="49" y="269" width="316" height="106" rx="12" fill="#E2F6F0" stroke="#80C9BB" stroke-width="1.5"/>
+<g transform="translate(64 281)">
+<path d="M3 8L14 2L25 8V20L14 26L3 20Z M3 8L14 14L25 8M14 14V26M9 5L20 11" fill="none" stroke="#006C61" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="102" y="302" text-anchor="start" fill="#006C61" font-family="Arial, sans-serif" font-size="20" font-weight="700">Assimp</text>
+<text x="207" y="331" text-anchor="middle" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="400">メッシュとマテリアル</text>
+<text x="207" y="357" text-anchor="middle" fill="#152B46" font-family="Arial, sans-serif" font-size="18" font-weight="400">texture_path</text>
+<path d="M365 305 L402 305 L402 174 L459 174" fill="none" stroke="#006C61" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M467 174l-12 -6l0 12Z" fill="#006C61"/>
+<text x="411" y="154" text-anchor="middle" fill="#006C61" font-family="Arial, sans-serif" font-size="17" font-weight="700">C ABI</text>
+<rect x="467" y="146" width="444" height="80" rx="12" fill="#F1ECFF" stroke="#BDAAE8" stroke-width="1.5"/>
+<g transform="translate(482 158)">
+<path d="M6 6H22V22H6Z M10 10H18V18H10Z M10 2V6M18 2V6M10 22V26M18 22V26M2 10H6M2 18H6M22 10H26M22 18H26" fill="none" stroke="#6440A3" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="520" y="179" text-anchor="start" fill="#6440A3" font-family="Arial, sans-serif" font-size="20" font-weight="700">CpuModelData</text>
+<text x="689" y="208" text-anchor="middle" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="400">配列とテクスチャパスをコピー</text>
+<path d="M467 207 L430 207 L430 454 L373 454" fill="none" stroke="#006C61" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 6"/>
+<path d="M365 454l12 6l0 -12Z" fill="#006C61"/>
+<rect x="49" y="414" width="316" height="80" rx="12" fill="#E2F6F0" stroke="#80C9BB" stroke-width="1.5"/>
+<g transform="translate(64 426)">
+<path d="M2 9L14 3L26 9L14 15Z M2 14L14 20L26 14M2 19L14 25L26 19" fill="none" stroke="#006C61" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="102" y="447" text-anchor="start" fill="#006C61" font-family="Arial, sans-serif" font-size="20" font-weight="700">ml_free_model</text>
+<text x="207" y="476" text-anchor="middle" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="400">DLL が確保したメモリを解放</text>
+<rect x="467" y="269" width="376" height="80" rx="12" fill="#F1ECFF" stroke="#BDAAE8" stroke-width="1.5"/>
+<g transform="translate(482 281)">
+<path d="M2 4H26V24H2Z M2 20L10 12L16 18L20 14L26 20M21 9A2 2 0 1 1 17 9A2 2 0 1 1 21 9" fill="none" stroke="#6440A3" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="520" y="302" text-anchor="start" fill="#6440A3" font-family="Arial, sans-serif" font-size="20" font-weight="700">WIC</text>
+<text x="655" y="331" text-anchor="middle" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="400">パスが指す画像を RGBA にデコード</text>
+<rect x="467" y="414" width="444" height="80" rx="12" fill="#F1ECFF" stroke="#BDAAE8" stroke-width="1.5"/>
+<g transform="translate(482 426)">
+<path d="M6 6H22V22H6Z M10 10H18V18H10Z M10 2V6M18 2V6M10 22V26M18 22V26M2 10H6M2 18H6M22 10H26M22 18H26" fill="none" stroke="#6440A3" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="520" y="447" text-anchor="start" fill="#6440A3" font-family="Arial, sans-serif" font-size="20" font-weight="700">D3D11</text>
+<text x="689" y="476" text-anchor="middle" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="400">バッファーとテクスチャを転送</text>
+<path d="M645 226 L645 261" fill="none" stroke="#6440A3" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 6"/>
+<path d="M645 269l6 -12l-12 0Z" fill="#6440A3"/>
+<path d="M877 226 L877 406" fill="none" stroke="#6440A3" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M877 414l6 -12l-12 0Z" fill="#6440A3"/>
+<text x="806" y="251" text-anchor="middle" fill="#6440A3" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="17" font-weight="700">メッシュ</text>
+<path d="M645 349 L645 406" fill="none" stroke="#6440A3" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M645 414l6 -12l-12 0Z" fill="#6440A3"/>
+<text x="715" y="388" text-anchor="middle" fill="#6440A3" font-family="Arial, sans-serif" font-size="17" font-weight="700">RGBA</text>
+</svg>
