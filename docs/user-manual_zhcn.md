@@ -199,7 +199,7 @@
 
 #### 他轨道变化点编辑
 
-启用全局**编辑模式**，点击 2D 工具栏的铅笔，并在「其他轨道」列表中勾选目标轨道。在「2D 视图」菜单打开「纵断面其他轨道」，即可在纵断面拖动变化点。平面图调整里程和横向位置，纵断面调整里程和高程。各方向从手势起点按 1 m 步进。
+启用全局**编辑模式**，点击 2D 工具栏的铅笔，并在「其他轨道」列表中勾选目标轨道。在「2D视图」菜单打开「纵断面其他轨道」，即可在纵断面拖动变化点。平面图调整里程和横向位置，纵断面调整里程和高程。各方向从手势起点按 1 m 步进。
 
 在 3D 场景的**选择模式**中点击变化点标牌，显示该点的平移手柄。X 和 Y 分别以 0.001 m 调整横向位置和高程，Z 以 1 m 调整语句里程。`Position` 提供两个位置字段，有显式位置参数的 X 或 Y 插值提供对应字段。空参插值、超高和轨距语句可拖动里程。
 
@@ -346,7 +346,7 @@ komapedit 兼容 Station List 0.04+、Structure List 1.00+、Signal Aspects List
 - “关闭”释放当前场景；窗口本身仍可保持打开。
 
 “模式”旁的手掌、指针和轨道定位图标分别切换到“移动”“选择”和“在当前里程新建地图元素”。当前模式带有边框，鼠标悬停时显示模式名称。
-右侧的“平移”和“旋转”图标用于切换放置操纵器。详见[在 3D 场景中实时调整](#在-3d-场景中实时调整)。
+“操纵器”旁的“平移”和“旋转”图标用于切换放置操纵器。详见[在 3D 场景中实时调整](#在-3d-场景中实时调整)。
 
 #### 移动模式与快捷键
 
@@ -463,6 +463,8 @@ FPS 显示场景画布的刷新频率，空闲时保留上次统计值。
 - **效果**：背景、驾驶台亮度、雾、光照参数和绘制距离。
 - **其它**：自定义消息，作为注释放在地图文件头下方。
 
+对勾表示「确定」，对勾与铅笔之间带 `&` 的按钮表示「确定并编辑」。悬停可查看按钮名称，点击叉号关闭向导。
+
 「确定」在校验通过后新建元素，保留向导。「确定并编辑」在校验通过后关闭向导，并打开新元素的「属性/编辑」窗口或「自定义消息」标签页。
 
 各模板的填写要点：
@@ -494,6 +496,8 @@ BveTs Map 2.02
 
 #### 新建文件向导
 
+创建空白项目时，选择「预设 → BVETs Project」，输入项目名并选择已有目录。向导在该目录创建 Scenario 和 `README.md`，在以项目名命名的子目录创建地图和五份关联资源列表。遇到同名目标时先解决冲突。点击对勾确认创建，点击对勾与打开文件夹之间带 `&` 的按钮还会载入 Scenario。
+
 从 `文件 -> 新建...` 打开，可创建 Map、Scenario、Structure List、Signal Aspects List、Sound List、Sound3D 使用的 Sound List 和 Station List。
 
 1. 选择文件类型，输入不含后缀的文件名，选择 `.txt` 或 `.csv`，再选择目录。
@@ -521,13 +525,14 @@ PowerShell 通过 `$LASTEXITCODE` 提供退出码，命令提示符通过 `%ERRO
 ```powershell
 .\kme-cli.exe
 .\kme-cli.exe --input "C:\BVE Routes\Map.txt" map info
+.\kme-cli.exe --input "C:\BVE Routes\Scenario.txt" --route-index 0
 ```
 
 在提示符下用 `open PATH`、`reload`、`exit` 管理当前文档。`map info` 显示活动地图、里程范围和编辑状态。`element list` 支持按 `--kind`、`--source`、`--from` 和 `--to` 筛选，`element show ID` 显示源码及求值结果。`resource list KIND` 和 `resource show KIND ID` 的类型为 `station`、`structure`、`signal`、`sound`、`sound3d`。`source show PATH` 显示工作副本的指定物理源文件。相对源路径以地图所在目录为起点。
 
 | 操作 | 命令 |
 | --- | --- |
-| 新增地图要素 | `element add drawDistance.change --field distance=100 --field value=800` |
+| 新增绘制距离变化点 | `element add drawDistance.change --field distance=100 --field value=800` |
 | 修改信号现示限速 | `element set ID --field values.2=56` |
 | 修改车站列表注释 | `resource set station ID --field "comment=车库附近"` |
 | 插入文件引用 | `element add include --field includePath=Part.txt` 或 `element add resourceList.load --field resourceListKind=structure --field resourceListPath=Structures.csv` |

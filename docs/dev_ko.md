@@ -91,7 +91,7 @@ ctest --test-dir build --output-on-failure
 
 `KOMAPEDIT_STRICT_WARNINGS`의 기본값은 꺼짐입니다. CTest는 `multilanguage_contract`, `typed_snapshot_contract`, `maploader_gradient_projection_contract`, `typed_edit_contract`, `maploader_diagnostics_contract`, `canvas3d_camera_contract`, `route_value_sampling_contract`의 일곱 계약을 등록합니다.
 
-테스트 실행 파일과 headless 구현은 Debug에서만 컴파일합니다. `build_dev.bat`는 `BUILD_TESTING`을 켜며 `build_release.bat`는 테스트를 끄고 출력 폴더에 이전 `*_tests.exe`가 있는지 확인합니다. `kme-cli.exe debug` 명령과 PowerShell CLI 계약 테스트는 별도로 실행합니다. 진단 계약은 Git이 무시하는 `tests/`의 로컬 픽스처를 사용합니다. 실행 전에 확인하세요.
+테스트 실행 파일과 headless 구현은 Debug에서만 컴파일합니다. `build_dev.bat`는 `BUILD_TESTING`을 켜며 `build_release.bat`는 테스트를 끄고 출력 폴더에 이전 `*_tests.exe`가 있는지 확인합니다. `kme-cli.exe debug` 명령과 PowerShell CLI 계약 테스트는 별도로 실행합니다. 진단 계약은 `map_errors.txt`와 `map_error_assets/` 등 `tests/`에서 Git이 추적하는 픽스처를 읽습니다.
 
 `build\bin\typed_snapshot_tests.exe slop`은 객체 키 식, Section의 희소 인덱스, Repeater/Section의 잘못된 필드 거부, 패치 미리보기와 유한한 거리정을 검사합니다. 스냅샷과 편집 계약도 이 사례들을 검사합니다.
 
@@ -140,11 +140,14 @@ SVG와 해당 PNG를 같은 커밋에 포함합니다. CMake는 PNG를 리소스
 | 수치 안전성과 편집 시간 | `include/numeric_safety.h`. GUI·장면에서 double을 정수로 변환할 때 유한성·범위 검사. `include/operation_timing.h`. GUI와 maploader 영역을 분리한 선택적 steady-clock 포함 시간 측정 |
 | 모델 가져오기 | `src/model_loader/model_loader.cpp`, `include/model_loader.h`. Assimp 격리와 model-loader API v2 |
 | 기본 창 | `gui_kme.cpp`, `kme.h`와 `src/main_window/`의 담당 모듈. App 상태 조정, Win32/D3D11 시작, 공통 도구·배경 이미지, 스냅샷 반영·불러오기, 편집·거리·속성 창·목록 초안·새 파일·맵 요소 작업, 대화 상자·UI, 장면 미리 보기, headless 진입점. 새 파일 UI는 `new_element_wizard.cpp`, 내용·대화 상자 도우미는 `app_dialogs.cpp`, 지연 생성은 `element_inspector_data.cpp`, 작업 계약은 `headless_entrypoints.cpp` |
+| 시나리오 초안과 PNG 내보내기 | GUI와 CLI는 `scenario_draft.cpp`에서 초안을 비교하고 `kv_save_scenario_document()`로 저장합니다. `canvas_export.cpp`는 캔버스를 Direct3D 11 텍스처에 합성해 PNG로 기록합니다. |
 | 런타임과 설정 | `app_settings.cpp/.h`, `runtime_paths.cpp/.h`, `maploader_runtime.cpp`. INI 파일, 실행 파일 기준 경로, DLL 불러오기, API 버전 일치 검사 |
 | 원본 도구 | `file_structure_diagram.cpp`, `text_preview.cpp`. Include 그래프, 작업 사본 미리 보기, Include 파일 교체 또는 참조 제거, 거리 구문 경계 선택 |
 | 터치 입력 | `touch_input.cpp/.h` · Win32 터치 메시지와 ImGui 제스처 |
 | CLI 및 Debug 검증 | `cli_launcher.cpp`는 같은 디렉터리의 본체를 시작해 표준 스트림과 종료 코드를 전달합니다. `cli_console.cpp`, `cli_commands.cpp`, `cli_session.cpp`, `cli_map.cpp`는 입출력, 명령, 작업 복사본을 관리합니다. `cli_debug.cpp`는 `debug_headless.cpp/.h`, `headless_entrypoints.cpp`, `edit_benchmark.cpp`, `src/table/datatable_benchmark.cpp`의 진단 명령을 등록합니다. |
+| 기능별 Debug 검증 | `plan_alignment_validation.cpp`와 `other_track_edit_validation.cpp`는 기준 궤도와 다른 궤도의 편집 동작을, `canvas_export_validation.cpp`는 이미지 내보내기를 검증합니다. `creator_message_validation.cpp`, `legacy_fog_edit_validation.cpp`, `signal_aspect_columns_validation.cpp`, `headless_pretrain.cpp`는 각각 제작자 메시지, 구형 안개, 신호 현시 열, 선행 열차 편집을 검증합니다. |
 | 2D 보기 | `src/canvas2d/canvas2D.cpp`의 평면도·종단면도 데이터, `Curve.Interpolate` 끝점 마커 캐시 반영, 평면도 렌더링. `canvas2d_view_state.cpp/.h`의 이동·확대·회전·좌표 변환. `canvas2d_marker_cache.cpp/.h`의 궤도 샘플링과 마커·Repeater 오버레이 캐시. `canvas2d_interaction.cpp/.h`의 측정·마커 히트, 상황에 맞는 작업과 원본 매핑. `canvas2d_background.cpp/.h`의 이미지 좌표, 그리기와 두 점 정렬. `canvas2d_primitives.cpp/.h`의 화면 변환, 폴리라인 클리핑, 격자, 축척, 마커. `profile_plots.cpp`의 표고·반경 차트 |
+| 곡선 반경 구간 | `canvas2D.cpp`와 `canvas2d_alignment.cpp`는 `curve_radius_spans.h`의 `visit_curve_radius_spans()`를 공유하여 표시와 편집에 필요한 반경 구간을 정합니다. |
 | 3D 보기 | `include/canvas3D.h`와 `src/canvas3d/canvas3D.cpp`의 공개 미리 보기 인터페이스와 위임. 내부 상태는 `canvas3d_impl.h`, 구현은 아래 `canvas3d_*.cpp` 모듈. `scene_track_sampling.cpp/.h`와 `scene_route_overlay.cpp/.h`는 CPU 샘플링과 노선 정보 서식 |
 | 표와 탐색 | `src/table/datatable*.cpp` 모듈, `datatable_internal.h`, `table_navigation.cpp`. 공통 셀·열, 단일 캐시 반영 경로, 찾기, 목록 인라인 편집, 노선·효과·시나리오 창, Debug 벤치마크, 행·평면도·장면 사이 이동 |
 | 공통 마커 | `include/map_marker_visuals.h`, `map_marker_visuals.cpp`. 2D/3D 마커의 공통 시각 정의 |
@@ -758,7 +761,7 @@ Canvas3D는 장면을 교체할 때 배치용 궤도 인덱스를 만듭니다. 
 
 실행기를 직접 호출하고 PowerShell에서 `$LASTEXITCODE`로 종료 코드를 확인합니다. 보고서는 기본적으로 표준 출력에 기록됩니다. 파일로 저장하려면 `--headless-output FILE`을 지정합니다.
 
-Windows PowerShell 5.1 이상에서 CLI 계약 테스트를 실행합니다. 인수 전달, 리디렉션, 종료 코드를 확인합니다. UTF-8 및 Shift-JIS 임시 픽스처를 사용해 일괄 편집, 다섯 종류의 리소스 목록, Scenario 초안, 외부 변경 충돌을 검증합니다. [명령줄 사용법](user-manual.md#command-line)
+Windows PowerShell 5.1 이상에서 CLI 계약 테스트를 실행합니다. 인수 전달, 리디렉션, 종료 코드를 확인합니다. UTF-8 및 Shift-JIS 임시 픽스처를 사용해 일괄 편집, 다섯 종류의 리소스 목록, Scenario 초안, 외부 변경 충돌을 검증합니다. [명령줄 사용법](user-manual_ko.md#명령줄)
 
 ```powershell
 powershell.exe -NoProfile -File .\tests\cli_contract.ps1 -Executable .\build\kme-cli.exe

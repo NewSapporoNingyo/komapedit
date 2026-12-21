@@ -71,14 +71,16 @@
 
 [`komapedit-write-docs`](../.agents/skills/komapedit-write-docs/SKILL.md) 适合文档修订和代码变更后的说明同步。指定读者、文件和语言范围，并以当前源码、测试及构建脚本为事实依据。
 
+README、用户手册、开发指南和 AI 开发指南各有英语、简体中文、繁体中文、日语和韩语五个版本。同步更新受影响的章节。
+
 ```text
 使用 $komapedit-write-docs。
 内容与读者：[需要说明的当前行为、工作流及目标读者]
-文件与语言：[文档路径；需要同步的英语/简体中文版本]
+同步更新[文档路径和语言版本]。
 修改范围：仅文档。
 ```
 
-[`komapedit-doc-sync-validation`](../.agents/skills/komapedit-doc-sync-validation/SKILL.md) 用于检查修改范围、双语含义、编码、链接和表格。源码导航与验证命令还需核对当前文件、CMake 目标和命令行入口。
+[`komapedit-doc-sync-validation`](../.agents/skills/komapedit-doc-sync-validation/SKILL.md) 用于检查修改范围、各语言版本的含义、编码、链接和表格。源码导航与验证命令还需核对当前文件、CMake 目标和命令行入口。
 
 ### 涉及 BVE 格式与源码编辑时
 

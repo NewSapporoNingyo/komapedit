@@ -91,7 +91,7 @@ ctest --test-dir build --output-on-failure
 
 `KOMAPEDIT_STRICT_WARNINGS` 默认关闭。CTest 注册了七项契约：`multilanguage_contract`、`typed_snapshot_contract`、`maploader_gradient_projection_contract`、`typed_edit_contract`、`maploader_diagnostics_contract`、`canvas3d_camera_contract` 和 `route_value_sampling_contract`。
 
-测试程序和 Debug 诊断实现仅在 Debug 编译。`build_dev.bat` 启用 `BUILD_TESTING`。`build_release.bat` 关闭测试并检查输出中是否残留 `*_tests.exe`。在 CTest 之外单独运行 `kme-cli.exe debug` 命令和 PowerShell CLI 契约。运行诊断契约前确认本地 `tests/` 夹具齐全。
+测试程序和 Debug 诊断实现仅在 Debug 编译。`build_dev.bat` 启用 `BUILD_TESTING`。`build_release.bat` 关闭测试并检查输出中是否残留 `*_tests.exe`。在 CTest 之外单独运行 `kme-cli.exe debug` 命令和 PowerShell CLI 契约。诊断契约读取 `tests/` 中受 Git 跟踪的样例，包括 `map_errors.txt` 和 `map_error_assets/`。
 
 `build\bin\typed_snapshot_tests.exe slop` 检查对象键表达式、Section 稀疏索引、Repeater/Section 非法字段、补丁预览和有限里程。快照与编辑契约也覆盖这些用例。
 
@@ -140,11 +140,14 @@ foreach ($size in 16, 20, 24, 28, 32, 40, 48, 64, 80) {
 | 共享数值安全与编辑计时 | `include/numeric_safety.h`：GUI/场景 double 转整数时检查有限性和范围；`include/operation_timing.h`：GUI 与 maploader 分域的可选稳态时钟包含式计时 |
 | 模型读取 | `src/model_loader/model_loader.cpp`、`include/model_loader.h`：Assimp 隔离与 model-loader API v2 |
 | 主窗口 | `gui_kme.cpp`、`kme.h` 及职责明确的 `src/main_window/` 模块：App 状态协调、Win32/D3D11 启动、通用工具/背景图、快照水合/加载、编辑/距离/Inspector/列表草稿/新建文件/新建元素工作流、对话框/UI、场景预览与无头入口。新建文件渲染位于 `new_element_wizard.cpp`，正文/对话框辅助位于 `app_dialogs.cpp`，延迟创建位于 `element_inspector_data.cpp`，工作流契约位于 `headless_entrypoints.cpp` |
+| 场景草稿与 PNG 导出 | GUI 和 CLI 共用 `scenario_draft.cpp` 比较草稿，并通过 `kv_save_scenario_document()` 保存。`canvas_export.cpp` 将画布合成到 Direct3D 11 纹理并写入 PNG。 |
 | 运行时/设置 | `app_settings.cpp/.h`、`runtime_paths.cpp/.h`、`maploader_runtime.cpp`：INI、相对可执行文件路径、DLL 加载、精确 API 检查 |
 | 源码工具 | `file_structure_diagram.cpp`、`text_preview.cpp`：Include 图、工作副本预览、源码操作（更换 Include 文件、解除引用）与距离边界选择 |
 | 触摸输入 | `touch_input.cpp/.h` · Win32 触摸消息与 ImGui 手势 |
 | CLI 与 Debug 验证 | `cli_launcher.cpp` 启动同目录主程序并传递标准流与退出码。`cli_console.cpp`、`cli_commands.cpp`、`cli_session.cpp` 和 `cli_map.cpp` 管理输入输出、命令和工作副本。`cli_debug.cpp` 注册由 `debug_headless.cpp/.h`、`headless_entrypoints.cpp`、`edit_benchmark.cpp` 和 `src/table/datatable_benchmark.cpp` 实现的诊断。 |
+| 分功能 Debug 验证 | `plan_alignment_validation.cpp` 和 `other_track_edit_validation.cpp` 分别验证自轨道与他轨道编辑手势。`canvas_export_validation.cpp` 验证图像导出。`creator_message_validation.cpp`、`legacy_fog_edit_validation.cpp`、`signal_aspect_columns_validation.cpp` 和 `headless_pretrain.cpp` 分别验证作者消息、旧式雾、信号显示列和先行列车编辑。 |
 | 二维视图 | `src/canvas2d/canvas2D.cpp`：平面/profile 数据、缓存化的 `Curve.Interpolate` 端点标记水合与平面绘制编排；`canvas2d_view_state.cpp/.h`：平移/缩放/旋转和坐标转换；`canvas2d_marker_cache.cpp/.h`：轨道采样与 marker/Repeater 叠加缓存；`canvas2d_interaction.cpp/.h`：测量/marker 命中、上下文目标/动作和源码映射；`canvas2d_background.cpp/.h`：图片坐标、绘制和两点对齐；`canvas2d_primitives.cpp/.h`：屏幕变换、裁剪折线、网格、比例尺和标记绘制；`profile_plots.cpp`：纵断面与半径图表 |
+| 曲线半径区间 | `canvas2D.cpp` 和 `canvas2d_alignment.cpp` 共用 `curve_radius_spans.h` 中的 `visit_curve_radius_spans()`，确定显示和编辑所用的半径区间。 |
 | 三维视图 | `include/canvas3D.h` 与 `src/canvas3d/canvas3D.cpp`：公共预览接口和薄委托；私有 `canvas3d_impl.h` 状态及按职责划分的 `canvas3d_*.cpp` 实现，详见下文三维模块表；`scene_track_sampling.cpp/.h` 与 `scene_route_overlay.cpp/.h`：CPU 采样和纯线路信息格式化 |
 | 表格/导航 | 按功能划分的 `src/table/datatable*.cpp`、`datatable_internal.h` 与 `table_navigation.cpp`：共享单元格/列、单一缓存水合、查找、资源列表行内编辑、线路/效果/Scenario 窗口、Debug 基准及行/平面/场景导航 |
 | 共享标记 | `include/map_marker_visuals.h`、`map_marker_visuals.cpp`：二维/三维标记的唯一视觉配方 |

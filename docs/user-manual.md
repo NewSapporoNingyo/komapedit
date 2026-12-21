@@ -187,7 +187,7 @@ Left-click a valid position to open the New Map Element Wizard with `distance` f
 
 #### Own-Track Alignment Editing
 
-Enable **Edit Mode** and select the pencil in the 2D toolbar. This exits Measure Mode in the plan, Profile, and Curve Radius charts. Drag a curve, transition, or gradient endpoint along the plan track, or drag a gradient marker horizontally in the Profile. Mileage snaps in 5 m increments relative to the start of the drag. Use **Esc** to restore the value at the start of the current drag.
+Select **Enable Edit** and then the pencil in the 2D toolbar. This exits Measure Mode in the plan, Profile, and Curve Radius charts. Drag a curve, transition, or gradient endpoint along the plan track, or drag a gradient marker horizontally in the Profile. Mileage snaps in 5 m increments relative to the start of the drag. Use **Esc** to restore the value at the start of the current drag.
 
 Dragging a circular curve's start or end marker moves its preceding explicit transition start by the same distance. Drag the transition start directly to change the transition length. `Curve.Interpolate` and `Legacy.Curve` markers move one endpoint at a time.
 
@@ -199,7 +199,7 @@ The Plan and Profile follow the draft as you edit. Release the drag or finish sc
 
 #### Other-Track Change Points
 
-Enable global **Edit Mode**, choose the pencil in the 2D toolbar, and show the track in **Other Tracks**. Enable **Other Tracks (Profile)** in the **2D View** menu to drag its change points in the Profile chart. The Plan edits mileage and lateral position. The Profile edits mileage and height. Both use 1 m steps from the start of the drag.
+Select **Enable Edit**, choose the pencil in the 2D toolbar, and show the track in **Other Tracks**. Enable **Other Tracks (Profile)** in the **2D View** menu to drag its change points in the Profile chart. The Plan edits mileage and lateral position. The Profile edits mileage and height. Both use 1 m steps from the start of the drag.
 
 Select a 3D change-point board in **Select** mode to show its translation handles. X adjusts lateral position and Y adjusts height in 0.001 m steps. Z moves the statement in 1 m mileage steps. `Position` provides both position fields. X and Y interpolation provide their respective fields when the statement has an explicit position argument. Empty interpolation, cant, and gauge statements provide mileage editing.
 
@@ -346,7 +346,7 @@ The top of the window has `Start 3D Scene Preview`, `Reload (Models)`, and `Clos
 - `Close` releases the current scene but can leave the preview window open.
 
 Beside `Mode`, use the hand, pointer, or track pin to switch to `Move`, `Select`, or `Add Map Element at Current Mileage`. An outline marks the active mode, and hovering over a button shows its name.
-The `Translate` and `Rotate` icons to their right control the placement gizmo. See [Live Adjustment in the 3D Scene](#live-adjustment-in-the-3d-scene).
+The `Translate` and `Rotate` icons beside `Gizmo` control the placement gizmo. See [Live Adjustment in the 3D Scene](#live-adjustment-in-the-3d-scene).
 
 #### Move Mode and Shortcuts
 
@@ -463,6 +463,8 @@ The wizard provides the currently supported elements in these categories:
 - **Effects**: Background, cab illuminance, fog, lighting parameters, and draw distance.
 - **Other**: Custom Messages, stored as comments below the map file header.
 
+The check mark is `OK`. The check mark and pencil joined by `&` are `OK and Edit`. Hover over a button for its name. The cross closes the wizard.
+
 `OK` creates the element after validation and keeps the wizard open. `OK and Edit` closes the wizard after validation and opens `Properties/Edit` for the new element or the Custom Messages tab.
 
 Template tips:
@@ -494,6 +496,8 @@ With editing enabled, double-click a content cell to edit it. Press Enter or lea
 
 #### New File Wizard
 
+For a blank project, choose `Presets → BVETs Project`, enter the project name, and select an existing folder. The wizard creates a Scenario and `README.md` there, with a Map and five linked resource lists in a subfolder named after the project. Resolve any name conflicts before creating the project. The check mark confirms creation. The check mark and open folder joined by `&` also load the Scenario.
+
 Open `File -> New...` to create a Map, Scenario, Structure List, Signal Aspects List, Sound List, Sound List for Sound3D, or Station List.
 
 1. Choose the file type, enter a file name without an extension, choose `.txt` or `.csv`, and select a directory.
@@ -521,13 +525,14 @@ To attach files directly to the standard streams in PowerShell, use `Start-Proce
 ```powershell
 .\kme-cli.exe
 .\kme-cli.exe --input "C:\BVE Routes\Map.txt" map info
+.\kme-cli.exe --input "C:\BVE Routes\Scenario.txt" --route-index 0
 ```
 
 At the prompt, `open PATH`, `reload`, and `exit` manage the current document. `map info` shows the active Map, mileage range, and edit status. `element list` accepts `--kind`, `--source`, `--from`, and `--to`. `element show ID` prints source text and evaluated values. `resource list KIND` and `resource show KIND ID` use `station`, `structure`, `signal`, `sound`, or `sound3d`. `source show PATH` prints a loaded physical source from the working copy. Relative source paths start at the Map's directory.
 
 | Task | Command |
 | --- | --- |
-| Add a placed element | `element add drawDistance.change --field distance=100 --field value=800` |
+| Change the draw distance | `element add drawDistance.change --field distance=100 --field value=800` |
 | Edit a signal speed parameter | `element set ID --field values.2=56` |
 | Edit a Station List comment | `resource set station ID --field "comment=Near the depot"` |
 | Insert a file reference | `element add include --field includePath=Part.txt` or `element add resourceList.load --field resourceListKind=structure --field resourceListPath=Structures.csv` |

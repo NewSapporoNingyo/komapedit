@@ -28,7 +28,7 @@ Use `komapedit-write-docs` to choose content ownership and establish facts. Use 
 2. Do not copy a mixed global registry into tracked project memories. Check that each distilled conclusion is shareable and still agrees with current source, tests, or build scripts.
 3. Classify raw rollout summaries by normalized header `cwd`, not filename keywords. Compare same-name files and stop on a material conflict; verify copied bytes or an explicitly documented path-prefix-only equivalence.
 4. Confirm `.agents/memories/rollout-summaries/` is ignored and absent from the tracked diff, and check any required external cleanup request independently of Git status.
-5. Confirm the new or moved skill is synchronized across `AGENTS.md`, `.agents/memories/INDEX.md` when relevant, both AI guides, and routing skills.
+5. Confirm the new or moved skill is synchronized across `AGENTS.md`, `.agents/memories/INDEX.md` when relevant, all five AI guides, and routing skills.
 
 ## Check files
 

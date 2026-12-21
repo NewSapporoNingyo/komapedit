@@ -71,10 +71,12 @@ An audit can also conclude that no changes are needed.
 
 [`komapedit-write-docs`](../.agents/skills/komapedit-write-docs/SKILL.md) is suitable for revising documentation or updating it after code changes. Specify the audience, files, and languages, using current source, tests, and build scripts as the factual basis.
 
+The README, user manual, developer guide, and AI guide each have English, Simplified Chinese, Traditional Chinese, Japanese, and Korean editions. Synchronize the affected sections across editions.
+
 ```text
 Use $komapedit-write-docs.
 Content and audience: [current behavior or workflow to explain, and intended readers]
-Files and languages: [document paths; English/Simplified Chinese versions to synchronize]
+Synchronize [document paths and language editions].
 Scope: documentation only.
 ```
 

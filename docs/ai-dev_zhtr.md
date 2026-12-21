@@ -30,6 +30,8 @@
 
 [`komapedit-develop`](../.agents/skills/komapedit-develop/SKILL.md) 適合功能新增或行為調整。
 
+新增或更換控制項圖示時，使用 [`komapedit-interface-icons`](../.agents/skills/komapedit-interface-icons/SKILL.md)。請指定控制項、對應操作，以及 DPI 和工具提示的驗收條件。
+
 ```text
 使用 $komapedit-develop。
 需求：[功能、受影響工作流程、約束與驗收標準]
@@ -68,6 +70,8 @@
 ### 文件編寫
 
 [`komapedit-write-docs`](../.agents/skills/komapedit-write-docs/SKILL.md) 適合文件修訂和程式碼變更後的說明同步。指定讀者、檔案和語言範圍，並以目前原始碼、測試及建置指令碼為事實依據。
+
+README、使用者手冊、開發者指南和 AI 開發指南各有英文、簡體中文、繁體中文、日文和韓文五個版本。請同步更新受影響的章節。
 
 ```text
 使用 $komapedit-write-docs。

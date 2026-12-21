@@ -30,6 +30,8 @@
 
 [`komapedit-develop`](../.agents/skills/komapedit-develop/SKILL.md)을 사용해 기능을 추가하거나 동작을 바꿉니다.
 
+컨트롤 아이콘을 추가하거나 교체할 때는 [`komapedit-interface-icons`](../.agents/skills/komapedit-interface-icons/SKILL.md)를 사용합니다. 대상 컨트롤과 동작, DPI 및 도구 설명의 확인 기준을 지정합니다.
+
 ```text
 $komapedit-develop을 사용하세요.
 요청: [기능, 영향을 받는 작업 절차, 제약 및 수용 기준]
@@ -68,6 +70,8 @@ $komapedit-slop-fix를 사용하세요.
 ### 문서 작성
 
 [`komapedit-write-docs`](../.agents/skills/komapedit-write-docs/SKILL.md)는 문서를 개정하거나 코드 변경을 문서에 반영할 때 사용합니다. 대상 독자, 파일, 언어를 지정하고 현재 소스와 테스트, 빌드 스크립트를 근거로 삼습니다.
+
+README, 사용자 매뉴얼, 개발자 가이드, AI 개발 가이드는 영어, 중국어 간체, 중국어 번체, 일본어, 한국어로 제공됩니다. 변경한 부분을 각 언어판에 함께 반영합니다.
 
 ```text
 $komapedit-write-docs를 사용하세요.

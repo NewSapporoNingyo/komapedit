@@ -13,11 +13,11 @@ From the repository root, use `.\build\kme-cli.exe` or `.\build_release\kme-cli.
 - The CLI automatically tries to load the Map for a Scenario with one Route candidate. For multiple candidates, use `scenario candidate list route` to find the zero-based index. Select it with `--route-index N` on startup or on `open`, or use `scenario select N` in the session to open a saved candidate.
 - Use `--help` at any command level. Quote paths and field assignments containing spaces with double quotes.
 
-Replace `<MAP>` with the path to any BVE Map. Run these examples from the repository root.
+Run these examples from the repository root. Replace `<MAP>` with a BVE Map path and `<SCENARIO>` with a Scenario path. The session example selects the first Route.
 
 ```powershell
-.\build\kme-cli.exe --input <MAP> --route-index 0 map info
-.\build\kme-cli.exe --input <MAP> --route-index 0
+.\build\kme-cli.exe --input "<MAP>" map info
+.\build\kme-cli.exe --input "<SCENARIO>" --route-index 0
 ```
 
 ## Inspect the active document
@@ -36,7 +36,7 @@ Replace `<MAP>` with the path to any BVE Map. Run these examples from the reposi
 A single edit validates and reports a preview by default. Add `--save` to commit to disk. For example, this command previews inserting a draw-distance change at 100 m.
 
 ```powershell
-.\build\kme-cli.exe --input <MAP> element add drawDistance.change --field distance=100 --field value=800
+.\build\kme-cli.exe --input "<MAP>" element add drawDistance.change --field distance=100 --field value=800
 ```
 
 In a session, edits apply to the working copy. Use `save map` to write the Map and resource lists together, or `revert map` to restore their saved state. Save checks the disk source hashes. In the session, replace `ELEMENT_ID` with the draw-distance row's `editId` and `STATION_ID` with the ID of a station row.
@@ -66,7 +66,7 @@ exit
 The version banner and `>>` prompt go to stderr in a terminal session. Results go to stdout and diagnostics to stderr. Redirected input and output use UTF-8. Query tables are tab-delimited and escape backslashes and control characters as `\\`, `\t`, `\r`, and `\n`. Feed a redirected session one command per line. It stops on the first command error and returns that status. Read `$LASTEXITCODE` immediately in PowerShell. The exit codes are `0` for success, `1` for execution failure, and `2` for usage errors. For file redirection in PowerShell, see the [user manual](../../../docs/user-manual.md#command-line).
 
 ```powershell
-@('scenario candidate list route', 'map info', 'exit') | .\build\kme-cli.exe --input <MAP> --route-index 0
+@('scenario candidate list route', 'map info', 'exit') | .\build\kme-cli.exe --input "<SCENARIO>" --route-index 0
 $LASTEXITCODE
 ```
 

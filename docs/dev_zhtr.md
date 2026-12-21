@@ -91,7 +91,7 @@ ctest --test-dir build --output-on-failure
 
 `KOMAPEDIT_STRICT_WARNINGS` 預設關閉。CTest 註冊了七項契約：`multilanguage_contract`、`typed_snapshot_contract`、`maploader_gradient_projection_contract`、`typed_edit_contract`、`maploader_diagnostics_contract`、`canvas3d_camera_contract` 和 `route_value_sampling_contract`。
 
-測試程式和 headless 實作僅在 Debug 編譯：`build_dev.bat` 啟用 `BUILD_TESTING`，`build_release.bat` 關閉測試並檢查輸出中是否殘留 `*_tests.exe`。單獨執行 `kme-cli.exe debug` 指令和 PowerShell CLI 契約。診斷契約使用 Git 忽略的本機 `tests/` 測試素材，執行前需確認測試素材齊全。
+測試程式和 headless 實作僅在 Debug 編譯：`build_dev.bat` 啟用 `BUILD_TESTING`，`build_release.bat` 關閉測試並檢查輸出中是否殘留 `*_tests.exe`。單獨執行 `kme-cli.exe debug` 指令和 PowerShell CLI 契約。診斷契約讀取 `tests/` 中由 Git 追蹤的測試素材，包括 `map_errors.txt` 和 `map_error_assets/`。
 
 `build\bin\typed_snapshot_tests.exe slop` 檢查物件鍵運算式、Section 稀疏索引、Repeater/Section 無效欄位、修補預覽與有限里程。快照與編輯契約也涵蓋這些案例。
 
@@ -140,11 +140,14 @@ foreach ($size in 16, 20, 24, 28, 32, 40, 48, 64, 80) {
 | 共用數值安全與編輯計時 | `include/numeric_safety.h`：GUI/場景 double 轉整數時檢查數值是否有限且在範圍內；`include/operation_timing.h`：GUI 與 maploader 分域的可選穩態時鐘包含式計時 |
 | 模型讀取 | `src/model_loader/model_loader.cpp`、`include/model_loader.h`：Assimp 隔離與 model-loader API v2 |
 | 主視窗 | `gui_kme.cpp`、`kme.h` 及職責明確的 `src/main_window/` 模組：App 狀態協調、Win32/D3D11 啟動、通用工具/背景圖、快照資料填入/載入、編輯/距離/Inspector/清單草稿/新增檔案/新增元素工作流程、對話方塊/UI、場景預覽與無頭入口。新增檔案算繪位於 `new_element_wizard.cpp`，本文/對話方塊輔助位於 `app_dialogs.cpp`，延遲建立位於 `element_inspector_data.cpp`，工作流程契約位於 `headless_entrypoints.cpp` |
+| 場景草稿與 PNG 匯出 | GUI 與 CLI 共用 `scenario_draft.cpp` 比較草稿，並透過 `kv_save_scenario_document()` 儲存。`canvas_export.cpp` 將畫布合成至 Direct3D 11 貼圖並寫入 PNG。 |
 | 執行階段/設定 | `app_settings.cpp/.h`、`runtime_paths.cpp/.h`、`maploader_runtime.cpp`：INI、相對執行檔路徑、DLL 載入、精確 API 檢查 |
 | 原始碼工具 | `file_structure_diagram.cpp`、`text_preview.cpp`：Include 圖、工作副本預覽、原始碼操作（更換 Include 檔案、解除引用）與距離邊界選擇 |
 | 觸控輸入 | `touch_input.cpp/.h` · Win32 觸控訊息與 ImGui 手勢 |
 | CLI 與 Debug 驗證 | `cli_launcher.cpp` 啟動同目錄的主程式並傳遞標準串流與結束代碼。`cli_console.cpp`、`cli_commands.cpp`、`cli_session.cpp` 和 `cli_map.cpp` 管理輸入輸出、指令及工作副本。`cli_debug.cpp` 註冊由 `debug_headless.cpp/.h`、`headless_entrypoints.cpp`、`edit_benchmark.cpp` 和 `src/table/datatable_benchmark.cpp` 實作的診斷。 |
+| 各功能的 Debug 驗證 | `plan_alignment_validation.cpp` 與 `other_track_edit_validation.cpp` 分別驗證自軌道與其他軌道的編輯手勢。`canvas_export_validation.cpp` 驗證影像匯出。`creator_message_validation.cpp`、`legacy_fog_edit_validation.cpp`、`signal_aspect_columns_validation.cpp` 與 `headless_pretrain.cpp` 分別驗證作者訊息、舊式霧、號誌顯示欄及先行列車編輯。 |
 | 二維檢視 | `src/canvas2d/canvas2D.cpp`：平面/profile 資料、快取化的 `Curve.Interpolate` 端點標記資料填入與平面繪製編排；`canvas2d_view_state.cpp/.h`：平移/縮放/旋轉和座標轉換；`canvas2d_marker_cache.cpp/.h`：軌道取樣與 marker/Repeater 疊加快取；`canvas2d_interaction.cpp/.h`：測量/marker 命中、上下文目標/動作和原始碼對應；`canvas2d_background.cpp/.h`：圖片座標、繪製和兩點對齊；`canvas2d_primitives.cpp/.h`：螢幕變換、裁剪折線、網格、比例尺和標記繪製；`profile_plots.cpp`：縱斷面與半徑圖表 |
+| 曲線半徑區間 | `canvas2D.cpp` 與 `canvas2d_alignment.cpp` 共用 `curve_radius_spans.h` 中的 `visit_curve_radius_spans()`，決定顯示與編輯所用的半徑區間。 |
 | 三維檢視 | `include/canvas3D.h` 與 `src/canvas3d/canvas3D.cpp`：公開預覽介面和薄委託；私有 `canvas3d_impl.h` 狀態及按職責劃分的 `canvas3d_*.cpp` 實作，詳見下文三維模組表；`scene_track_sampling.cpp/.h` 與 `scene_route_overlay.cpp/.h`：CPU 取樣和純路線資訊格式化 |
 | 表格/導覽 | 按功能劃分的 `src/table/datatable*.cpp`、`datatable_internal.h` 與 `table_navigation.cpp`：共用儲存格/欄、單一快取資料填入、查詢、資源清單列內編輯、路線/效果/Scenario 視窗、Debug 基準及列/平面/場景導覽 |
 | 共用標記 | `include/map_marker_visuals.h`、`map_marker_visuals.cpp`：二維/三維標記的唯一視覺配方 |
@@ -758,7 +761,7 @@ Canvas3D 在替換場景時建立放置軌道索引，支援自軌道別名、�
 
 直接呼叫啟動器，在 PowerShell 中以 `$LASTEXITCODE` 檢查結束代碼。報告預設寫入標準輸出。用 `--headless-output FILE` 將報告寫入檔案。
 
-使用 Windows PowerShell 5.1 或更新版本執行 CLI 契約測試。測試驗證引數轉送、重新導向及結束代碼，並使用 UTF-8 和 Shift-JIS 臨時測試素材涵蓋批量編輯、五類資源清單、Scenario 草稿及外部變更衝突。[命令列操作](user-manual.md#command-line)
+使用 Windows PowerShell 5.1 或更新版本執行 CLI 契約測試。測試驗證引數轉送、重新導向及結束代碼，並使用 UTF-8 和 Shift-JIS 臨時測試素材涵蓋批量編輯、五類資源清單、Scenario 草稿及外部變更衝突。[命令列操作](user-manual_zhtr.md#命令列)
 
 ```powershell
 powershell.exe -NoProfile -File .\tests\cli_contract.ps1 -Executable .\build\kme-cli.exe

@@ -7,10 +7,10 @@ description: Create or synchronize komapedit project documentation from current 
 
 ## Choose the document owner
 
-- `README.md` and `docs/README_zhcn.md`: user-visible features, supported syntax, setup, usage, and limitations.
+- `README.md` and `docs/README_*.md` cover setup, features, syntax support, and limitations. `docs/user-manual*.md` covers GUI operations, CLI examples, and exports.
 - `TODO.md`: unfinished work only; move completed items to `docs/TODO_done.md`.
 - The five developer guides listed in `AGENTS.md` cover human setup, architecture, implementation facts, and validation commands.
-- `docs/ai-dev.md` and `docs/ai-dev_zhcn.md`: guidance for people operating AI coding tools.
+- `docs/ai-dev*.md` guides people operating AI coding tools. Match the English, Simplified Chinese, Traditional Chinese, Japanese, and Korean editions of each affected guide.
 - `AGENTS.md`: absolute repository constraints, general workflow, and indexes for detailed skills/memories.
 - `.agents/skills/*`: reusable AI execution workflows.
 - `.agents/memories/*`: durable historical lessons and archived task evidence; never current specification.
@@ -43,7 +43,7 @@ Komapedit-only skills and distilled memories belong in the repository's `.agents
 2. Check relative links, referenced paths, headings, code fences, and command names.
 3. Reconcile changed source-map entries against the current tracked inventory/CMake owners and changed CLI examples against the live parser/dispatch source.
 4. Compare changed developer guide sections across all five editions. Check the corresponding tables, row counts, and status wording in each document family in scope.
-5. When skills are in scope, validate every changed `SKILL.md` frontmatter plus any matching `agents/openai.yaml` description or prompt, and confirm the indexes in `AGENTS.md` and the paired AI guides still describe the same routing.
+5. When skills are in scope, validate every changed `SKILL.md` frontmatter plus any matching `agents/openai.yaml` description or prompt, and confirm the indexes in `AGENTS.md` and the five AI guides still describe the same routing.
 6. Inspect ignored documents directly if the user placed them in scope; Git status cannot prove their contents.
 7. For AI-asset migration, verify project ownership from content, classify raw summaries by normalized header `cwd`, compare same-name files before copying, and confirm ignored archives remain ignored. If external mixed registries need cleanup, use their managed update mechanism rather than treating the project copy as physical deletion.
 8. Skip compilation for pure prose changes unless the documentation changes a command that should be smoke-tested; honor an explicit no-build boundary.

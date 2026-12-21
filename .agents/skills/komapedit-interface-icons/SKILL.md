@@ -20,7 +20,7 @@ description: Add, replace, or verify komapedit interface control icons. Use for 
 
 ## Wire the control
 
-- Use the App-owned `toolbar_icons_.button()` for icon-only controls. Extend the same renderer when the requested control pairs a glyph with visible text. Use a stable caller ID scope when the same glyph appears more than once in an ImGui window.
+- Use the App-owned `toolbar_icons_.button()` for a single glyph. Use `toolbar_icons_.combined_button()` for paired actions such as Apply and Open. The pair shares one focus target and a translated tooltip. Give repeated controls distinct ImGui ID scopes.
 - Preserve the control's position, keyboard navigation, state and action for a visual replacement. Use the owning mode or action state for selected and disabled styling. Call the existing state transition on activation, and request a frame with `wake_main_window()` after a mode change so the selected outline updates while the pointer is still.
 - Reuse the translated action name for the tooltip. Keep hover feedback immediate in the event-driven frame loop. Apply [the multilingual UI skill](../komapedit-trilingual-ui-menu-change/SKILL.md) when adding or changing visible wording.
 - Keep rendering and resource lifetime in [the shared icon cache](../../../src/main_window/toolbar_icons.cpp). Round `16 × ImGui::GetWindowDpiScale()` to get the display size. Choose the smallest source that covers it, using the 80 px source for larger requests. Decode embedded PNGs with WIC on the first use of each icon and source size. Set every pixel's RGB to white, preserve straight alpha, tint with the current ImGui style, and align the image rectangle to whole pixels. Use the existing `LoadError` path for required resource failures.

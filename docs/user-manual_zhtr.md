@@ -66,6 +66,7 @@
 - `最近開啟的地圖`：重新開啟最近使用的地圖，或清除歷史記錄。
 - `重新載入`：重新讀取目前地圖、重新整理已啟動的 3D 場景，並重新載入目前單模型預覽。快速鍵為 `F5`。存在未儲存更改時，程式會先要求確認。
 - `匯出 CSV...`：選擇目錄，匯出目前自軌道和各條其他軌道的幾何資料，並覆蓋目錄中的同名檔案。不同軌道產生相同輸出檔名時停止匯出，詳情可在主控台檢視。CSV 欄位說明見後文附錄。
+- `匯出影像`（香港介面為「匯出圖像」）可將平面圖、縱斷面圖、曲線半徑圖、3D 場景或佈景模型預覽儲存為 PNG。開啟檢視並等候地圖或模型載入後，從子選單選取畫布。程式會切換至對應分頁，按目前像素尺寸匯出背景、座標軸與標註。覆寫前會要求確認。
 - `離開`：關閉程式。存在未儲存更改時，可選擇儲存、放棄或取消離開。
 
 開啟 `BveTs Scenario 2.00` 格式的檔案後，可檢視 Scenario 內容並載入其中的地圖：
@@ -115,7 +116,7 @@
 #### 語言與說明
 
 - 在 `語言` 選單中直接選擇 `English`、`日本語` 或 `한국어`。`中文` 子選單提供 `简体`、`台湾繁體` 和 `香港繁體`。目前語言會顯示勾選標記，選擇會在下次啟動時還原。
-- `說明`：開啟線上文件、問題回報頁面或「關於」視窗。
+- `說明`：開啟線上文件、問題回報頁面或「關於」視窗。「關於」顯示應用程式版本。從 Git 工作區建置時還會顯示提交雜湊與分支。
 
 ### 3. 工具列
 
@@ -174,6 +175,32 @@
 
 - 把滑鼠移到軌道附近，可即時檢視里程、標高、坡度、曲線半徑和目前限速。
 - 在平面圖、縱斷面圖或曲線半徑圖中按兩下，可把三個檢視的測量位置同步到該里程。
+
+#### 在 2D 按里程新增地圖元素
+
+啟用編輯模式，在 2D 工具列選取軌道定位圖示。將游標移到平面圖的自軌道附近，或在縱斷面圖、曲線半徑圖的橫軸選取里程。平面圖以紅色叉號標示位置，兩張圖表以紅色垂直線標示同一里程。平面圖上方會顯示與測量模式相同的資訊。
+
+在有效位置按一下滑鼠左鍵即可開啟已填入 `distance` 的精靈，拖曳則平移畫面。關閉編輯模式後，會回到先前的移動或測量模式。
+
+#### 自軌道線形編輯
+
+啟用編輯模式後，在 2D 工具列選取鉛筆，三個檢視會結束測量模式。在平面圖沿軌道拖曳曲線、緩和段或坡度端點，或在縱斷面圖水平拖曳坡度標記。里程以拖曳起點為基準，每次移動 5 m。按 **Esc** 可還原拖曳前的值。
+
+拖曳圓曲線的起點或終點時，明確指定的前置緩和起點會一起移動。直接拖曳緩和起點可改變緩和段長度。`Curve.Interpolate` 和 `Legacy.Curve` 每次移動一個端點。
+
+在 `Gradient.Begin` 標記上向上或向下滾動，每格增加或減少 0.1‰。標記與曲線陰影重疊時優先調整坡度。
+
+在曲線陰影上滾動，每格調整帶正負號的半徑 5 m，也適用於 `Legacy.Curve`。圓曲線取起點的半徑，緩和段及內插段取終點明確指定的半徑。共用同一半徑來源的區段只顯示一個標籤，優先標在可見的圓曲線上。跨越零時會先停在零，再滾動才會改變方向。按住 **Shift** 滾動可旋轉畫面。
+
+平面圖與縱斷面圖會預覽草稿。放開滑鼠或停止滾動後送交驗證。通過後更新工作副本、曲線半徑圖、表格及 3D 場景。按「儲存」寫入檔案。
+
+#### 其他軌道變化點
+
+啟用編輯模式並選取 2D 工具列的鉛筆，在「其他軌道」表顯示目標軌道。要在縱斷面圖編輯，請在「2D 檢視」選單開啟「縱斷面其他軌道」。平面圖可調整里程和橫向位置，縱斷面圖可調整里程和高度。兩者均從拖曳起點以 1 m 為單位調整。
+
+在 3D 選取模式點選變化點標牌，使用平移操縱器。X 軸調整橫向位置，Y 軸調整高度，每次 0.001 m。Z 軸以 1 m 調整里程。`Position` 可調整兩個位置欄位。X 或 Y 內插有明確位置參數時可調整該軸。無參數內插、超高與軌距陳述式可調整里程。
+
+拖曳時各檢視同步預覽。按 **Esc** 還原草稿，放開滑鼠則驗證並套用至工作副本。若 2D 標記重疊，按右鍵從「屬性/編輯」選取原始陳述式。按「儲存」寫回原始檔。
 
 #### 標記、定位與編輯
 
@@ -314,14 +341,14 @@ komapedit 相容 Station List 0.04+、Structure List 1.00+、Signal Aspects List
 - 「重新載入（模型）」重新讀取場景使用的模型，保留目前地圖和攝影機位置。
 - 「關閉」釋放目前場景；視窗本身仍可保持開啟。
 
-「模式」旁的手掌、指標和軌道定位點分別切換至「移動」「選取」和「里程選取」。目前模式以外框標示，滑鼠停在按鈕上時會顯示模式名稱。
-右側的「平移」和「旋轉」圖示用於切換放置操縱器。詳見[在 3D 場景中即時調整](#在-3d-場景中即時調整)。
+「模式」旁的手掌、指標和軌道定位點分別切換至「移動」「選取」和「在目前里程新增地圖元素」。目前模式以外框標示，滑鼠停在按鈕上時會顯示模式名稱。
+「操縱器」旁的「平移」和「旋轉」圖示用於切換放置操縱器。詳見[在 3D 場景中即時調整](#在-3d-場景中即時調整)。
 
 #### 移動模式與快速鍵
 
 把滑鼠停在 3D 畫布上時可使用以下操作：
 
-鍵盤移動在「移動」「選擇」和「里程選擇」三種模式中都可用；滑鼠左鍵拖曳轉動視角只在「移動」模式中可用。
+鍵盤移動在「移動」「選取」和「在目前里程新增地圖元素」三種模式中都可用；滑鼠左鍵拖曳轉動視角只在「移動」模式中可用。
 
 | 操作 | 功能 |
 | --- | --- |
@@ -334,17 +361,18 @@ komapedit 相容 Station List 0.04+、Structure List 1.00+、Signal Aspects List
 
 攝影機速度可在「3D畫布設定」中調整，也可透過工具列跳轉到車站或指定里程。攝影機最遠可後退至自軌道起點前 100 m。開啟「平面圖上顯示目前位置」後，2D 平面圖同步顯示攝影機位置。
 
-#### 選擇模式
+#### 選取模式
 
 - 把滑鼠移到場景物件或標記上可醒目提示目標。
+- 啟用編輯後，以滑鼠左鍵點選醒目顯示的可編輯目標，開啟「屬性/編輯」。
 - 右鍵物件或標記可定位到對應的地圖資訊表格；連續佈景還可跳到起點或結束/變化位置。
 - 右鍵號誌機，選擇「切換號誌顯示狀態」，可按索引和佈景 key 切換該物件的預覽模型。
 - 編輯模式下，同一選單還會提供「屬性/編輯」和刪除操作。編輯操縱器見第 10 節。
 
-#### 里程選擇模式
+#### 在目前里程新增地圖元素
 
 - 滑鼠附近會顯示自軌道平面上最近的整公尺橫斷面和里程標籤。
-- 編輯模式下，右鍵該位置可選擇「在目前里程新增地圖元素」，精靈會自動填寫 distance。
+- 啟用編輯後，以滑鼠左鍵點選該位置，即可開啟已填入 `distance` 的精靈。
 
 #### 場景疊加資訊與設定
 
@@ -410,14 +438,14 @@ FPS 顯示場景畫布的重新整理頻率，空閒時保留上次統計值。
 - `Structure.Put`、完整式 `Signal.Put` 和 `Repeater.Begin` 從**平移**模式開始。按場景工具列的**旋轉**可顯示 X、Y、Z 旋轉環，按**平移**可返回箭頭。目前模式按鈕有外框並停用，另一個按鈕可用。屬性/編輯關閉、場景無法使用目前草稿或目標只支援位置編輯時，兩個按鈕都會停用。
 - 拖曳 X、Y 或 Z 環可調整 `rx`、`ry` 或 `rz`。按住 **Shift** 時以起始角度為基準，每 15° 吸附。拖曳時按 **Esc** 可還原手勢開始前的草稿。
 - `Sound3D[soundKey].Put(x, y)` 的 X/Y 軸以 0.001 m 調整相對位置，Z 軸以整公尺調整里程。
-- `Structure.Put0` 和 `Repeater.Begin0` 使用 Z 軸調整整公尺里程；新增座標偏移後可使用完整座標操縱器。
+- `Structure.Put0` 和 `Repeater.Begin0` 使用 Z 軸調整整公尺里程；新增座標偏移後可使用完整座標操縱器。短式 `Signal.Put` 可編輯擴充欄位並確認轉換為完整形式，再使用旋轉功能。
 - 修改 `Structure.Put` 或 `Repeater.Begin` 的 Z 偏移後，偏移絕對值超過 5 m 時，選**是**會將偏移的整公尺部分計入里程，Z 保留餘量。選**否**會保留里程和完整偏移。兩種選擇都會將編輯套用到預覽。
 - 帶顯式 End 的 Repeater 可在結束位置透過 Z 軸調整整公尺結束里程。
 - `Structure.PutBetween` 使用 Z 軸調整整公尺里程，並即時重新計算變形後的模型。
 
 #### 新增地圖元素精靈
 
-從工具列「新增地圖元素」開啟精靈，或在 3D「里程選擇」模式中右鍵目前里程開啟。選擇目標原始檔、範本並填寫參數；已載入的地圖原始檔（包括空白或無距離陳述式的檔案）均可作為目標。
+從工具列選擇「新增地圖元素」，或在 2D 檢視或 3D 場景中點選里程，即可開啟精靈。選擇目標原始檔、範本並填寫參數；已載入的地圖原始檔（包括空白或無距離陳述式的檔案）均可作為目標。
 
 新增或移動元素時，程式會自動安排距離陳述式並保留其他陳述式與註解。需要手動定位時，在文字預覽中選中醒目提示的陳述式邊界，點選「確定」繼續；需要指定距離運算式時，在提示框中填寫原始字串並點選「套用」。
 
@@ -431,6 +459,8 @@ FPS 顯示場景畫布的重新整理頻率，空閒時保留上次統計值。
 - **音效**：地圖音效、3D 音源、走行音、輪緣摩擦音和道岔音。
 - **效果**：背景、駕駛台亮度、霧、光照參數和繪製距離。
 - **其他**：自訂訊息，作為註解放在地圖檔頭下方。
+
+勾號表示「確定」，勾號和鉛筆之間帶 `&` 的按鈕表示「確定並編輯」。將游標停在按鈕上可查看名稱，按叉號關閉精靈。
 
 「確定」新增元素並保持精靈開啟。「確定並編輯」在新增成功後關閉精靈，開啟新元素的「屬性/編輯」視窗或「自訂訊息」分頁。Repeater 的變化點精靈使用「確定」。
 
@@ -463,6 +493,8 @@ BveTs Map 2.02
 
 #### 新增檔案精靈
 
+建立空白專案時，選擇「預設 → BVETs Project」，輸入專案名稱並選取現有目錄。精靈在該目錄建立 Scenario 和 `README.md`，在專案同名子目錄建立地圖和五份關聯資源清單。遇到同名目標時先解決衝突。按勾號確認建立，按勾號和開啟資料夾之間帶 `&` 的按鈕還會載入 Scenario。
+
 從 `檔案 -> 新增...` 開啟，可建立 Map、Scenario、Structure List、Signal Aspects List、Sound List、Sound3D 使用的 Sound List 和 Station List。
 
 1. 選擇檔案類型，輸入不含副檔名的名稱，選擇 `.txt` 或 `.csv`，再選擇目錄。
@@ -476,6 +508,56 @@ BveTs Map 2.02
 Scenario 範本提供 `Title`、`Route`、`RouteTitle`、`Vehicle`、`VehicleTitle`、`Author`、`Image`、`Comment` 八個欄位。路徑欄位各接受單一路徑，欄位值須避開 `#`、`;` 等註解字元；多候選路徑與權重可在載入後的「Scenario 檔案」分頁編輯。
 
 精靈立即建立檔案，`include` 或相應 `*.Load` 引用則先套用到地圖預覽，再由工具列「儲存」寫入。每種資源清單可引用一份；更換已引用的檔案請使用對應表格頂端「檔案路徑」的右鍵選單。
+
+## 命令列
+
+在安裝目錄用 PowerShell 或命令提示字元執行 `.\kme-cli.exe`。省略子命令可進入互動工作階段，在 `>>` 提示前會顯示版本與可用的 Git 資訊。附加子命令可執行一次。兩種方式均可用 `--input PATH` 開啟地圖或 Scenario，並以 `--unit-distance M` 設定取樣間隔（預設 25 m）。各層命令均支援 `--help`。含空格的路徑或值請加雙引號。
+
+Scenario 只有一個 Route 候選項時，程式會嘗試載入對應地圖。使用 `scenario candidate list route` 列出從 0 起算的索引，啟動時以 `--route-index N` 或在工作階段以 `scenario select N` 選取。直接開啟地圖時只需指定輸入檔。
+
+```powershell
+.\kme-cli.exe
+.\kme-cli.exe --input "C:\BVE Routes\Map.txt" map info
+.\kme-cli.exe --input "C:\BVE Routes\Scenario.txt" --route-index 0
+```
+
+在提示字元輸入 `open PATH` 開啟檔案、`reload` 重新載入或 `exit` 離開。`map info` 顯示地圖、里程範圍及編輯狀態。`element list` 可搭配 `--kind`、`--source`、`--from`、`--to` 篩選，`element show ID` 顯示原文和求值結果。`resource list KIND` 與 `resource show KIND ID` 的類型為 `station`、`structure`、`signal`、`sound` 或 `sound3d`。`source show PATH` 顯示工作副本中已載入的原始檔，相對路徑以地圖目錄為準。
+
+| 操作 | 命令 |
+| --- | --- |
+| 新增繪製距離變化點 | `element add drawDistance.change --field distance=100 --field value=800` |
+| 修改號誌限速參數 | `element set ID --field values.2=56` |
+| 修改車站清單註解 | `resource set station ID --field "comment=車庫附近"` |
+| 插入檔案引用 | `element add include --field includePath=Part.txt` 或 `element add resourceList.load --field resourceListKind=structure --field resourceListPath=Structures.csv` |
+| 修改 Scenario 標題 | `scenario set --field "Title=晚間班次"` |
+| 調整候選路徑與權重 | `scenario candidate set route 0 --path Alternate.txt --weight 2.5` |
+
+`element kinds` 列出可新增的類型和形式。重複指定 `--field NAME=VALUE` 填入欄位，以 `--target-file PATH` 指定子地圖或清單，在資源列前插入時指定 `--before ID`。將關聯的 `element` 或 `resource` 編輯逐行寫入 UTF-8 檔案，用 `edit batch FILE` 一起套用。成對插入的 Repeater Begin 和 End 使用相同的 `--pair` 值。
+
+需要解決里程時，依報告提供 `--resolution-key`、`--boundary` 及相關運算式或確認選項後重試。將 Put 或 Begin 轉為零偏移形式時指定目標方法，捨棄非零偏移需加 `--confirm-offset-loss`。短式 `Signal.Put` 轉為完整形式使用 `--field form=full --confirm-signal-full`。既有 `null` 號誌限速在編輯其他值時保留，新增限速使用數字。
+
+用 `element list --kind otherTrain.enable` 或 `element list --kind otherTrain.stop` 取得 ID，以 `element set ID` 修改里程或參數。新增時提供 `trainKey`、`distance`。Enable 的 `time` 接受時刻或秒數。Stop 的 `decelerate` 和 `accelerate` 使用 km/h/s，`stopTime` 使用秒，`speed` 使用 km/h。
+
+工作階段會將地圖和資源清單修改套用至記憶體，Scenario 使用獨立草稿。用 `save map` 或 `revert map` 儲存或還原地圖與清單，用 `save scenario` 或 `revert scenario` 處理 Scenario。`open`、`reload`、`scenario select`、`exit` 可加 `--discard` 捨棄待處理的變更。單次編輯預設顯示驗證報告或草稿，加 `--save` 才會寫入。儲存時會核對磁碟原始檔雜湊。
+
+`scenario candidate add` 和 `delete` 保留其他候選項的順序，在 `scenario candidate set` 加上 `--implicit-weight` 可恢復預設權重 1。儲存目前 Route 的路徑變更前，先儲存或還原地圖修改。儲存後會重新載入該地圖。
+
+新增資源列時，選填欄位留空用 `--field NAME=`。Station 的欄位依序為 `stationKey`、`stationName`、`arrivalTime`、`depertureTime`、`stoppageTime`、`defaultTime`、`signalFlag`、`alightingTime`、`passengers`、`arrivalSoundKey`、`depertureSoundKey`、`doorReopen`、`stuckInDoor`。
+
+Structure 使用 `structureKey` 和 `filePath`。Sound 和 Sound3D 使用 `soundKey`、`filePath`、`bufferCount`，填入 `--field bufferCount=` 可使用預設值。Signal 使用 `signalAspectKey`、`mainStructureKeyCount`、`glareStructureKeyCount`，從 `structureKey1` 起先列主要佈景再列眩光佈景。
+
+使用 `export VIEW --output FILE --width W --height H` 匯出 PNG。路線檢視使用目前工作副本。模型可單獨指定 `--model-path PATH`，或用目前地圖的 `--structure-key KEY`。加 `--overwrite` 可覆寫現有 PNG。
+
+| 檢視 | 取景參數 |
+| --- | --- |
+| `plan` | `--mileage M --pixels-per-metre N` |
+| `profile` 或 `radius` | `--mileage M --span M` |
+| `scene` | `--mileage M --fov DEGREES` |
+| `model` | `--yaw DEGREES --pitch DEGREES --distance-factor N` |
+
+結果寫入標準輸出，診斷寫入標準錯誤。重新導向使用 UTF-8。查詢表格以 `\\`、`\t`、`\r`、`\n` 表示反斜線與控制字元。結束碼 `0` 表示成功，`1` 表示執行失敗，`2` 表示用法錯誤。重新導向的工作階段遇到第一個錯誤即結束，互動模式可修正後繼續。
+
+PowerShell 以 `$LASTEXITCODE` 讀取結束碼，命令提示字元使用 `%ERRORLEVEL%`，批次檔用 `exit /b %ERRORLEVEL%` 傳回。以 `Start-Process -NoNewWindow -Wait -PassThru` 搭配 `-RedirectStandardInput`、`-RedirectStandardOutput` 或 `-RedirectStandardError` 連接檔案時，讀取傳回物件的 `ExitCode`。在 `-ArgumentList` 中將含空格的路徑加上雙引號。
 
 ## 附錄：CSV 資料格式
 

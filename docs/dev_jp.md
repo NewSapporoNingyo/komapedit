@@ -91,7 +91,7 @@ ctest --test-dir build --output-on-failure
 
 `KOMAPEDIT_STRICT_WARNINGS` の既定値は無効です。CTest には `multilanguage_contract`、`typed_snapshot_contract`、`maploader_gradient_projection_contract`、`typed_edit_contract`、`maploader_diagnostics_contract`、`canvas3d_camera_contract`、`route_value_sampling_contract` の 7 契約テストを登録しています。
 
-テスト実行ファイルとヘッドレス検証の実装は Debug でのみビルドします。`build_dev.bat` は `BUILD_TESTING` を有効化し、`build_release.bat` は無効化して出力先に古い `*_tests.exe` が残っていないか確認します。`kme-cli.exe debug` コマンドと PowerShell の CLI 契約テストは別途実行します。診断の契約テストには `tests/` 内の Git 管理対象外のローカルフィクスチャが必要なため、事前に確認してください。
+テスト実行ファイルとヘッドレス検証の実装は Debug でのみビルドします。`build_dev.bat` は `BUILD_TESTING` を有効化し、`build_release.bat` は無効化して出力先に古い `*_tests.exe` が残っていないか確認します。`kme-cli.exe debug` コマンドと PowerShell の CLI 契約テストは別途実行します。診断の契約テストは `tests/` 内の Git 管理下の `map_errors.txt` や `map_error_assets/` を読み込みます。
 
 `build\bin\typed_snapshot_tests.exe slop` はオブジェクトキー式、Section の疎なインデックス、Repeater/Section の不正項目の拒否、パッチプレビュー、有限の距離程を確認します。スナップショットと編集の契約もこれらのケースを対象とします。
 
@@ -140,11 +140,14 @@ foreach ($size in 16, 20, 24, 28, 32, 40, 48, 64, 80) {
 | 数値の安全性・編集計時 | `include/numeric_safety.h`：GUI・シーンでの double から整数への変換の有限性・範囲検証。`include/operation_timing.h`：GUI と maploader を分けた、任意に有効化する steady-clock の内包時間計測 |
 | モデル読み込み | `src/model_loader/model_loader.cpp`、`include/model_loader.h`：Assimp の分離とモデルローダー API v2 |
 | メインウィンドウ | `gui_kme.cpp`、`kme.h`、`src/main_window/` の機能別モジュール：App 状態、Win32/D3D11 初期化、共通処理・背景画像、スナップショットの GUI データへの展開・読み込み、編集・距離程・Inspector・リスト下書き・新規ファイル・要素追加、ダイアログ・UI、シーン、ヘッドレス入口。新規ファイル画面は `new_element_wizard.cpp`、内容生成・ダイアログ補助は `app_dialogs.cpp`、遅延作成は `element_inspector_data.cpp`、操作契約は `headless_entrypoints.cpp` |
+| シナリオの下書きと PNG 出力 | GUI と CLI は `scenario_draft.cpp` で下書きを比較し、`kv_save_scenario_document()` 経由で保存します。`canvas_export.cpp` はキャンバスを Direct3D 11 テクスチャに合成し、PNG に書き出します。 |
 | 実行時環境・設定 | `app_settings.cpp/.h`、`runtime_paths.cpp/.h`、`maploader_runtime.cpp`：INI、実行ファイル基準のパス、DLL 読み込み、API の完全一致確認 |
 | ソース表示ツール | `file_structure_diagram.cpp`、`text_preview.cpp`：Include グラフ、作業コピーの表示、参照先の置換・解除、距離程境界の選択 |
 | タッチ入力 | `touch_input.cpp/.h` · Win32 タッチメッセージと ImGui ジェスチャー |
 | CLI と Debug の検証 | `cli_launcher.cpp` が同じディレクトリーの本体を起動し、標準ストリームと終了コードを引き継ぎます。`cli_console.cpp`、`cli_commands.cpp`、`cli_session.cpp`、`cli_map.cpp` が入出力、コマンド、作業コピーを管理します。`cli_debug.cpp` が `debug_headless.cpp/.h`、`headless_entrypoints.cpp`、`edit_benchmark.cpp`、`src/table/datatable_benchmark.cpp` による診断を登録します。 |
+| 機能別の Debug 検証 | `plan_alignment_validation.cpp` と `other_track_edit_validation.cpp` は自軌道と他軌道の編集操作、`canvas_export_validation.cpp` は画像出力を検証します。`creator_message_validation.cpp`、`legacy_fog_edit_validation.cpp`、`signal_aspect_columns_validation.cpp`、`headless_pretrain.cpp` は順に作者メッセージ、旧形式の霧、信号現示の列、先行列車の編集を検証します。 |
 | 2D ビュー | `src/canvas2d/canvas2D.cpp`：平面図・縦断面データ、`Curve.Interpolate` 端点マーカーのキャッシュ構築、平面描画。`canvas2d_view_state.cpp/.h`：移動・拡大縮小・回転・座標変換。`canvas2d_marker_cache.cpp/.h`：軌道サンプリングとマーカー・Repeater キャッシュ。`canvas2d_interaction.cpp/.h`：計測、ヒット判定、右クリック対象・操作、ソース対応。`canvas2d_background.cpp/.h`：画像座標、描画、2 点位置合わせ。`canvas2d_primitives.cpp/.h`：画面変換、クリッピング付き折れ線、グリッド、スケール、マーカー。`profile_plots.cpp`：標高・半径グラフ |
+| 曲線半径の区間 | `canvas2D.cpp` と `canvas2d_alignment.cpp` は `curve_radius_spans.h` の `visit_curve_radius_spans()` を共有し、表示と編集に使う半径区間を決定します。 |
 | 3D ビュー | `include/canvas3D.h` と `src/canvas3d/canvas3D.cpp`：公開インターフェースと処理の委譲。非公開の `canvas3d_impl.h` と機能別 `canvas3d_*.cpp` は後述。`scene_track_sampling.cpp/.h`、`scene_route_overlay.cpp/.h`：CPU サンプリングと路線情報の純粋な整形処理 |
 | テーブル・位置移動 | `src/table/datatable*.cpp`、`datatable_internal.h`、`table_navigation.cpp`：共通セル・列、統一したキャッシュ構築、検索、リソースのセル内編集、路線・効果・Scenario 画面、Debug ベンチマーク、行・平面図・シーン間の移動 |
 | 共通マーカー | `include/map_marker_visuals.h`、`map_marker_visuals.cpp`：2D/3D 共通の外観定義 |
@@ -758,7 +761,7 @@ Canvas3D はシーン置換時に配置用軌道索引を作り、自軌道の�
 
 ランチャーを直接実行し、PowerShell では `$LASTEXITCODE` で終了コードを確認します。レポートの既定出力先は標準出力です。ファイルに保存するには `--headless-output FILE` を指定します。
 
-CLI 契約テストは Windows PowerShell 5.1 以降で実行します。引数の引き渡し、リダイレクト、終了コードを確認します。UTF-8 と Shift-JIS の一時フィクスチャーで一括編集、5 種類のリソースリスト、Scenario の下書き、外部変更との競合を検証します。[コマンドラインの使い方](user-manual.md#command-line)
+CLI 契約テストは Windows PowerShell 5.1 以降で実行します。引数の引き渡し、リダイレクト、終了コードを確認します。UTF-8 と Shift-JIS の一時フィクスチャーで一括編集、5 種類のリソースリスト、Scenario の下書き、外部変更との競合を検証します。[コマンドラインの使い方](user-manual_jp.md#コマンドライン)
 
 ```powershell
 powershell.exe -NoProfile -File .\tests\cli_contract.ps1 -Executable .\build\kme-cli.exe

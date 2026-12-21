@@ -14,10 +14,10 @@ Resolve conflicts in this order:
 
 Use the documents by ownership:
 
-- `README.md` / `docs/README_zhcn.md`: user-visible behavior, setup, usage, supported syntax, and limitations.
+- `README.md` and `docs/README_*.md` cover setup, features, supported syntax, and limitations. `docs/user-manual*.md` covers GUI operations, CLI commands, and exports.
 - `TODO.md`: unfinished work only; `docs/TODO_done.md`: completed-work archive.
 - The five developer guides cover human development setup, architecture, the source map, and validation. Use `docs/dev.md` as the baseline. Update the corresponding content in `docs/dev_zhcn.md`, `docs/dev_zhtr.md`, `docs/dev_jp.md`, and `docs/dev_ko.md` in the same change.
-- `docs/ai-dev.md` / `docs/ai-dev_zhcn.md`: guidance for people operating AI coding tools.
+- `docs/ai-dev*.md` guides people operating AI coding tools. The README, user manual, developer guide, and AI guide each have English, Simplified Chinese, Traditional Chinese, Japanese, and Korean editions.
 - `.agents/skills/*`: repeatable AI execution workflows.
 - `.agents/memories/*`: durable lessons and historical task evidence.
 
@@ -209,7 +209,7 @@ Run `.\get_3rd_party_packages.bat` for third-party setup. See the [developer gui
 - Normal changes use Debug first. Release is required only for release packaging/distribution, runtime dependency layout, optimization-specific behavior, or explicit request.
 - Strict self-owned warnings require an explicit configure with `-DKOMAPEDIT_STRICT_WARNINGS=ON -DBUILD_TESTING=ON`.
 - Registered Debug CTest contracts are `multilanguage_contract`, `typed_snapshot_contract`, `maploader_gradient_projection_contract`, `typed_edit_contract`, `maploader_diagnostics_contract`, `canvas3d_camera_contract`, and `route_value_sampling_contract`. Run Debug CLI commands and `tests/cli_contract.ps1` explicitly.
-- The diagnostics contract needs ignored local fixtures under `tests/`; verify availability before interpreting a clean-checkout failure.
+- `maploader_diagnostics_contract` uses tracked fixtures under `tests/`, including `map_errors.txt` and `map_error_assets/`.
 - Use `komapedit-cli-debug-workflow` to select CLI and contract checks. Run `kme-cli.exe debug <command>` from a Debug build and read `$LASTEXITCODE` in PowerShell.
 - Record build, contract, CLI, and manual GUI evidence for the checks performed.
 - The building may take a long time, so recommend setting the timeout to 300 seconds.

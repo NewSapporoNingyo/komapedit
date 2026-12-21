@@ -30,6 +30,8 @@
 
 [`komapedit-develop`](../.agents/skills/komapedit-develop/SKILL.md) は、機能の追加や動作の変更に使います。
 
+操作アイコンの追加や差し替えには [`komapedit-interface-icons`](../.agents/skills/komapedit-interface-icons/SKILL.md) を使います。対象のコントロールと操作、DPI とツールチップの確認条件を指定します。
+
 ```text
 $komapedit-develop を使用してください。
 依頼内容：[機能、対象の操作手順、制約、完了条件]
@@ -69,10 +71,12 @@ $komapedit-slop-fix を使用してください。
 
 [`komapedit-write-docs`](../.agents/skills/komapedit-write-docs/SKILL.md) は、文書の改訂やコード変更に伴う説明の更新に使います。対象読者、ファイル、言語を指定し、現在のソース、テスト、ビルドスクリプトを根拠にします。
 
+README、ユーザーマニュアル、開発者ガイド、AI 開発ガイドには、英語、簡体字中国語、繁体字中国語、日本語、韓国語の 5 つの版があります。変更した箇所は各言語版に反映します。
+
 ```text
 $komapedit-write-docs を使用してください。
 内容と読者：[説明する現在の動作・手順と、対象読者]
-ファイルと言語：[文書のパス、内容をそろえる英語・簡体字中国語の版]
+[対象の文書と各言語版] の内容をそろえてください。
 変更範囲：ドキュメントのみ。
 ```
 

@@ -10,7 +10,7 @@ For day-to-day Map and Scenario queries, edits, and PNG exports, use the [CLI wo
 ## Choose validation for the change
 
 - Build Debug with `.\build_dev.bat` when a fresh build is needed. For strict validation, configure with `-DKOMAPEDIT_STRICT_WARNINGS=ON -DBUILD_TESTING=ON`. Use `.\build_release.bat` for Release-specific or packaging checks.
-- Run affected registered contracts with `ctest --test-dir build -C Debug --output-on-failure`. CTest includes `multilanguage_contract`, `typed_snapshot_contract`, `maploader_gradient_projection_contract`, `typed_edit_contract`, `maploader_diagnostics_contract`, `canvas3d_camera_contract`, and `route_value_sampling_contract`. The diagnostics contract needs local `tests/` fixtures. Specialized binary modes such as `build\bin\typed_snapshot_tests.exe signal-glare <map-path>` run separately.
+- Run affected registered contracts with `ctest --test-dir build -C Debug --output-on-failure`. CTest includes `multilanguage_contract`, `typed_snapshot_contract`, `maploader_gradient_projection_contract`, `typed_edit_contract`, `maploader_diagnostics_contract`, `canvas3d_camera_contract`, and `route_value_sampling_contract`. The diagnostics contract uses fixtures tracked in `tests/`. Specialized binary modes such as `build\bin\typed_snapshot_tests.exe signal-glare <map-path>` run separately.
 - Run `powershell.exe -NoProfile -File .\tests\cli_contract.ps1 -Executable .\build\kme-cli.exe` for the launcher, redirected input, exit codes, typed working copies, encoding, Scenario drafts, and disk conflicts. Pass `.\build_release\kme-cli.exe` to validate the Release launcher. The script creates its own fixtures.
 - Invoke `kme-cli.exe debug` subcommands explicitly on the Debug build. Use `debug --help` for the inventory and `debug COMMAND --help` for required inputs and options. [Command registration](../../../src/main_window/cli_debug.cpp) · [Developer validation guide](../../../docs/dev.md#validation)
 
@@ -18,10 +18,10 @@ For day-to-day Map and Scenario queries, edits, and PNG exports, use the [CLI wo
 
 Run examples from the repository root and supply Map, Scenario, or fixture paths as positional arguments to the selected Debug command. `load-map` and `load-scenario` accept `--load-profile preview|edit` and default to `preview`. Set `--unit-distance` on commands that take a sampling interval. Debug Scenario commands with `--scenario-index` use a zero-based Route index. Diagnostics write their report to stdout by default. Add `--headless-output FILE` to write the report to a file.
 
-Replace `<MAP>` with the path to any BVE Map. Run this read-only smoke test.
+Replace `<SCENARIO>` with the path to a BVE Scenario whose first Route opens a Map.
 
 ```powershell
-.\build\kme-cli.exe debug load-scenario <MAP> --scenario-index 0 --headless-output .\build\cli-load-scenario.txt
+.\build\kme-cli.exe debug load-scenario "<SCENARIO>" --scenario-index 0 --headless-output .\build\cli-load-scenario.txt
 $LASTEXITCODE
 Get-Content -Encoding utf8 -LiteralPath .\build\cli-load-scenario.txt
 ```
