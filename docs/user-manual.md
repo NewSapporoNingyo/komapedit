@@ -57,6 +57,8 @@ The main window contains these areas:
 
 If you close a window, reopen it from `Map Info List`, `2D View`, `3D View`, or `Auxiliary Info`. Window visibility and docking layout are saved automatically.
 
+![Main window areas: top menu, toolbar, 2D view, profile, curve radius, map info tables, console, and status bar](images/manual-en-02-station-navigation.png)
+
 ### 2. Top Menu
 
 #### File
@@ -77,6 +79,8 @@ Opening a `BveTs Scenario 2.00` file lets you view its Scenario data and load a 
 - If Route is missing or invalid, or you cancel the choice, you can still view and edit the Scenario. Vehicle entries show their referenced paths and weights.
 - Toolbar `Save` or `Ctrl+Shift+S` writes Scenario changes directly to its file. When both the map and Scenario have changes, the map is saved first. If Route candidate paths or their order have also changed, the program prompts you to save the Scenario again. After saving, use `Reload` to load the selected map.
 - Recent files, background alignment history, and reloads use the Scenario file as the entry point. Reload rereads the Scenario, selects a Route when needed, and refreshes models. `Reload Track Geometry` keeps scene models and the camera where possible.
+
+![File menu with Export Image and the canvas type submenu](images/manual-en-03-image-export.png)
 
 #### Options
 
@@ -135,6 +139,8 @@ Hover over an icon to see its action name. The circular arrows with a wave mark 
 
 The global shortcuts are `F5` for Reload and `Ctrl+Shift+S` for Save. See sections 5 and 9 for 2D and 3D canvas controls.
 
+![Station Jump dropdown, selected station, and Jump to distance input](images/manual-en-01-station-selection.png)
+
 ### 4. Status Bar and Console
 
 #### Bottom Status Bar
@@ -142,6 +148,8 @@ The global shortcuts are `F5` for Reload and `Ctrl+Shift+S` for Save. See sectio
 - `Err` and `Warn` on the left show the number of errors and warnings. Click this area to view a summary.
 - The status text in the middle shows states such as Loading, Ready, Applying changes, and Saved. After a long operation finishes, it also shows the elapsed time.
 - `+`, `-`, and `M` on the far right count unsaved additions, deletions, and modifications applied to the map working copy. Each edited element or resource-list row counts once. Hover over the counts for the legend. Saving the map, reverting all edits, reloading from disk, or opening another map clears the counts.
+
+![Err/Warn counts in the status bar and the Errors and Warnings summary](images/manual-en-04-status-diagnostics.png)
 
 #### Console Window
 
@@ -179,11 +187,15 @@ The Profile chart shows mileage and elevation. The Curve Radius chart distinguis
 - Move the pointer near the track to see its mileage, elevation, gradient, curve radius, and current speed limit.
 - Double-click the Plan, Profile, or Curve Radius chart to move all three measurement positions to that mileage.
 
+![Measure mode readout, red X, and synchronized red chart lines](images/manual-en-05-synchronized-measurement.png)
+
 #### Add Map Elements by Mileage in 2D
 
 Enable editing and select the track pin on the 2D toolbar. Move the pointer near the own track in the Plan, or over the Profile or Curve Radius chart to pick a mileage along the horizontal axis. The Plan marks the mileage with a red X, both charts draw red vertical lines, and the readout above the Plan shows the same route information as Measure mode.
 
 Left-click a valid position to open the New Map Element Wizard with `distance` filled in. Drag to pan the view. Turning off editing restores the preceding Move or Measure mode.
+
+![Track-pin tool, red mileage X, readout, and synchronized chart lines](images/manual-en-16-element-position.png)
 
 #### Own-Track Alignment Editing
 
@@ -213,6 +225,8 @@ The views share a track preview during the gesture. Press **Esc** to restore the
 - In edit mode, right-click supported markers for `Properties/Edit` or `Delete`. Visible `Curve.Interpolate` markers with a source row are available in the same menu. The `CG`/`CC`/`CF` markers follow their display switches.
 - Right-click a gradient marker in the Profile to open its edit menu.
 
+![Map marker and the right-click Locate in Map Structure List menu](images/manual-en-06-marker-navigation.png)
+
 #### Background Image
 
 Click `Import` in the Background Image group of the `2D View` menu to select an image. `Show` controls its visibility. `Adjust` opens a floating panel with live position, width, height, and rotation fields and a brightness slider.
@@ -239,6 +253,10 @@ The current map or Scenario history stores the image path and alignment settings
 - In a map-placement row, right-click a resource key to jump to the matching Structure List, Signal Aspects List, or sound definition.
 - With editing enabled, right-click an editable element's cell for `Properties/Edit` or `Delete`. Some tables also open `Properties/Edit` on double-click.
 
+![Right-click a mileage cell to locate it in the Plan or 3D scene preview](images/manual-en-07-table-navigation.png)
+
+![Search unused models button, result summary, and highlighted unused rows](images/manual-en-11-unused-resources.png)
+
 #### Stations and Structures
 
 - **Station List**: The upper part shows `Station.Put` stop mileage, door side, and stopping tolerances before and after the stop position; choose `Properties/Edit` from the context menu to change them. The lower part uses inline editing for definitions loaded by `Station.Load`, including station names, arrival/departure times, stop times, and sounds.
@@ -247,6 +265,10 @@ The current map or Scenario history stores the image path and alignment settings
 - **Structure List**: Shows each structureKey and model path. Right-click a key to preview the model or fill that key into an open New Map Element Wizard of a matching type.
 - **Repeater List**: Groups `Repeater.Begin`/`Begin0`/`End` statements with the same key into intervals, with jumps to start, end, and change points. Use `Properties/Edit` to adjust segment parameters, model order, and end mileage. See section 10 for details.
 - **Other Train List** shows each train's enable time, trigger mileage, and stop points. In Edit Mode, type directly into the two fields. Enter a time such as `08:13:30` or seconds since midnight. Press Enter or leave the fields to submit the edit for background validation. Use **Add Enable** when a train has an empty pair of fields, or **Add Stop Point** to create a stop. Outside Edit Mode the fields are read-only and the add buttons are disabled. Right-click a stop in the table or Plan to edit it or locate it in the other view. The definition checkboxes control each path and keep their values when the same map is reloaded.
+
+![Right-click a structureKey cell to find it in the Structure List](images/manual-en-08-structure-lookup.png)
+
+![Exact-match structure search result and Preview Model](images/manual-en-09-structure-search-result.png)
 
 #### Track Geometry, Signals, and Sections
 
@@ -297,12 +319,16 @@ Store comments at the end of a resource definition as `#--kme--comment:"content"
 
 Open this window from `Auxiliary Info -> Other -> File Structure Diagram`. The entry map is on the left, and its included submaps are shown by level to the right. Hover over a node to see the Include argument and absolute path.
 
+![Entry map, included submap, and Preview Text menu](images/manual-en-12-file-structure.png)
+
 #### Viewing Files
 
 - Right-click a valid node and choose `Preview Text` to view its source and line numbers in the read-only Text Preview.
 - The source filename in `Properties/Edit` also offers `Preview Text`. It refreshes after validation so you can inspect the working copy before saving.
 - `Open in File Explorer` opens the target directory; a missing directory is reported in the Console.
 - Missing or invalid Include targets are red. Text preview, submap import, and new-submap actions are disabled for them.
+
+![Text Preview source path, line numbers, and selected source line](images/manual-en-13-text-preview.png)
 
 #### Editing Includes
 
@@ -335,6 +361,8 @@ The toolbar provides these actions:
 - Drag with the left mouse button to rotate the model. Scroll the mouse wheel to zoom.
 
 Check the Console for details of model or texture loading failures.
+
+![Reference grid button, preview model, and +X / +Y / +Z directions](images/manual-en-10-model-preview.png)
 
 ### 9. 3D Scene Preview
 
@@ -372,6 +400,8 @@ Set the camera speed in `3D Canvas Settings`. Use the toolbar to jump to a stati
 - Right-click an object or marker to locate its Map Info table. For a Repeater, you can also jump to the start or end/change position.
 - Right-click a signal and choose `Switch Signal Aspect` to switch its preview model by aspect index and structure key.
 - With editing enabled, the same menu also provides `Properties/Edit` and delete actions. See section 10 for edit gizmos.
+
+![Select mode signal object and Switch Signal Aspect submenu](images/manual-en-14-signal-aspect.png)
 
 #### Add Map Element at Current Mileage
 
@@ -446,9 +476,13 @@ Open `Properties/Edit` and drag a supported object's gizmo. Release it to submit
 - A Repeater with an explicit End provides a Z axis at its end position to adjust the end mileage in whole meters.
 - `Structure.PutBetween` uses a Z axis to change whole-meter mileage and recalculates the deformed model live.
 
+![Rotate mode, X/Y/Z rotation rings, and rx / ry / rz fields](images/manual-en-15-3d-gizmo.png)
+
 #### New Map Element Wizard
 
 Open the wizard from toolbar `Add Map Element` or by picking a mileage in the 2D view or 3D scene. Choose a target source file and template, then enter the parameters. Any loaded map source file, including a blank or distance-free file, can be a target.
+
+![New Map Element Wizard categories, target source file, distance, and OK buttons](images/manual-en-17-new-element-wizard.png)
 
 When creating or moving an element, the program arranges distance statements automatically while preserving other statements and comments. If manual placement is needed, select a highlighted statement boundary in Text Preview and click `OK` to continue. Enter any required distance expression in the prompt and click `OK`.
 
@@ -505,6 +539,8 @@ Open `File -> New...` to create a Map, Scenario, Structure List, Signal Aspects 
 3. For a Scenario, fill in the desired fields; empty fields are omitted. Use `Select File` to fill `Route`, `Vehicle`, or `Image` with a relative path.
 4. If a map is loaded, creating a Map or resource list requires editing to be enabled; confirm the target source file under `Reference in`. With no map loaded, you can create a standalone file directly.
 5. Click `Confirm` to create or reuse the file. After creating a submap, save its reference in the parent map before opening it. Standalone maps and Scenarios also offer `Confirm and Load`.
+
+![New File Wizard file types, file name, file path, and Confirm button](images/manual-en-18-new-file-wizard.png)
 
 Existing regular files are reused as they are. New files use UTF-8 and CRLF: maps and resource lists contain the standard header, while Scenarios write their contents in standard field order.
 
