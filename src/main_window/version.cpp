@@ -10,7 +10,7 @@
 namespace kme {
 
 std::string_view version_with_build_info() noexcept {
-    return "0.8.1" KOMAPEDIT_GIT_VERSION_SUFFIX;
+    return "0.9.0" KOMAPEDIT_GIT_VERSION_SUFFIX;
 }
 
 } // namespace kme
