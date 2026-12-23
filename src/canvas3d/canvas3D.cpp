@@ -45,8 +45,34 @@ void Canvas3D::set_background_color(ImVec4 color) {
     impl_->background_color_value = clamp_theme_color(color);
 }
 
-void Canvas3D::render(ImVec2 size) {
-    impl_->render(size);
+void Canvas3D::render(ImVec2 size, bool show_reference_grid) {
+    impl_->render(size, show_reference_grid);
+}
+
+bool Canvas3D::render_model_image(ImVec2 size, float yaw, float pitch, float distance_factor,
+                                  bool show_reference_grid, std::string& error) {
+    impl_->yaw = yaw;
+    impl_->pitch = pitch;
+    impl_->distance_factor = distance_factor;
+    const auto result = impl_->render_model_preview_target(
+        static_cast<int>(size.x), static_cast<int>(size.y), show_reference_grid);
+    if (result.state != Impl::ModelPreviewRenderResult::State::Drawn) {
+        error = result.state == Impl::ModelPreviewRenderResult::State::Empty
+            ? "Model export requires a loaded model" : result.error;
+        return false;
+    }
+    error.clear();
+    impl_->draw_model_image(ImGui::GetCursorScreenPos(), size, result.reference_projection);
+    return true;
+}
+
+bool Canvas3D::render_scene_image(ImVec2 size, float vertical_fov, const Canvas3DSceneUiText& ui_text,
+                                  std::string& error) {
+    const auto projection = impl_->scene_view_projection(
+        static_cast<int>(size.x), static_cast<int>(size.y), vertical_fov);
+    if (!impl_->render_scene_preview_target(projection, ImVec2(), false, false, &error)) return false;
+    impl_->draw_scene_image(ImGui::GetCursorScreenPos(), size, ui_text, impl_->scene_stats(), false);
+    return true;
 }
 
 bool Canvas3D::load_scene(Canvas3DScene scene, std::string& error,
@@ -218,6 +244,19 @@ bool Canvas3D::update_scene_repeater_segment(const Canvas3DPlacementEditTarget& 
 
 void Canvas3D::clear_scene_placement_edit_target() {
     impl_->clear_scene_placement_edit_target();
+}
+
+bool Canvas3D::set_scene_other_track_preview(std::vector<Canvas3DOtherTrackPreview> tracks,
+                                          std::string& error) {
+    return impl_->set_scene_other_track_preview(std::move(tracks), error);
+}
+
+std::optional<Canvas3DPlacementGizmoMode> Canvas3D::scene_placement_gizmo_mode() const {
+    return impl_->scene_placement_gizmo_mode();
+}
+
+bool Canvas3D::set_scene_placement_gizmo_mode(Canvas3DPlacementGizmoMode mode) {
+    return impl_->set_scene_placement_gizmo_mode(mode);
 }
 
 Canvas3DSceneFrameResult Canvas3D::render_scene_preview(

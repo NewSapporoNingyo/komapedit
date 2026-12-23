@@ -14,6 +14,7 @@
 #include "imgui.h"
 #include <d3d11.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <string>
@@ -21,13 +22,47 @@
 
 using namespace canvas3d_detail;
 
+namespace {
+constexpr int k_reference_grid_half_cells = 6;
+constexpr float k_reference_axis_radius_factor = 0.8f;
+constexpr ImU32 k_reference_grid_color = IM_COL32(78, 92, 110, 196);
+
+struct ReferenceAxis {
+    const char* label;
+    Vec3 direction;
+    ImU32 color;
+};
+
+// BVE forward corresponds to negative Z in the imported mesh.
+constexpr std::array<ReferenceAxis, 3> k_reference_axes = {{
+    {"+X", {1.0f, 0.0f, 0.0f}, IM_COL32(235, 67, 67, 255)},
+    {"+Y", {0.0f, 1.0f, 0.0f}, IM_COL32(73, 205, 91, 255)},
+    {"+Z", {0.0f, 0.0f, -1.0f}, IM_COL32(65, 126, 245, 255)},
+}};
+
+constexpr UINT k_reference_grid_vertex_count =
+    4 * (2 * k_reference_grid_half_cells + 1) + 2 * k_reference_axes.size();
+
+double reference_grid_spacing(float radius) {
+    const double target = static_cast<double>(radius) / 4.0;
+    const double decade = std::pow(10.0, std::floor(std::log10(target)));
+    for (double multiplier : {1.0, 2.0, 5.0}) {
+        const double step = multiplier * decade;
+        if (step >= target) return step;
+    }
+    return 10.0 * decade;
+}
+} // namespace
+
 bool Canvas3D::Impl::load_model(const std::string& path, std::string& error) {
     model_load_warnings.clear();
     MlMeshData data = {};
-    ModelDataGuard data_guard(loader, data);
-    if (!loader.load(path, data, error)) return false;
-    data_guard.mark_loaded();
-
+    const auto status = ModelLoaderClient::load(path, data, error);
+    if (status == ML_LOAD_FAILED) return false;
+    ModelDataGuard data_guard(data);
+    if (status == ML_LOAD_WHITE_MATERIAL) {
+        model_load_warnings.push_back(std::string(k_white_model_warning) + path);
+    }
     return upload_model(data, path, error);
 }
 
@@ -58,10 +93,6 @@ bool Canvas3D::Impl::upload_model(const MlMeshData& data, const std::string& pat
         error = "Direct3D device is not available";
         return false;
     }
-    if (data.vertex_count == 0 || data.index_count == 0 || !data.vertices || !data.indices) {
-        error = "model contains no renderable data";
-        return false;
-    }
     if (data.vertex_count > static_cast<size_t>(std::numeric_limits<UINT>::max() / sizeof(GpuVertex)) ||
         data.index_count > static_cast<size_t>(std::numeric_limits<UINT>::max() / sizeof(unsigned int))) {
         error = "model is too large for a Direct3D 11 buffer";
@@ -69,14 +100,7 @@ bool Canvas3D::Impl::upload_model(const MlMeshData& data, const std::string& pat
     }
 
     release_resources();
-    std::vector<GpuVertex> vertices(data.vertex_count);
-    for (size_t i = 0; i < data.vertex_count; ++i) {
-        vertices[i] = {
-            data.vertices[i].px, data.vertices[i].py, data.vertices[i].pz,
-            data.vertices[i].nx, data.vertices[i].ny, data.vertices[i].nz,
-            data.vertices[i].u, data.vertices[i].v
-        };
-    }
+    const auto vertices = copy_model_vertices(data);
 
     D3D11_BUFFER_DESC vb_desc = {};
     vb_desc.ByteWidth = static_cast<UINT>(vertices.size() * sizeof(GpuVertex));
@@ -103,48 +127,36 @@ bool Canvas3D::Impl::upload_model(const MlMeshData& data, const std::string& pat
         release_resources();
         return false;
     }
-
-    parts.clear();
-    if (data.parts && data.part_count > 0) {
-        parts.reserve(data.part_count);
-        for (size_t i = 0; i < data.part_count; ++i) {
-            parts.push_back({data.parts[i].start_index, data.parts[i].index_count, data.parts[i].material_index});
-        }
-    } else {
-        parts.push_back({0, static_cast<UINT>(data.index_count), 0});
+    if (!upload_model_preview_reference_grid(data, error)) {
+        release_resources();
+        return false;
     }
 
-    materials.clear();
-    const size_t material_count = std::max<size_t>(data.material_count, 1);
-    materials.resize(material_count);
-    for (size_t i = 0; i < material_count; ++i) {
-        const MlMaterial* src = data.materials && i < data.material_count ? &data.materials[i] : nullptr;
-        if (src) {
-            materials[i].diffuse[0] = src->diffuse[0];
-            materials[i].diffuse[1] = src->diffuse[1];
-            materials[i].diffuse[2] = src->diffuse[2];
-            materials[i].diffuse[3] = normalize_material_alpha(src->diffuse[3]);
-            if (src->texture_path && *src->texture_path) {
-                bool texture_has_alpha = false;
-                std::string texture_error;
-                if (!load_texture(src->texture_path, &materials[i].texture,
-                                  texture_error, &texture_has_alpha)) {
-                    model_load_warnings.push_back(
-                        "[WARN]canvas3D.cpp: model preview texture warning: model=" +
-                        path + "; " + texture_error);
-                } else {
-                    materials[i].has_texture = true;
-                    materials[i].texture_has_alpha = texture_has_alpha;
-                }
+    parts = copy_model_parts(data);
+
+    materials.resize(data.material_count);
+    for (size_t i = 0; i < data.material_count; ++i) {
+        const MlMaterial& src = data.materials[i];
+        auto& dest = materials[i];
+        std::copy_n(src.diffuse, 3, dest.diffuse);
+        dest.diffuse[3] = normalize_material_alpha(src.diffuse[3]);
+        if (src.texture_path && *src.texture_path) {
+            bool texture_has_alpha = false;
+            std::string texture_error;
+            if (!load_texture(src.texture_path, &dest.texture, texture_error, &texture_has_alpha)) {
+                model_load_warnings.push_back(
+                    "[WARN]canvas3D.cpp: model preview texture warning: model=" +
+                    path + "; " + texture_error);
+            } else {
+                dest.has_texture = true;
+                dest.texture_has_alpha = texture_has_alpha;
             }
         }
     }
 
     index_count = static_cast<UINT>(data.index_count);
-    bounds_min = {data.bounds_min[0], data.bounds_min[1], data.bounds_min[2]};
-    bounds_max = {data.bounds_max[0], data.bounds_max[1], data.bounds_max[2]};
     center = {data.center[0], data.center[1], data.center[2]};
-    radius = std::max(data.radius, 0.001f);
+    radius = data.radius;
     model_path_value = path;
     yaw = 0.0f;
     pitch = 0.0f;
@@ -152,11 +164,95 @@ bool Canvas3D::Impl::upload_model(const MlMeshData& data, const std::string& pat
     return true;
 }
 
+bool Canvas3D::Impl::upload_model_preview_reference_grid(const MlMeshData& data,
+                                                        std::string& error) {
+    const double step = reference_grid_spacing(data.radius);
+    const double grid_x = std::round(data.center[0] / step) * step;
+    const double grid_z = std::round(data.center[2] / step) * step;
+    const double extent = k_reference_grid_half_cells * step;
+    const auto coordinate = [](double value) {
+        constexpr double limit = std::numeric_limits<float>::max();
+        return static_cast<float>(std::clamp(value, -limit, limit));
+    };
+    const float left = coordinate(grid_x - extent);
+    const float right = coordinate(grid_x + extent);
+    const float back = coordinate(grid_z - extent);
+    const float front = coordinate(grid_z + extent);
+
+    std::array<SceneMarkerVertex, k_reference_grid_vertex_count> vertices;
+    auto vertex = vertices.begin();
+    const auto append_line = [&](Vec3 a, Vec3 b, ImU32 color) {
+        *vertex++ = {a.x, a.y, a.z, 0.0f, 0.0f, color};
+        *vertex++ = {b.x, b.y, b.z, 0.0f, 0.0f, color};
+    };
+    for (int i = -k_reference_grid_half_cells; i <= k_reference_grid_half_cells; ++i) {
+        const float x = coordinate(grid_x + i * step);
+        const float z = coordinate(grid_z + i * step);
+        append_line({x, 0.0f, back}, {x, 0.0f, front}, k_reference_grid_color);
+        append_line({left, 0.0f, z}, {right, 0.0f, z}, k_reference_grid_color);
+    }
+    const float axis_length = data.radius * k_reference_axis_radius_factor;
+    for (const ReferenceAxis& axis : k_reference_axes) {
+        append_line({}, axis.direction * axis_length, axis.color);
+    }
+
+    D3D11_BUFFER_DESC desc = {};
+    desc.ByteWidth = sizeof(vertices);
+    desc.Usage = D3D11_USAGE_IMMUTABLE;
+    desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA initial_data = {};
+    initial_data.pSysMem = vertices.data();
+    const HRESULT hr = device->CreateBuffer(&desc, &initial_data, &model_preview_reference_grid_buffer);
+    if (FAILED(hr)) {
+        error = hresult_text("CreateBuffer(model preview reference grid)", hr);
+        return false;
+    }
+    return true;
+}
+
+void Canvas3D::Impl::draw_model_preview_reference_grid(const Mat4& model_to_clip) {
+    SceneMarkerConstants constants = {};
+    constants.view_proj = model_to_clip;
+    context->UpdateSubresource(scene_marker_constant_buffer, 0, nullptr, &constants, 0, 0);
+
+    const UINT stride = sizeof(SceneMarkerVertex);
+    const UINT offset = 0;
+    context->IASetInputLayout(scene_marker_input_layout);
+    context->IASetVertexBuffers(0, 1, &model_preview_reference_grid_buffer, &stride, &offset);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_LINELIST);
+    context->VSSetShader(scene_marker_vertex_shader, nullptr, 0);
+    context->VSSetConstantBuffers(0, 1, &scene_marker_constant_buffer);
+    context->PSSetShader(scene_marker_pixel_shader, nullptr, 0);
+    context->OMSetDepthStencilState(scene_depth_read_state, 0);
+    context->OMSetBlendState(blend_state, nullptr, 0xffffffff);
+    context->Draw(k_reference_grid_vertex_count, 0);
+}
+
+void Canvas3D::Impl::draw_model_preview_axis_labels(ImDrawList& draw, ImVec2 origin, ImVec2 size,
+                                                   const Mat4& model_to_clip) const {
+    draw.PushClipRect(origin, ImVec2(origin.x + size.x, origin.y + size.y), true);
+    const float axis_length = radius * k_reference_axis_radius_factor;
+    for (const ReferenceAxis& axis : k_reference_axes) {
+        const Vec4 clip = transform_point_row(axis.direction * axis_length, model_to_clip);
+        if (!(clip.w > 0.0f && clip.z >= 0.0f && clip.z <= clip.w &&
+              std::abs(clip.x) <= clip.w && std::abs(clip.y) <= clip.w)) continue;
+
+        const ImVec2 tip(origin.x + (0.5f + 0.5f * clip.x / clip.w) * size.x,
+                         origin.y + (0.5f - 0.5f * clip.y / clip.w) * size.y);
+        const ImVec2 text_size = ImGui::CalcTextSize(axis.label);
+        const ImVec2 label(tip.x + 4.0f, tip.y - text_size.y * 0.5f);
+        draw.AddRectFilled(ImVec2(label.x - 2.0f, label.y - 1.0f),
+                           ImVec2(label.x + text_size.x + 2.0f, label.y + text_size.y + 1.0f),
+                           IM_COL32(18, 21, 27, 225), 3.0f);
+        draw.AddText(label, axis.color, axis.label);
+    }
+    draw.PopClipRect();
+}
+
 void Canvas3D::Impl::clear_model() {
+    reported_render_failures.clear();
     release_resources();
     model_path_value.clear();
-    bounds_min = {};
-    bounds_max = {};
     center = {};
     radius = 1.0f;
     yaw = 0.0f;
@@ -195,7 +291,24 @@ void Canvas3D::Impl::draw_overlay(ImDrawList* draw, ImVec2 origin, ImVec2 size) 
     draw->PopClipRect();
 }
 
-void Canvas3D::Impl::render(ImVec2 requested_size) {
+void Canvas3D::Impl::draw_model_image(ImVec2 origin, ImVec2 size,
+                                      const std::optional<Mat4>& reference_projection) const {
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ImVec2 end(origin.x + size.x, origin.y + size.y);
+    draw->PushClipRect(origin, end, true);
+    if (render_srv) {
+        draw->AddImage(reinterpret_cast<void*>(render_srv), origin, end);
+    } else {
+        draw->AddRectFilled(origin, end, IM_COL32(0, 0, 0, 255));
+    }
+    if (reference_projection) {
+        draw_model_preview_axis_labels(*draw, origin, size, *reference_projection);
+    }
+    draw_overlay(draw, origin, size);
+    draw->PopClipRect();
+}
+
+void Canvas3D::Impl::render(ImVec2 requested_size, bool show_reference_grid) {
     ImVec2 avail = requested_size;
     if (avail.x <= 0.0f || avail.y <= 0.0f) avail = ImGui::GetContentRegionAvail();
     avail.x = std::max(avail.x, 50.0f);
@@ -226,16 +339,11 @@ void Canvas3D::Impl::render(ImVec2 requested_size) {
 
     int width = std::max(1, static_cast<int>(std::round(avail.x)));
     int height = std::max(1, static_cast<int>(std::round(avail.y)));
-    render_scene(width, height);
-
-    ImDrawList* draw = ImGui::GetWindowDrawList();
-    ImVec2 end(origin.x + avail.x, origin.y + avail.y);
-    if (render_srv) {
-        draw->AddImage(reinterpret_cast<void*>(render_srv), origin, end);
-    } else {
-        draw->AddRectFilled(origin, end, IM_COL32(0, 0, 0, 255));
+    const auto result = render_model_preview_target(width, height, show_reference_grid);
+    if (result.state == ModelPreviewRenderResult::State::Failed) {
+        report_render_failure("Model preview draw", model_path_value, result.error);
     }
-    draw_overlay(draw, origin, avail);
+    draw_model_image(origin, avail, result.reference_projection);
 }
 
 void Canvas3D::Impl::release_resources() {
@@ -249,6 +357,7 @@ void Canvas3D::Impl::release_resources() {
     model_preview_instances.clear();
     release_com(model_preview_instance_buffer);
     model_preview_instance_capacity = 0;
+    release_com(model_preview_reference_grid_buffer);
     release_com(vertex_buffer);
     release_com(index_buffer);
     index_count = 0;

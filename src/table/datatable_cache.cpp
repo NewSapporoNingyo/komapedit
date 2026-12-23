@@ -31,7 +31,6 @@
 #include <string>
 #include <system_error>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -41,6 +40,7 @@ namespace {
 void copy_table_row_metadata(const TableRow& source, CachedTableRow& dest) {
     dest.edit_id = source.edit_id;
     dest.source = source.source;
+    dest.resource_comments = source.resource_comments;
 }
 
 template <size_t N>
@@ -68,6 +68,7 @@ void append_change_point_rows(const std::vector<TableRow>& source_rows,
                               float& distance_width,
                               float& file_path_width) {
     distance_width = 0.0f;
+    file_path_width = 200.0f;
     expand_width_for_text(distance_width, columns[distance_column].header);
     cached_rows.reserve(source_rows.size());
     for (size_t row_index = 0; row_index < source_rows.size(); ++row_index) {
@@ -122,44 +123,20 @@ std::string format_distance_range(const std::string& start, const std::string& e
     return start + "~" + end;
 }
 
-std::string format_changed_distance(const std::string& start, int next_display_index) {
-    return format_distance_range(start, "Changed to #" + std::to_string(next_display_index));
-}
-
-std::string format_repeater_file_path(const std::string& begin_path, const std::string& end_path = {}) {
-    std::string begin_name = display_name_from_path(begin_path);
-    std::string end_name = display_name_from_path(end_path);
-    if (!end_path.empty() && !begin_path.empty() && end_path != begin_path) {
-        return "Begin:" + begin_name + ", End:" + end_name;
-    }
-    return begin_path.empty() ? end_name : begin_name;
-}
-
-std::string format_repeater_file_path_tooltip(const std::string& begin_path, const std::string& end_path = {}) {
-    if (!end_path.empty() && !begin_path.empty() && end_path != begin_path) {
-        return "Begin:" + begin_path + ", End:" + end_path;
-    }
-    return begin_path.empty() ? end_path : begin_path;
+std::string format_repeater_source(const std::string& begin, const std::string& end,
+                                   std::string begin_format, std::string end_format) {
+    replace_all(begin_format, "{file}", begin);
+    replace_all(end_format, "{file}", end);
+    return begin_format + ", " + end_format;
 }
 
 } // namespace
 
-void App::ensure_table_cache() {
-    const float font_size = ImGui::GetFontSize();
-    const float cell_padding_x = ImGui::GetStyle().CellPadding.x;
-    if (table_cache_.valid &&
-        std::abs(table_cache_.font_size - font_size) < 0.01f &&
-        std::abs(table_cache_.cell_padding_x - cell_padding_x) < 0.01f) {
-        return;
-    }
-
-    TableUiCache cache;
-    cache.valid = true;
-    cache.font_size = font_size;
-    cache.cell_padding_x = cell_padding_x;
-
-    cache.creator_message_rows.reserve(model_.creator_messages.size());
-    for (const TableRow& row : model_.creator_messages) {
+static void fill_creator_message_table_cache(TableUiCache& cache,
+                                              const std::vector<TableRow>& messages) {
+    cache.creator_message_rows.clear();
+    cache.creator_message_rows.reserve(messages.size());
+    for (const TableRow& row : messages) {
         CachedTableRow cached;
         copy_table_row_metadata(row, cached);
         cached.open_path = row.source.file_path;
@@ -168,6 +145,28 @@ void App::ensure_table_cache() {
             std::to_string(row.source.line), table_cell(row, "content")};
         cache.creator_message_rows.push_back(std::move(cached));
     }
+}
+
+void App::ensure_table_cache() {
+    const ImFont* font = ImGui::GetFont();
+    const float font_size = ImGui::GetFontSize();
+    const float cell_padding_x = ImGui::GetStyle().CellPadding.x;
+    if (table_cache_.valid && table_cache_.font == font &&
+        table_cache_.language == lang_ && table_cache_.dpi_scale == dpi_scale_ &&
+        std::abs(table_cache_.font_size - font_size) < 0.01f &&
+        std::abs(table_cache_.cell_padding_x - cell_padding_x) < 0.01f) {
+        return;
+    }
+
+    TableUiCache cache;
+    cache.valid = true;
+    cache.font = font;
+    cache.font_size = font_size;
+    cache.cell_padding_x = cell_padding_x;
+    cache.dpi_scale = dpi_scale_;
+    cache.language = lang_;
+
+    fill_creator_message_table_cache(cache, model_.creator_messages);
 
     append_station_table_rows(model_.station_list_rows, k_station_position_columns,
                               cache.station_position_rows);
@@ -191,8 +190,16 @@ void App::ensure_table_cache() {
 
     cache.other_train_distance_width = 0.0f;
     expand_width_for_text(cache.other_train_distance_width, k_other_train_columns[k_other_train_distance_column].header);
-    std::vector<std::pair<std::string, std::string>> definition_train_keys;
-    std::unordered_set<std::string> seen_definition_train_keys;
+    std::unordered_map<std::string, size_t> group_by_train_key;
+    const auto train_group = [&](const std::string& train_key) -> CachedOtherTrainStopGroup& {
+        auto [entry, added] = group_by_train_key.try_emplace(
+            normalize_train_lookup_key(train_key), cache.other_train_stop_groups.size());
+        if (added) {
+            cache.other_train_stop_groups.emplace_back();
+            cache.other_train_stop_groups.back().train_key = train_key;
+        }
+        return cache.other_train_stop_groups[entry->second];
+    };
     cache.other_train_rows.reserve(model_.other_trains.size());
     for (size_t row_index = 0; row_index < model_.other_trains.size(); ++row_index) {
         const TableRow& row = model_.other_trains[row_index];
@@ -202,10 +209,7 @@ void App::ensure_table_cache() {
         cached.cells[0] = std::to_string(row_index + 1);
         cached.cells[k_other_train_distance_column] = table_cell(row, "distance");
         cached.cells[2] = table_cell(row, "trainKey");
-        std::string normalized_train_key = normalize_train_lookup_key(cached.cells[2]);
-        if (seen_definition_train_keys.insert(normalized_train_key).second) {
-            definition_train_keys.emplace_back(std::move(normalized_train_key), cached.cells[2]);
-        }
+        train_group(cached.cells[2]).has_definition = true;
         cached.cells[k_other_train_file_path_column] = table_cell(row, "filePath");
         cached.cells[4] = table_cell(row, "trackKey");
         cached.cells[5] = table_cell(row, "direction");
@@ -224,15 +228,11 @@ void App::ensure_table_cache() {
                           k_other_train_stop_columns[k_other_train_stop_distance_column].header);
     expand_width_for_text(cache.other_train_stop_file_path_width,
                           k_other_train_stop_columns[k_other_train_stop_file_path_column].header);
-    std::vector<CachedOtherTrainStopGroup> stop_groups;
-    std::unordered_map<std::string, size_t> stop_group_index_by_train_key;
     cache.other_train_stop_rows.reserve(model_.other_train_stops.size());
-    std::unordered_map<std::string, std::string> enable_time_by_train_key;
-    enable_time_by_train_key.reserve(model_.other_train_enables.size());
     for (const TableRow& row : model_.other_train_enables) {
-        enable_time_by_train_key.emplace(
-            normalize_train_lookup_key(table_cell(row, "trainKey")),
-            table_cell(row, "time"));
+        auto& enable = train_group(table_cell(row, "trainKey")).enable.emplace();
+        copy_table_row_metadata(row, enable);
+        enable.cells = {table_cell(row, "time"), table_cell(row, "distance")};
     }
     for (size_t row_index = 0; row_index < model_.other_train_stops.size(); ++row_index) {
         const TableRow& row = model_.other_train_stops[row_index];
@@ -241,21 +241,9 @@ void App::ensure_table_cache() {
         cached.cells.resize(IM_ARRAYSIZE(k_other_train_stop_columns));
         cached.cells[k_other_train_stop_distance_column] = table_cell(row, "distance");
         cached.cells[2] = table_cell(row, "trainKey");
-        std::string normalized_train_key = normalize_train_lookup_key(cached.cells[2]);
-        auto group_it = stop_group_index_by_train_key.find(normalized_train_key);
-        if (group_it == stop_group_index_by_train_key.end()) {
-            const size_t group_index = stop_groups.size();
-            CachedOtherTrainStopGroup group;
-            group.train_key = cached.cells[2];
-            const auto enable = enable_time_by_train_key.find(normalized_train_key);
-            if (enable != enable_time_by_train_key.end() && !enable->second.empty()) {
-                group.enable_time = enable->second;
-            }
-            stop_groups.push_back(std::move(group));
-            group_it = stop_group_index_by_train_key.emplace(std::move(normalized_train_key), group_index).first;
-        }
-        cached.cells[0] = std::to_string(stop_groups[group_it->second].row_indices.size() + 1);
-        stop_groups[group_it->second].row_indices.push_back(row_index);
+        auto& group = train_group(cached.cells[2]);
+        cached.cells[0] = std::to_string(group.row_indices.size() + 1);
+        group.row_indices.push_back(row_index);
         cached.cells[3] = table_cell(row, "decelerate");
         cached.cells[4] = table_cell(row, "stopTime");
         cached.cells[5] = table_cell(row, "accelerate");
@@ -269,25 +257,12 @@ void App::ensure_table_cache() {
                               cached.cells[k_other_train_stop_file_path_column]);
         cache.other_train_stop_rows.push_back(std::move(cached));
     }
-    cache.other_train_stop_groups.reserve(stop_groups.size());
-    std::unordered_set<std::string> appended_stop_group_keys;
-    for (const auto& definition_key : definition_train_keys) {
-        auto group_it = stop_group_index_by_train_key.find(definition_key.first);
-        if (group_it == stop_group_index_by_train_key.end()) continue;
-        CachedOtherTrainStopGroup group = stop_groups[group_it->second];
-        group.train_key = definition_key.second;
-        cache.other_train_stop_groups.push_back(std::move(group));
-        appended_stop_group_keys.insert(definition_key.first);
-    }
-    for (auto& group : stop_groups) {
-        std::string normalized_train_key = normalize_train_lookup_key(group.train_key);
-        if (appended_stop_group_keys.find(normalized_train_key) != appended_stop_group_keys.end()) continue;
-        cache.other_train_stop_groups.push_back(std::move(group));
-    }
 
     auto append_section_rows = [&](const std::vector<TableRow>& rows,
                                    std::vector<CachedTableRow>& output,
-                                   size_t& value_columns) {
+                                   size_t& value_columns,
+                                   std::vector<std::string>& headers,
+                                   std::string_view prefix) {
         for (const TableRow& row : rows) {
             value_columns = std::max(
                 value_columns,
@@ -295,16 +270,25 @@ void App::ensure_table_cache() {
         }
         const size_t displayed_value_columns =
             std::min(value_columns, k_max_section_value_columns);
+        headers.reserve(displayed_value_columns);
+        std::vector<std::string> value_keys;
+        value_keys.reserve(displayed_value_columns);
+        for (size_t column = 0; column < displayed_value_columns; ++column) {
+            const std::string number = std::to_string(column);
+            headers.push_back(std::string(prefix) + number);
+            value_keys.push_back("value" + number);
+        }
         output.reserve(rows.size());
         for (size_t row_index = 0; row_index < rows.size(); ++row_index) {
             const TableRow& row = rows[row_index];
             CachedTableRow cached;
+            copy_table_row_metadata(row, cached);
             cached.cells.resize(3 + displayed_value_columns);
             cached.cells[0] = std::to_string(row_index + 1);
             cached.cells[1] = table_cell(row, "distance");
             for (size_t value_index = 0; value_index < displayed_value_columns; ++value_index) {
                 cached.cells[2 + value_index] =
-                    table_cell(row, "value" + std::to_string(value_index));
+                    table_cell(row, value_keys[value_index]);
             }
             cached.open_path = table_cell(row, "filePath");
             cached.cells[2 + displayed_value_columns] = display_name_from_path(cached.open_path);
@@ -313,25 +297,26 @@ void App::ensure_table_cache() {
         }
     };
     append_section_rows(model_.section_begins, cache.section_begin_rows,
-                        cache.section_begin_value_columns);
+                        cache.section_begin_value_columns, cache.section_begin_value_headers, "signal");
     append_section_rows(model_.section_speed_limits,
                         cache.section_speed_limit_rows,
-                        cache.section_speed_limit_value_columns);
+                        cache.section_speed_limit_value_columns,
+                        cache.section_speed_limit_value_headers, "v");
 
-    std::vector<const TableRow*> variable_rows;
+    std::vector<std::pair<double, const TableRow*>> variable_rows;
     variable_rows.reserve(model_.variable_assignments.size());
     for (const TableRow& row : model_.variable_assignments) {
-        variable_rows.push_back(&row);
+        variable_rows.emplace_back(table_cell_number(row, "order"), &row);
     }
     std::stable_sort(variable_rows.begin(), variable_rows.end(),
-                     [](const TableRow* left, const TableRow* right) {
-                         return table_cell_number(*left, "order") <
-                                table_cell_number(*right, "order");
+                     [](const auto& left, const auto& right) {
+                         return left.first < right.first;
                      });
     std::vector<std::string> variable_group_order;
     std::unordered_map<std::string, std::vector<const TableRow*>> variable_groups;
     std::unordered_map<std::string, std::string> variable_group_names;
-    for (const TableRow* row : variable_rows) {
+    for (const auto& ordered : variable_rows) {
+        const TableRow* row = ordered.second;
         const std::string normalized = table_cell(*row, "normalizedName");
         auto inserted = variable_groups.emplace(
             normalized, std::vector<const TableRow*>{});
@@ -350,6 +335,7 @@ void App::ensure_table_cache() {
         for (const TableRow* row : variable_groups[group_key]) {
             CachedVariableRow cached;
             cached.value = table_cell(*row, "value");
+            cache.has_multiline_variable_values |= cached.value.find('\n') != std::string::npos;
             cached.expression = table_cell(*row, "expression");
             cached.file_path = table_cell(*row, "filePath");
             cached.file_name = display_name_from_path(cached.file_path);
@@ -404,14 +390,13 @@ void App::ensure_table_cache() {
 
     cache.repeater_interval_width = 0.0f;
     expand_width_for_text(cache.repeater_interval_width, k_repeater_columns[k_repeater_interval_column].header);
-    const repeater_linkage::Linkage repeater_links =
-        repeater_linkage::pair_linkage(table_repeater_events(model_.repeaters));
+    const auto& repeater_links = model_.repeater_links;
     cache.repeater_rows.reserve(repeater_links.segments.size());
     for (const auto& segment : repeater_links.segments) {
         const TableRow& row = model_.repeaters[segment.begin_source_index];
         CachedRepeaterRow cached;
         copy_table_row_metadata(row, cached);
-        cached.structure_keys = repeater_structure_keys(row);
+        cached.structure_keys = row.repeater_keys;
         cached.cells.resize(IM_ARRAYSIZE(k_repeater_columns));
         cached.invalid_track_key = is_invalid_track_key_row(row);
         cached.repeater_chain_begin_index = segment.chain_begin_index;
@@ -427,16 +412,27 @@ void App::ensure_table_cache() {
             const TableRow& end = model_.repeaters[*segment.boundary_source_index];
             const std::string& end_path = table_cell(end, "filePath");
             cached.cells[k_repeater_distance_column] = format_distance_range(begin_distance, table_cell(end, "distance"));
-            cached.cells[k_repeater_file_path_column] = format_repeater_file_path(begin_path, end_path);
             cached.open_path = begin_path.empty() ? end_path : begin_path;
-            cached.tooltip_text = format_repeater_file_path_tooltip(begin_path, end_path);
+            if (!begin_path.empty() && !end_path.empty() && begin_path != end_path) {
+                const auto& begin_format = tr("repeater.begin_source");
+                const auto& end_format = tr("repeater.end_source");
+                cached.cells[k_repeater_file_path_column] = format_repeater_source(
+                    display_name_from_path(begin_path), display_name_from_path(end_path),
+                    begin_format, end_format);
+                cached.tooltip_text = format_repeater_source(begin_path, end_path, begin_format, end_format);
+            } else {
+                cached.tooltip_text = begin_path.empty() ? end_path : begin_path;
+                cached.cells[k_repeater_file_path_column] = display_name_from_path(cached.tooltip_text);
+            }
         } else {
-            cached.cells[k_repeater_distance_column] =
-                segment.boundary_kind == repeater_linkage::BoundaryKind::NextBegin
-                    ? format_changed_distance(begin_distance, static_cast<int>(*segment.next_begin_display_index))
-                    : format_distance_range(begin_distance, "NO END");
-            cached.cells[k_repeater_file_path_column] = format_repeater_file_path(begin_path);
-            cached.tooltip_text = format_repeater_file_path_tooltip(begin_path);
+            std::string end_label = tr("repeater.no_end");
+            if (segment.boundary_kind == repeater_linkage::BoundaryKind::NextBegin) {
+                end_label = tr("repeater.changed_to");
+                replace_all(end_label, "{index}", std::to_string(*segment.next_begin_display_index));
+            }
+            cached.cells[k_repeater_distance_column] = format_distance_range(begin_distance, end_label);
+            cached.cells[k_repeater_file_path_column] = display_name_from_path(begin_path);
+            cached.tooltip_text = begin_path;
         }
         expand_width_for_text(cache.repeater_distance_width, cached.cells[k_repeater_distance_column]);
         expand_width_for_text(cache.repeater_file_path_width, cached.cells[k_repeater_file_path_column]);
@@ -459,24 +455,14 @@ void App::ensure_table_cache() {
     }
     const size_t displayed_signal_columns =
         std::min(cache.signal_aspect_structure_key_columns, k_max_signal_aspect_structure_key_columns);
-    cache.signal_aspect_column_headers.reserve(
-        k_signal_aspect_structure_key_column_offset +
-        displayed_signal_columns);
-    cache.signal_aspect_column_widths.reserve(
-        k_signal_aspect_structure_key_column_offset +
-        displayed_signal_columns);
-    for (const TableColumnDef& column :
-         k_signal_aspect_fixed_columns) {
-        cache.signal_aspect_column_headers.emplace_back(column.header);
+    const auto& headers = signal_aspect_column_headers();
+    const size_t aspect_column_count = k_signal_aspect_structure_key_column_offset + displayed_signal_columns;
+    cache.signal_aspect_column_headers.assign(headers.begin(), headers.begin() + aspect_column_count);
+    cache.signal_aspect_column_widths.reserve(aspect_column_count);
+    for (const TableColumnDef& column : k_signal_aspect_fixed_columns) {
         cache.signal_aspect_column_widths.push_back(column.width);
     }
-    for (size_t key_index = 0;
-         key_index < displayed_signal_columns;
-         ++key_index) {
-        cache.signal_aspect_column_headers.push_back(
-            "structureKey" + std::to_string(key_index + 1));
-        cache.signal_aspect_column_widths.push_back(120.0f);
-    }
+    cache.signal_aspect_column_widths.resize(aspect_column_count, k_signal_aspect_key_column_width);
     cache.signal_aspect_rows.reserve(model_.signal_aspects.size());
     cache.signal_aspect_display_rows.reserve(
         model_.signal_aspects.size() * 2);
@@ -497,6 +483,7 @@ void App::ensure_table_cache() {
             main_structure_key_count;
         cached.secondary_structure_field_count =
             glare_structure_key_count;
+        cached.glare_comment_tooltip = make_glare_comment_tooltip(cached.resource_comments);
         cached.cells.resize(
             k_signal_aspect_structure_key_column_offset +
             std::max(structure_key_count,
@@ -548,27 +535,10 @@ void App::ensure_table_cache() {
                              cache.beacon_rows,
                              cache.beacon_distance_width, cache.beacon_file_path_width);
 
-    cache.irregularity_distance_width = 0.0f;
-    expand_width_for_text(cache.irregularity_distance_width, k_irregularity_columns[k_irregularity_distance_column].header);
-    cache.irregularity_rows.reserve(model_.irregularities.size());
-    for (size_t row_index = 0; row_index < model_.irregularities.size(); ++row_index) {
-        const TableRow& row = model_.irregularities[row_index];
-        CachedTableRow cached;
-        copy_table_row_metadata(row, cached);
-        cached.cells.resize(IM_ARRAYSIZE(k_irregularity_columns));
-        cached.open_path = table_cell(row, "filePath");
-        for (int i = 0; i < IM_ARRAYSIZE(k_irregularity_columns); ++i) {
-            if (i == k_irregularity_file_path_column) {
-                cached.cells[i] = display_name_from_path(cached.open_path);
-                expand_width_for_text(cache.irregularity_file_path_width, cached.cells[i]);
-            } else {
-                cached.cells[i] = table_cell(row, k_irregularity_columns[i].key);
-            }
-        }
-        cached.cells[0] = std::to_string(row_index + 1);
-        expand_width_for_text(cache.irregularity_distance_width, cached.cells[k_irregularity_distance_column]);
-        cache.irregularity_rows.push_back(std::move(cached));
-    }
+    append_change_point_rows(model_.irregularities, k_irregularity_columns,
+                             k_irregularity_distance_column, k_irregularity_file_path_column,
+                             cache.irregularity_rows,
+                             cache.irregularity_distance_width, cache.irregularity_file_path_width);
 
     append_change_point_rows(model_.rolling_noises, k_rolling_noise_columns,
                              k_rolling_noise_distance_column, k_rolling_noise_file_path_column,
@@ -640,15 +610,17 @@ void App::ensure_table_cache() {
 void App::refresh_speed_limit_table_cache() {
     if (!table_cache_.valid) return;
     table_cache_.speed_limit_rows.clear();
-    table_cache_.speed_limit_distance_width = 110.0f;
-    table_cache_.speed_limit_file_path_width = 200.0f;
     append_change_point_rows(model_.speed_limit_rows, k_speed_limit_columns,
                              k_speed_limit_distance_column,
                              k_speed_limit_file_path_column,
                              table_cache_.speed_limit_rows,
                              table_cache_.speed_limit_distance_width,
                              table_cache_.speed_limit_file_path_width);
-    speed_limit_list_scroll_row_ = -1;
-    speed_limit_list_highlight_row_ = -1;
-    plan_context_menu_entries_.clear();
+    reset_speed_limit_navigation();
+}
+
+void App::refresh_creator_message_table_cache() {
+    if (table_cache_.valid) fill_creator_message_table_cache(table_cache_, model_.creator_messages);
+    table_cache_.creator_message_layout.valid = false;
+    datatable_internal::reset_table_find_results(creator_message_find_);
 }

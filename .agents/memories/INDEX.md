@@ -9,7 +9,7 @@ These files preserve durable lessons from prior komapedit work. They are histori
 | Typed source editing and writeback | [`source-backed-editing.md`](source-backed-editing.md) | Map Apply/Revert/Save, Scenario direct Save, source spans, stable IDs, Include distance/variable scope, linked statements, resource-list loading/creation/insertion |
 | 2D/3D rendering and navigation | [`rendering-and-navigation.md`](rendering-and-navigation.md) | Canvas2D owners, shared route-value sampling, scene caches, placement semantics, markers, picking, overlays, camera/depth/fog, cross-view navigation |
 | Tables, localization, and settings | [`tables-ui-and-settings.md`](tables-ui-and-settings.md) | Table caches/find, inline drafts, deferred recent-document opening, scroll ownership, trilingual UI, settings/history/imgui persistence |
-| Validation and maintenance | [`validation-and-maintenance.md`](validation-and-maintenance.md) | CTests, Debug headless modes, real-route safety, benchmarks, slop-fix evidence and reporting |
+| Validation and maintenance | [`validation-and-maintenance.md`](validation-and-maintenance.md) | CTests, Debug CLI, real-route safety, benchmarks, slop-fix evidence and reporting |
 | Build, Release, runtime layout, and docs | [`build-release-and-docs.md`](build-release-and-docs.md) | Assimp/toolchains, DLL packaging, Release-only failures, documentation ownership and synchronization |
 
 ## Optional local historical archive

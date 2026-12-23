@@ -10,15 +10,34 @@
 
 #define MAPLOADER_EXPORTS
 #include "maploader_internal.h"
+#include "edit_diagnostics.h"
 
 #include "c_api.h"
 #include "diagnostics.h"
 #include "scenario_route.h"
+#include "text_decoder.h"
 
 #include <cstring>
+#include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <new>
+
+struct KvEditReplay {
+    std::string entry_path;
+    kme::maploader::detail::MapParseOptions options;
+    double unit_distance;
+    bool has_distribution;
+    std::array<double, 3> distribution;
+    std::unordered_map<std::string, std::string> disk_hashes;
+    std::unordered_map<std::string, std::string> disk_ids;
+    std::unique_ptr<kme::maploader::detail::MapContext> baseline;
+    std::unique_ptr<kme::maploader::detail::EditReportSnapshotStorage> report;
+    std::uint64_t report_revision = 0;
+    uint64_t content_revision;
+    uint64_t geometry_revision;
+    uint64_t scene_revision;
+};
 
 namespace {
 
@@ -32,8 +51,26 @@ using kme::maploader::detail::MapContext;
 using kme::maploader::detail::MapEditChange;
 using kme::maploader::detail::MapEditReport;
 using kme::maploader::detail::MapParseOptions;
-using kme::maploader::detail::Matrix;
 using kme::maploader::detail::SourceTextOverrides;
+
+std::unique_ptr<MapContext> load_replay_baseline(const KvEditReplay& replay) {
+    auto baseline = kme::maploader::detail::parse_map_context(
+        path_from_utf8(replay.entry_path), replay.unit_distance, SourceTextOverrides{},
+        replay.has_distribution, replay.distribution, replay.options);
+    bool same_sources = baseline->source_files.size() == replay.disk_hashes.size();
+    for (const auto& source : baseline->source_files) {
+        const auto expected = replay.disk_hashes.find(source.source_key);
+        same_sources = same_sources && expected != replay.disk_hashes.end() &&
+            expected->second == source.source_hash;
+    }
+    if (!same_sources) {
+        throw std::runtime_error("source files changed externally; full Reload is required before editing");
+    }
+    baseline->native_element_edit_id_to_stable = replay.disk_ids;
+    baseline->disk_native_element_edit_id_to_stable = replay.disk_ids;
+    baseline->disk_source_hashes_for_stable_ids = replay.disk_hashes;
+    return baseline;
+}
 
 MapParseOptions parse_options_from_load_flags(unsigned flags) {
     MapParseOptions options;
@@ -53,6 +90,14 @@ size_t checked_scenario_size_mul(size_t left, size_t right) {
         throw std::bad_alloc();
     }
     return left * right;
+}
+
+char* append_scenario_string(char*& cursor, const std::string& value, bool nul_terminated) {
+    const size_t bytes = value.size() + static_cast<size_t>(nul_terminated);
+    char* start = cursor;
+    std::memcpy(start, value.c_str(), bytes);
+    cursor += bytes;
+    return start;
 }
 
 const KvScenarioSnapshot* allocate_scenario_snapshot(
@@ -92,9 +137,16 @@ const KvScenarioSnapshot* allocate_scenario_snapshot(
         KvStringRef reference{
             static_cast<uint64_t>(cursor - string_data),
             static_cast<uint64_t>(value.size())};
-        if (!value.empty()) std::memcpy(cursor, value.data(), value.size());
-        cursor += value.size();
+        append_scenario_string(cursor, value, false);
         return reference;
+    };
+    const auto write_rows = [&](const auto& entries, KvScenarioPathWeightRow* rows) {
+        for (size_t i = 0; i < entries.size(); ++i) {
+            const auto& entry = entries[i];
+            rows[i] = {copy_string(entry.path_text), entry.weight,
+                       entry.has_explicit_weight ? 1u : 0u, 0};
+        }
+        return entries.empty() ? nullptr : rows;
     };
 
     *snapshot = KvScenarioSnapshot{};
@@ -103,23 +155,11 @@ const KvScenarioSnapshot* allocate_scenario_snapshot(
     snapshot->string_data = string_data;
     snapshot->string_size = string_bytes;
     snapshot->title = copy_string(document.title);
-    snapshot->routes = document.routes.empty() ? nullptr : route_rows;
+    snapshot->routes = write_rows(document.routes, route_rows);
     snapshot->route_count = document.routes.size();
-    for (size_t i = 0; i < document.routes.size(); ++i) {
-        route_rows[i].path = copy_string(document.routes[i].path_text);
-        route_rows[i].weight = document.routes[i].weight;
-        route_rows[i].has_explicit_weight = document.routes[i].has_explicit_weight ? 1u : 0u;
-        route_rows[i].reserved = 0;
-    }
     snapshot->route_title = copy_string(document.route_title);
-    snapshot->vehicles = document.vehicles.empty() ? nullptr : vehicle_rows;
+    snapshot->vehicles = write_rows(document.vehicles, vehicle_rows);
     snapshot->vehicle_count = document.vehicles.size();
-    for (size_t i = 0; i < document.vehicles.size(); ++i) {
-        vehicle_rows[i].path = copy_string(document.vehicles[i].path_text);
-        vehicle_rows[i].weight = document.vehicles[i].weight;
-        vehicle_rows[i].has_explicit_weight = document.vehicles[i].has_explicit_weight ? 1u : 0u;
-        vehicle_rows[i].reserved = 0;
-    }
     snapshot->vehicle_title = copy_string(document.vehicle_title);
     snapshot->author = copy_string(document.author);
     snapshot->image = copy_string(document.image);
@@ -128,6 +168,33 @@ const KvScenarioSnapshot* allocate_scenario_snapshot(
     snapshot->present_fields = document.present_fields;
     snapshot->reserved2 = 0;
     return snapshot;
+}
+
+template<class Run>
+int run_timed_edit(const char* name, Run&& run) {
+    using Timing = kme::timing::MapTiming;
+    Timing::Trace trace;
+    const char* outcome = "failed";
+    int result = 0;
+    try {
+        Timing::Activation activation(&trace);
+        outcome = run();
+        result = 1;
+        trace.stop();
+    } catch (const std::exception& error) {
+        trace.stop();
+        set_last_error(error.what());
+    } catch (...) {
+        trace.stop();
+        set_last_error("unknown maploader error");
+    }
+
+    try {
+        KME_MAPLOADER_LOG_INFO(trace.format(name, trace.seconds(), outcome));
+    } catch (const std::exception&) {
+        std::fputs("[WARN]maploader.cpp: Edit timing output failed\n", stderr);
+    }
+    return result;
 }
 
 } // namespace
@@ -196,78 +263,8 @@ KV_API int kv_generate_scene_geometry(void* handle, double unit_distance,
     try {
         if (!handle) throw std::runtime_error("handle is null");
         auto* ctx = static_cast<MapContext*>(handle);
-        const std::array<double, 5> parameters{
-            unit_distance, min_step, max_step, max_angle_degrees, max_chord_error};
-        if (ctx->scene_geometry_valid && ctx->scene_geometry_parameters == parameters) {
-            return 1;
-        }
-        kme::maploader::detail::invalidate_scene_geometry_snapshot(*ctx, true);
-        if (ctx->owntrack_buffer.rows == 0) {
-            kme::maploader::detail::generate_geometry(*ctx, unit_distance, false, 0.0, 0.0, 0.0);
-        }
-
-        const bool has_arb = ctx->has_cp_arbdistribution;
-        const std::array<double, 3> arb = ctx->cp_arbdistribution;
-        const Matrix& baseline = ctx->owntrack_buffer;
-        std::vector<double> extra = kme::maploader::detail::build_scene_adaptive_controlpoints(
-            *ctx, baseline, min_step, max_step, max_angle_degrees, max_chord_error);
-
-        struct RegularGeometryState {
-            double unit_distance;
-            Matrix owntrack_buffer;
-            Matrix curveradius_buffer;
-            Matrix structure_put_buffer;
-            std::map<std::string, Matrix> othertrack_buffers;
-            std::array<double, 3> cp_arbdistribution;
-            std::array<double, 3> cp_arbdistribution_default;
-            std::array<double, 2> cp_defaultrange;
-            bool has_cp_arbdistribution;
-            bool cp_arbdistribution_explicit;
-            kme::maploader::detail::LoadTiming timing;
-            bool load_timing_logged;
-        } regular{
-            ctx->unit_distance,
-            std::move(ctx->owntrack_buffer),
-            std::move(ctx->curveradius_buffer),
-            std::move(ctx->structure_put_buffer),
-            std::move(ctx->othertrack_buffers),
-            ctx->cp_arbdistribution,
-            ctx->cp_arbdistribution_default,
-            ctx->cp_defaultrange,
-            ctx->has_cp_arbdistribution,
-            ctx->cp_arbdistribution_explicit,
-            std::move(ctx->timing),
-            ctx->load_timing_logged};
-
-        auto restore_regular_geometry = [&]() {
-            ctx->unit_distance = regular.unit_distance;
-            ctx->owntrack_buffer = std::move(regular.owntrack_buffer);
-            ctx->curveradius_buffer = std::move(regular.curveradius_buffer);
-            ctx->structure_put_buffer = std::move(regular.structure_put_buffer);
-            ctx->othertrack_buffers = std::move(regular.othertrack_buffers);
-            ctx->cp_arbdistribution = regular.cp_arbdistribution;
-            ctx->cp_arbdistribution_default = regular.cp_arbdistribution_default;
-            ctx->cp_defaultrange = regular.cp_defaultrange;
-            ctx->has_cp_arbdistribution = regular.has_cp_arbdistribution;
-            ctx->cp_arbdistribution_explicit = regular.cp_arbdistribution_explicit;
-            ctx->timing = std::move(regular.timing);
-            ctx->load_timing_logged = regular.load_timing_logged;
-        };
-
-        try {
-            kme::maploader::detail::generate_geometry(
-                *ctx, unit_distance, has_arb, arb[0], arb[1], arb[2], &extra, false);
-            Matrix generated_owntrack = std::move(ctx->owntrack_buffer);
-            std::map<std::string, Matrix> generated_othertracks = std::move(ctx->othertrack_buffers);
-            restore_regular_geometry();
-            std::swap(ctx->scene_owntrack_buffer, generated_owntrack);
-            ctx->scene_othertrack_buffers.swap(generated_othertracks);
-        } catch (...) {
-            restore_regular_geometry();
-            throw;
-        }
-        ctx->scene_geometry_parameters = parameters;
-        ctx->scene_geometry_valid = true;
+        kme::maploader::detail::generate_scene_geometry(
+            *ctx, unit_distance, min_step, max_step, max_angle_degrees, max_chord_error);
         return 1;
     } catch (const std::exception& e) {
         set_last_error(e.what());
@@ -406,24 +403,17 @@ KV_API const KvScenarioRouteCandidate* kv_resolve_scenario_routes(
         // caller releases the whole result with a single free call.
         size_t string_bytes = 0;
         for (const auto& candidate : candidates) {
-            string_bytes += candidate.route_text.size() + 1 +
-                candidate.resolved_path.size() + 1;
+            string_bytes = checked_scenario_size_add(string_bytes, candidate.route_text.size() + 1);
+            string_bytes = checked_scenario_size_add(string_bytes, candidate.resolved_path.size() + 1);
         }
-        const size_t array_bytes =
-            candidates.size() * sizeof(KvScenarioRouteCandidate);
-        char* block = static_cast<char*>(std::malloc(array_bytes + string_bytes));
+        const size_t array_bytes = checked_scenario_size_mul(candidates.size(), sizeof(KvScenarioRouteCandidate));
+        char* block = static_cast<char*>(std::malloc(checked_scenario_size_add(array_bytes, string_bytes)));
         if (!block) throw std::bad_alloc();
         auto* out_array = reinterpret_cast<KvScenarioRouteCandidate*>(block);
         char* cursor = block + array_bytes;
         for (size_t i = 0; i < candidates.size(); ++i) {
-            out_array[i].route_text = cursor;
-            std::memcpy(cursor, candidates[i].route_text.c_str(),
-                        candidates[i].route_text.size() + 1);
-            cursor += candidates[i].route_text.size() + 1;
-            out_array[i].resolved_path = cursor;
-            std::memcpy(cursor, candidates[i].resolved_path.c_str(),
-                        candidates[i].resolved_path.size() + 1);
-            cursor += candidates[i].resolved_path.size() + 1;
+            out_array[i].route_text = append_scenario_string(cursor, candidates[i].route_text, true);
+            out_array[i].resolved_path = append_scenario_string(cursor, candidates[i].resolved_path, true);
         }
         *out_count = candidates.size();
         return out_array;
@@ -532,8 +522,7 @@ KV_API void kv_free_scenario_snapshot(const KvScenarioSnapshot* snapshot) {
 KV_API int kv_edit_dry_run_typed(void* handle, const KvEditBatch* batch,
                                  KvEditReportSnapshot* out_report,
                                  uint64_t out_size) {
-    try {
-        kme::timing::MapTiming::Operation timing("dll.dry_run", [](const std::string& text) { KME_MAPLOADER_LOG_INFO(text); });
+    return run_timed_edit("dll.dry_run", [&] {
         if (!handle) throw std::runtime_error("handle is null");
         if (!batch) throw std::runtime_error("edit batch is null");
         if (!out_report) throw std::runtime_error("edit report output is null");
@@ -543,27 +532,20 @@ KV_API int kv_edit_dry_run_typed(void* handle, const KvEditBatch* batch,
         auto* ctx = static_cast<MapContext*>(handle);
         ctx->edit_report_snapshot.reset();
         ctx->edit_target_snapshot.reset();
-        kme::timing::MapTiming::Stage conversion("batch.convert");
+        kme::timing::MapTiming::Stage conversion(kme::timing::MapStage::BatchConvert);
         std::vector<MapEditChange> changes = kme::maploader::detail::copy_edit_batch(*batch);
         conversion.finish();
         MapEditReport report = kme::maploader::detail::plan_staged_edit_batch(*ctx, changes);
-        *out_report = kme::maploader::detail::build_edit_report_snapshot(*ctx, report);
-        timing.outcome = report.ok() ? "success" : "blocked";
-        return 1;
-    } catch (const std::exception& e) {
-        set_last_error(e.what());
-        return 0;
-    } catch (...) {
-        set_last_error("unknown maploader error");
-        return 0;
-    }
+        *out_report = kme::maploader::detail::build_edit_report_snapshot(
+            ctx->edit_report_snapshot, ctx->edit_report_revision, report);
+        return report.ok() ? "success" : "blocked";
+    });
 }
 
 KV_API int kv_edit_apply_to_memory_typed(void* handle, const KvEditBatch* batch,
                                          KvEditReportSnapshot* out_report,
                                          uint64_t out_size) {
-    try {
-        kme::timing::MapTiming::Operation timing("dll.apply", [](const std::string& text) { KME_MAPLOADER_LOG_INFO(text); });
+    return run_timed_edit("dll.apply", [&] {
         if (!handle) throw std::runtime_error("handle is null");
         if (!batch) throw std::runtime_error("edit batch is null");
         if (!out_report) throw std::runtime_error("edit report output is null");
@@ -573,7 +555,7 @@ KV_API int kv_edit_apply_to_memory_typed(void* handle, const KvEditBatch* batch,
         auto* ctx = static_cast<MapContext*>(handle);
         ctx->edit_report_snapshot.reset();
         ctx->edit_target_snapshot.reset();
-        kme::timing::MapTiming::Stage conversion("batch.convert");
+        kme::timing::MapTiming::Stage conversion(kme::timing::MapStage::BatchConvert);
         std::vector<MapEditChange> changes = kme::maploader::detail::copy_edit_batch(*batch);
         conversion.finish();
         MapEditReport report = kme::maploader::detail::plan_staged_edit_batch(*ctx, changes);
@@ -584,42 +566,27 @@ KV_API int kv_edit_apply_to_memory_typed(void* handle, const KvEditBatch* batch,
                 report.blocking_errors.push_back(std::string("edited cache reload failed: ") + e.what());
             }
         }
-        *out_report = kme::maploader::detail::build_edit_report_snapshot(*ctx, report);
-        timing.outcome = report.ok() ? "success" : "blocked";
-        return 1;
-    } catch (const std::exception& e) {
-        set_last_error(e.what());
-        return 0;
-    } catch (...) {
-        set_last_error("unknown maploader error");
-        return 0;
-    }
+        *out_report = kme::maploader::detail::build_edit_report_snapshot(
+            ctx->edit_report_snapshot, ctx->edit_report_revision, report);
+        return report.ok() ? "success" : "blocked";
+    });
 }
 
 KV_API int kv_edit_reset_memory(void* handle) {
-    try {
-        kme::timing::MapTiming::Operation timing("dll.reset", [](const std::string& text) { KME_MAPLOADER_LOG_INFO(text); });
+    return run_timed_edit("dll.reset", [&] {
         if (!handle) throw std::runtime_error("handle is null");
         auto* ctx = static_cast<MapContext*>(handle);
         ctx->edit_report_snapshot.reset();
         ctx->edit_target_snapshot.reset();
         kme::maploader::detail::reset_memory_edits(*ctx);
-        timing.outcome = "success";
-        return 1;
-    } catch (const std::exception& e) {
-        set_last_error(e.what());
-        return 0;
-    } catch (...) {
-        set_last_error("unknown maploader error");
-        return 0;
-    }
+        return "success";
+    });
 }
 
 KV_API int kv_edit_apply_typed(void* handle, const KvEditBatch* batch,
                                KvEditReportSnapshot* out_report,
                                uint64_t out_size) {
-    try {
-        kme::timing::MapTiming::Operation timing("dll.direct_apply", [](const std::string& text) { KME_MAPLOADER_LOG_INFO(text); });
+    return run_timed_edit("dll.direct_apply", [&] {
         if (!handle) throw std::runtime_error("handle is null");
         if (!batch) throw std::runtime_error("edit batch is null");
         if (!out_report) throw std::runtime_error("edit report output is null");
@@ -629,29 +596,22 @@ KV_API int kv_edit_apply_typed(void* handle, const KvEditBatch* batch,
         auto* ctx = static_cast<MapContext*>(handle);
         ctx->edit_report_snapshot.reset();
         ctx->edit_target_snapshot.reset();
-        kme::timing::MapTiming::Stage conversion("batch.convert");
+        kme::timing::MapTiming::Stage conversion(kme::timing::MapStage::BatchConvert);
         std::vector<MapEditChange> changes = kme::maploader::detail::copy_edit_batch(*batch);
         conversion.finish();
         MapEditReport report = kme::maploader::detail::plan_staged_edit_batch(*ctx, changes);
         if (report.ok()) {
             kme::maploader::detail::finalize_direct_disk_apply(*ctx, report);
         }
-        *out_report = kme::maploader::detail::build_edit_report_snapshot(*ctx, report);
-        timing.outcome = report.ok() ? "success" : "blocked";
-        return 1;
-    } catch (const std::exception& e) {
-        set_last_error(e.what());
-        return 0;
-    } catch (...) {
-        set_last_error("unknown maploader error");
-        return 0;
-    }
+        *out_report = kme::maploader::detail::build_edit_report_snapshot(
+            ctx->edit_report_snapshot, ctx->edit_report_revision, report);
+        return report.ok() ? "success" : "blocked";
+    });
 }
 
 KV_API int kv_edit_commit_typed(void* handle, KvEditReportSnapshot* out_report,
                                 uint64_t out_size) {
-    try {
-        kme::timing::MapTiming::Operation timing("dll.save", [](const std::string& text) { KME_MAPLOADER_LOG_INFO(text); });
+    return run_timed_edit("dll.save", [&] {
         if (!handle) throw std::runtime_error("handle is null");
         if (!out_report) throw std::runtime_error("edit report output is null");
         if (out_size < sizeof(KvEditReportSnapshot)) {
@@ -661,16 +621,88 @@ KV_API int kv_edit_commit_typed(void* handle, KvEditReportSnapshot* out_report,
         ctx->edit_report_snapshot.reset();
         ctx->edit_target_snapshot.reset();
         MapEditReport report = kme::maploader::detail::commit_memory_edits(*ctx);
-        *out_report = kme::maploader::detail::build_edit_report_snapshot(*ctx, report);
-        timing.outcome = report.ok() ? "success" : "blocked";
-        return 1;
-    } catch (const std::exception& e) {
-        set_last_error(e.what());
-        return 0;
-    } catch (...) {
-        set_last_error("unknown maploader error");
-        return 0;
-    }
+        *out_report = kme::maploader::detail::build_edit_report_snapshot(
+            ctx->edit_report_snapshot, ctx->edit_report_revision, report);
+        return report.ok() ? "success" : "blocked";
+    });
+}
+
+KV_API KvEditReplay* kv_edit_replay_create(const void* handle) {
+    KvEditReplay* result = nullptr;
+    run_timed_edit("dll.replay.create", [&] {
+        if (!handle) throw std::runtime_error("map handle is null");
+        const auto& map = *static_cast<const MapContext*>(handle);
+        if (!map.parse_options.collect_edit_metadata) {
+            throw std::runtime_error("edit replay requires an edit-enabled map");
+        }
+        auto replay = std::make_unique<KvEditReplay>();
+        replay->entry_path = map.entry_file_path;
+        replay->options = map.parse_options;
+        replay->unit_distance = map.unit_distance;
+        replay->has_distribution = map.cp_arbdistribution_explicit;
+        replay->distribution = map.cp_arbdistribution;
+        replay->disk_ids = map.disk_native_element_edit_id_to_stable;
+        replay->disk_hashes = map.disk_source_hashes_for_stable_ids;
+        if (replay->disk_hashes.empty()) {
+            for (const auto& source : map.source_files) {
+                replay->disk_hashes.emplace(source.source_key, source.source_hash);
+            }
+        }
+        replay->content_revision = map.content_revision;
+        replay->geometry_revision = map.geometry_revision;
+        replay->scene_revision = map.scene_revision;
+        result = replay.release();
+        return "success";
+    });
+    return result;
+}
+
+KV_API int kv_edit_replay_prepare_typed(KvEditReplay* replay, const KvEditBatch* batch,
+                                       void** out_candidate, KvEditReportSnapshot* out_report,
+                                       uint64_t out_size) {
+    return run_timed_edit("dll.replay.prepare", [&] {
+        using namespace kme::maploader::detail;
+        if (!out_candidate || !out_report || out_size < sizeof(KvEditReportSnapshot)) {
+            throw std::runtime_error("edit replay output is missing or too small");
+        }
+        *out_candidate = nullptr;
+        *out_report = {};
+        if (!replay || !batch) throw std::runtime_error("edit replay or batch is null");
+        replay->report.reset();
+        const std::vector<MapEditChange> changes = copy_edit_batch(*batch);
+        MapEditReport report;
+        std::unique_ptr<MapContext> candidate;
+        if (changes.empty()) {
+            candidate = load_replay_baseline(*replay);
+            report.full_reparse_ok = true;
+        } else {
+            if (!replay->baseline) {
+                replay->baseline = load_replay_baseline(*replay);
+            } else {
+                for (const auto& source : replay->baseline->source_files) {
+                    const auto bytes = kme::maploader::read_binary_file(path_from_utf8(source.file_path));
+                    if (hex64(stable_hash64(bytes)) != source.source_hash) {
+                        throw std::runtime_error(std::string(kme::edit_diagnostics::source_changed) + source.file_path);
+                    }
+                }
+            }
+            report = plan_staged_edit_batch(*replay->baseline, changes);
+            if (report.ok()) {
+                candidate = std::make_unique<MapContext>(std::move(*report.validated_context));
+            }
+        }
+        *out_report = build_edit_report_snapshot(replay->report, replay->report_revision, report);
+        if (!candidate) return "blocked";
+        candidate->content_revision = ++replay->content_revision;
+        candidate->geometry_revision = ++replay->geometry_revision;
+        candidate->scene_revision = ++replay->scene_revision;
+        *out_candidate = candidate.release();
+        return "success";
+    });
+}
+
+KV_API void kv_edit_replay_free(KvEditReplay* replay) {
+    delete replay;
 }
 
 KV_API const char* kv_get_last_error(void) {

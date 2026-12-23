@@ -14,262 +14,141 @@
 #endif
 
 #include "kme.h"
+#include "../canvas2d/canvas2d_alignment.h"
 #include "app_settings.h"
-#include "debug_headless.h"
-#include "touch_input.h"
-
-#include "canvas3D.h"
+#include "version.h"
 #include "maploader.h"
-#include "numeric_safety.h"
-#include "own_track_transition_linkage.h"
-#include "repeater_linkage.h"
-#include "text_decoder.h"
-#include "resource.h"
 
 #include "imgui.h"
-#include "imgui_internal.h"
 #include "misc/cpp/imgui_stdlib.h"
-#include "imgui_impl_dx11.h"
-#include "imgui_impl_win32.h"
-#include "implot.h"
 
 #include <windows.h>
-#if defined(_MSC_VER) && !defined(NDEBUG)
-#include <crtdbg.h>
-#endif
 #include <commdlg.h>
-#include <d3d11.h>
-#include <shellapi.h>
+#include <objbase.h>
 #include <shobjidl.h>
-#include <wincodec.h>
 
 #include <algorithm>
-#include <array>
-#include <cerrno>
-#include <chrono>
 #include <cmath>
 #include <cctype>
 #include <cstdio>
-#include <cstdint>
-#include <cstdlib>
-#include <cstring>
 #include <filesystem>
-#include <fstream>
-#include <iomanip>
-#include <iostream>
+#include <initializer_list>
 #include <iterator>
 #include <limits>
-#include <map>
 #include <memory>
-#include <mutex>
-#include <new>
 #include <optional>
-#include <set>
-#include <sstream>
-#include <stdexcept>
 #include <string>
 #include <string_view>
-#include <tuple>
-#include <thread>
-#include <type_traits>
 #include <utility>
-#include <vector>
 
-extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+namespace {
 
-std::string App::open_map_dialog() {
-    wchar_t file[MAX_PATH] = {};
-    OPENFILENAMEW ofn = {};
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = nullptr;
-    ofn.lpstrFile = file;
-    ofn.nMaxFile = MAX_PATH;
+using FileDialogFilter = std::pair<std::wstring_view, const wchar_t*>;
+
+const std::initializer_list<FileDialogFilter> k_image_file_filters = {
+    {L"Images", L"*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff"},
+    {L"All files", L"*.*"}
+};
+
+} // namespace
+
+std::string App::choose_windows_file(std::initializer_list<FileDialogFilter> filters,
+                                    const std::string& initial_directory,
+                                    const wchar_t* title, unsigned long filter_index,
+                                    const wchar_t* save_extension, std::string* export_error) {
     std::wstring filter;
-    const auto append_filter =
-        [&](const std::wstring& label, const wchar_t* value) {
-            filter += label;
-            filter.push_back(L'\0');
-            filter += value;
-            filter.push_back(L'\0');
-        };
-    append_filter(utf8_to_wide(tr("dialog.filter.map_files")), L"*.txt;*.csv");
-    append_filter(utf8_to_wide(tr("dialog.filter.all_files")), L"*.*");
-    ofn.lpstrFilter = filter.c_str();
-    ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
-    if (GetOpenFileNameW(&ofn)) return wide_to_utf8(file);
+    for (const auto& [label, pattern] : filters) {
+        filter += label;
+        filter.push_back(L'\0');
+        filter += pattern;
+        filter.push_back(L'\0');
+    }
+
+    const std::wstring initial = utf8_to_wide(initial_directory);
+    std::wstring file(32768, L'\0');
+    OPENFILENAMEW options = {};
+    options.lStructSize = sizeof(options);
+    options.lpstrFile = file.data();
+    options.nMaxFile = static_cast<DWORD>(file.size());
+    options.lpstrFilter = filter.c_str();
+    options.nFilterIndex = filter_index;
+    options.lpstrInitialDir = initial.empty() ? nullptr : initial.c_str();
+    options.lpstrTitle = title;
+    options.Flags = OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+
+    if (save_extension) {
+        options.lpstrDefExt = save_extension;
+        if (export_error) {
+            options.hwndOwner = static_cast<HWND>(ImGui::GetMainViewport()->PlatformHandleRaw);
+            options.Flags |= OFN_OVERWRITEPROMPT;
+        }
+        if (GetSaveFileNameW(&options)) return wide_to_utf8(file.c_str());
+    } else {
+        options.Flags |= OFN_FILEMUSTEXIST;
+        if (GetOpenFileNameW(&options)) return wide_to_utf8(file.c_str());
+    }
+    if (const DWORD code = CommDlgExtendedError()) {
+        const char* operation = export_error ? "PNG save" : save_extension ? "File save" : "File open";
+        std::string failure = std::string(operation) + " dialog failed (Windows error " + std::to_string(code) + ")";
+        if (export_error) *export_error = std::move(failure);
+        else KME_ADD_LOG(LogSeverity::Error, std::move(failure));
+    }
     return {};
 }
 
-std::string App::open_map_dialog(const std::string& initial_directory,
-                                 const char* title_key) {
-    wchar_t file[MAX_PATH] = {};
-    OPENFILENAMEW ofn = {};
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = nullptr;
-    ofn.lpstrFile = file;
-    ofn.nMaxFile = MAX_PATH;
-    std::wstring filter;
-    const auto append_filter = [&](const std::wstring& label, const wchar_t* value) {
-        filter += label;
-        filter.push_back(L'\0');
-        filter += value;
-        filter.push_back(L'\0');
-    };
-    append_filter(utf8_to_wide(tr("dialog.filter.map_files")), L"*.txt;*.csv");
-    append_filter(utf8_to_wide(tr("dialog.filter.all_files")), L"*.*");
-    filter.push_back(L'\0');
-    ofn.lpstrFilter = filter.c_str();
-    ofn.nFilterIndex = 1;
-    const std::wstring initial = utf8_to_wide(initial_directory);
-    ofn.lpstrInitialDir = initial.empty() ? nullptr : initial.c_str();
-    const std::wstring title = utf8_to_wide(tr(title_key));
-    ofn.lpstrTitle = title.c_str();
-    ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
-    if (GetOpenFileNameW(&ofn)) return wide_to_utf8(file);
-    return {};
+std::filesystem::path App::choose_canvas_image_path(std::string& error) {
+    const std::wstring title = utf8_to_wide(tr("menu.export_image"));
+    const std::string path = choose_windows_file(
+        {{utf8_to_wide(tr("dialog.filter.png_files")), L"*.png"}},
+        {}, title.c_str(), 1, L"png", &error);
+    return std::filesystem::u8path(path);
+}
+
+std::string App::open_map_dialog() {
+    return choose_windows_file({
+        {utf8_to_wide(tr("dialog.filter.map_files")), L"*.txt;*.csv"},
+        {utf8_to_wide(tr("dialog.filter.all_files")), L"*.*"}
+    });
+}
+
+std::string App::open_map_dialog(const std::string& initial_directory, const char* title_key) {
+    return open_include_file_dialog(initial_directory, title_key, "dialog.filter.map_files");
 }
 
 std::string App::open_image_dialog() {
-    wchar_t file[MAX_PATH] = {};
-    OPENFILENAMEW ofn = {};
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = nullptr;
-    ofn.lpstrFile = file;
-    ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrFilter = L"Images\0*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff\0All files\0*.*\0";
-    ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
-    if (GetOpenFileNameW(&ofn)) return wide_to_utf8(file);
-    return {};
+    return choose_windows_file(k_image_file_filters);
 }
 
-std::string App::open_image_dialog(const std::string& initial_directory,
-                                   const char* title_key) {
-    wchar_t file[MAX_PATH] = {};
-    OPENFILENAMEW ofn = {};
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = nullptr;
-    ofn.lpstrFile = file;
-    ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrFilter = L"Images\0*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff\0All files\0*.*\0\0";
-    ofn.nFilterIndex = 1;
-    const std::wstring initial = utf8_to_wide(initial_directory);
-    ofn.lpstrInitialDir = initial.empty() ? nullptr : initial.c_str();
-    const std::wstring title = utf8_to_wide(tr(title_key));
-    ofn.lpstrTitle = title.c_str();
-    ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
-    if (GetOpenFileNameW(&ofn)) return wide_to_utf8(file);
-    return {};
+std::string App::open_image_dialog(const std::string& initial_directory, const char* title_key) {
+    return choose_windows_file(k_image_file_filters, initial_directory, utf8_to_wide(tr(title_key)).c_str(), 1);
 }
 
-std::string App::open_editable_list_file_dialog(
-    const EditableListSpec& spec,
-    const std::string& initial_directory) {
-    const bool is_structure =
-        std::string_view(spec.row_kind) == "structure.model";
-    const wchar_t* pattern = is_structure
-        ? L"*.csv;*.b3d;*.x;*.obj;*.fbx;*.dae;*.gltf;*.glb"
-        : L"*.wav;*.ogg;*.mp3;*.flac";
-    std::wstring resource_label = utf8_to_wide(
-        tr(is_structure ? "dialog.filter.model_files"
-                        : "dialog.filter.audio_files"));
-    resource_label += L" (";
-    resource_label += pattern;
-    resource_label += L")";
-
-    std::wstring filter;
-    const auto append_filter =
-        [&](const std::wstring& label, const wchar_t* value) {
-            filter += label;
-            filter.push_back(L'\0');
-            filter += value;
-            filter.push_back(L'\0');
-        };
-    append_filter(resource_label, pattern);
-    append_filter(utf8_to_wide(tr("dialog.filter.all_files")), L"*.*");
-    filter.push_back(L'\0');
-
-    wchar_t file[MAX_PATH] = {};
-    const std::wstring initial_directory_wide =
-        utf8_to_wide(initial_directory);
-    const std::wstring title =
-        utf8_to_wide(tr("dialog.select_resource_file"));
-    OPENFILENAMEW ofn = {};
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = nullptr;
-    ofn.lpstrFile = file;
-    ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrFilter = filter.c_str();
-    ofn.nFilterIndex = 1;
-    ofn.lpstrInitialDir = initial_directory_wide.empty()
-        ? nullptr : initial_directory_wide.c_str();
-    ofn.lpstrTitle = title.c_str();
-    ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
-    if (GetOpenFileNameW(&ofn)) return wide_to_utf8(file);
-    return {};
+std::string App::open_editable_list_file_dialog(const EditableListSpec& spec,
+                                               const std::string& initial_directory) {
+    const bool is_structure = std::string_view(spec.row_kind) == "structure.model";
+    const wchar_t* pattern = is_structure ? L"*.csv;*.b3d;*.x;*.obj;*.fbx;*.dae;*.gltf;*.glb"
+                                          : L"*.wav;*.ogg;*.mp3;*.flac";
+    const std::wstring label = utf8_to_wide(
+        tr(is_structure ? "dialog.filter.model_files" : "dialog.filter.audio_files"))
+        + L" (" + pattern + L")";
+    return choose_windows_file({{label, pattern}, {utf8_to_wide(tr("dialog.filter.all_files")), L"*.*"}},
+        initial_directory, utf8_to_wide(tr("dialog.select_resource_file")).c_str(), 1);
 }
 
 std::string App::open_include_file_dialog(const std::string& initial_directory,
                                           const char* title_key,
                                           const char* filter_key) {
-    wchar_t file[MAX_PATH] = {};
-    OPENFILENAMEW ofn = {};
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = nullptr;
-    ofn.lpstrFile = file;
-    ofn.nMaxFile = MAX_PATH;
-    std::wstring filter;
-    const auto append_filter =
-        [&](const std::wstring& label, const wchar_t* value) {
-            filter += label;
-            filter.push_back(L'\0');
-            filter += value;
-            filter.push_back(L'\0');
-        };
-    append_filter(utf8_to_wide(tr(filter_key)), L"*.txt;*.csv");
-    append_filter(utf8_to_wide(tr("dialog.filter.all_files")), L"*.*");
-    filter.push_back(L'\0');
-    ofn.lpstrFilter = filter.c_str();
-    ofn.nFilterIndex = 1;
-    const std::wstring initial_directory_wide =
-        utf8_to_wide(initial_directory);
-    ofn.lpstrInitialDir = initial_directory_wide.empty()
-        ? nullptr : initial_directory_wide.c_str();
-    const std::wstring title = utf8_to_wide(tr(title_key));
-    ofn.lpstrTitle = title.c_str();
-    ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
-    if (GetOpenFileNameW(&ofn)) return wide_to_utf8(file);
-    return {};
+    return choose_windows_file({
+        {utf8_to_wide(tr(filter_key)), L"*.txt;*.csv"},
+        {utf8_to_wide(tr("dialog.filter.all_files")), L"*.*"}
+    }, initial_directory, utf8_to_wide(tr(title_key)).c_str(), 1);
 }
 
 std::string App::save_include_file_dialog(const std::string& initial_directory) {
-    wchar_t file[MAX_PATH] = {};
-    OPENFILENAMEW ofn = {};
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = nullptr;
-    ofn.lpstrFile = file;
-    ofn.nMaxFile = MAX_PATH;
-    std::wstring filter;
-    const auto append_filter =
-        [&](const std::wstring& label, const wchar_t* value) {
-            filter += label;
-            filter.push_back(L'\0');
-            filter += value;
-            filter.push_back(L'\0');
-        };
-    append_filter(utf8_to_wide(tr("dialog.filter.map_files")), L"*.txt;*.csv");
-    append_filter(utf8_to_wide(tr("dialog.filter.all_files")), L"*.*");
-    filter.push_back(L'\0');
-    ofn.lpstrFilter = filter.c_str();
-    ofn.nFilterIndex = 1;
-    ofn.lpstrDefExt = L"txt";
-    const std::wstring initial_directory_wide = utf8_to_wide(initial_directory);
-    ofn.lpstrInitialDir = initial_directory_wide.empty()
-        ? nullptr : initial_directory_wide.c_str();
-    const std::wstring title = utf8_to_wide(tr("dialog.create_include_file"));
-    ofn.lpstrTitle = title.c_str();
-    ofn.Flags = OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    if (GetSaveFileNameW(&ofn)) return wide_to_utf8(file);
-    return {};
+    return choose_windows_file({
+        {utf8_to_wide(tr("dialog.filter.map_files")), L"*.txt;*.csv"},
+        {utf8_to_wide(tr("dialog.filter.all_files")), L"*.*"}
+    }, initial_directory, utf8_to_wide(tr("dialog.create_include_file")).c_str(), 1, L"txt");
 }
 
 std::string App::open_model_file_dialog(const std::string& initial_directory) {
@@ -288,6 +167,7 @@ std::string_view new_bve_file_header(NewFileKind kind) {
     case NewFileKind::Sound3D: return "BveTs Sound List 2.00:utf-8\r\n";
     case NewFileKind::Station: return "BveTs Station List 2.00:utf-8\r\n";
     case NewFileKind::Scenario: return "BveTs Scenario 2.00:utf-8\r\n";
+    case NewFileKind::Project: return {};
     }
     return {};
 }
@@ -300,6 +180,7 @@ std::string_view new_file_resource_list_kind(NewFileKind kind) {
     case NewFileKind::Sound3D: return "sound3d";
     case NewFileKind::Station: return "station";
     case NewFileKind::Map:
+    case NewFileKind::Project:
     case NewFileKind::Scenario: return {};
     }
     return {};
@@ -347,36 +228,68 @@ bool build_new_scenario_file_content(const NewFileScenarioDraft& draft,
 }
 
 bool create_utf8_bve_file_exclusive(const std::filesystem::path& path,
-                                    std::string_view header,
-                                    std::string& error) {
+                                    std::string_view content,
+                                    std::string& error, bool validate_scenario) {
     if (path.empty() || path.filename().empty()) {
         error = "new BVE file path is empty";
         return false;
     }
-    // |header| carries the initial file bytes: a bare format header for map
-    // and list files, or the complete official body for Scenario files.
-    if (header.empty() || header.size() > static_cast<size_t>(std::numeric_limits<DWORD>::max())) {
+    if (content.empty() || content.size() > static_cast<size_t>(std::numeric_limits<DWORD>::max())) {
         error = "new BVE file content is invalid";
         return false;
     }
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+
+    GUID id{};
+    const HRESULT guid_result = CoCreateGuid(&id);
+    if (FAILED(guid_result)) {
+        error = "failed to name staged BVE file (HRESULT " + std::to_string(guid_result) + ")";
+        return false;
+    }
+    wchar_t name[39]{};
+    StringFromGUID2(id, name, static_cast<int>(std::size(name)));
+    const auto temporary = path.parent_path() / (std::wstring(name) + L".bve.tmp");
+    const auto io_error = [](std::string_view stage, DWORD code) {
+        return "failed to " + std::string(stage) + " BVE file (Win32 error " + std::to_string(code) + ")";
+    };
+    const auto discard = [&] {
+        if (!DeleteFileW(temporary.c_str())) {
+            error += "\n" + io_error("remove staged", GetLastError());
+        }
+        return false;
+    };
+    HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
-        error = "failed to create BVE file (Win32 error " +
-            std::to_string(static_cast<unsigned long>(GetLastError())) + ")";
+        error = io_error("create staged", GetLastError());
         return false;
     }
     DWORD written = 0;
-    const BOOL wrote = WriteFile(file, header.data(),
-                                 static_cast<DWORD>(header.size()),
-                                 &written, nullptr);
-    const DWORD write_error = wrote ? ERROR_SUCCESS : GetLastError();
+    const BOOL wrote = WriteFile(file, content.data(), static_cast<DWORD>(content.size()), &written, nullptr);
+    const DWORD write_error = !wrote ? GetLastError() :
+        written == content.size() ? ERROR_SUCCESS : ERROR_WRITE_FAULT;
     const BOOL closed = CloseHandle(file);
-    if (!wrote || written != header.size() || !closed) {
-        error = "failed to write BVE file content (Win32 error " +
-            std::to_string(static_cast<unsigned long>(
-                wrote && closed ? ERROR_WRITE_FAULT : write_error)) + ")";
-        return false;
+    const DWORD close_error = closed ? ERROR_SUCCESS : GetLastError();
+    if (write_error != ERROR_SUCCESS) {
+        error = io_error("write staged", write_error);
+        if (!closed) error += "\n" + io_error("close staged", close_error);
+        return discard();
+    }
+    if (!closed) {
+        error = io_error("close staged", close_error);
+        return discard();
+    }
+    if (validate_scenario) {
+        const auto staged_path = temporary.u8string();
+        const auto* snapshot = kv_load_scenario_snapshot(staged_path.c_str(), KV_SCENARIO_SNAPSHOT_VERSION);
+        if (!snapshot) {
+            error = std::string("failed to validate staged Scenario: ") + kv_get_last_error();
+            return discard();
+        }
+        kv_free_scenario_snapshot(snapshot);
+    }
+    if (!MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH)) {
+        error = io_error("publish staged", GetLastError());
+        return discard();
     }
     return true;
 }
@@ -387,37 +300,116 @@ bool create_utf8_bve_map_file_exclusive(const std::filesystem::path& path,
 }
 
 std::string App::choose_folder_dialog(const char* title_key) {
+    const auto fail = [&](const char* operation, HRESULT code) {
+        if (code != HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+            KME_ADD_LOG(LogSeverity::Error, std::string(operation) +
+                " failed for folder dialog (HRESULT " + std::to_string(code) + ")");
+        }
+        return std::string{};
+    };
     IFileOpenDialog* dialog = nullptr;
     HRESULT hr = CoCreateInstance(
         CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_IFileOpenDialog,
         reinterpret_cast<void**>(&dialog));
-    if (FAILED(hr) || !dialog) return {};
+    if (FAILED(hr)) return fail("CoCreateInstance", hr);
     const auto release_com = [](auto* object) { object->Release(); };
     const std::unique_ptr<IFileOpenDialog, decltype(release_com)> dialog_owner(dialog, release_com);
 
     FILEOPENDIALOGOPTIONS options = {};
     hr = dialog->GetOptions(&options);
-    if (SUCCEEDED(hr)) {
-        hr = dialog->SetOptions(static_cast<FILEOPENDIALOGOPTIONS>(
-            options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST));
-    }
+    if (FAILED(hr)) return fail("GetOptions", hr);
+    hr = dialog->SetOptions(static_cast<FILEOPENDIALOGOPTIONS>(
+        options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST));
+    if (FAILED(hr)) return fail("SetOptions", hr);
     const std::wstring title = utf8_to_wide(tr(title_key));
-    if (SUCCEEDED(hr)) hr = dialog->SetTitle(title.c_str());
-    if (SUCCEEDED(hr)) hr = dialog->Show(nullptr);
+    hr = dialog->SetTitle(title.c_str());
+    if (FAILED(hr)) return fail("SetTitle", hr);
+    hr = dialog->Show(nullptr);
+    if (FAILED(hr)) return fail("Show", hr);
 
     IShellItem* item = nullptr;
-    if (SUCCEEDED(hr)) hr = dialog->GetResult(&item);
+    hr = dialog->GetResult(&item);
+    if (FAILED(hr)) return fail("GetResult", hr);
     const std::unique_ptr<IShellItem, decltype(release_com)> item_owner(item, release_com);
     PWSTR path = nullptr;
-    if (SUCCEEDED(hr) && item) hr = item->GetDisplayName(SIGDN_FILESYSPATH, &path);
+    hr = item->GetDisplayName(SIGDN_FILESYSPATH, &path);
+    if (FAILED(hr)) return fail("GetDisplayName", hr);
     const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> path_owner(path, &CoTaskMemFree);
 
-    std::string selected;
-    if (SUCCEEDED(hr) && path) selected = wide_to_utf8(path);
-    return selected;
+    return wide_to_utf8(path);
+}
+
+void App::render_background_adjust_window() {
+    if (!show_background_adjust_) return;
+
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    ImGui::SetNextWindowViewport(viewport->ID);
+    ImGui::SetNextWindowPos(
+        ImVec2(viewport->WorkPos.x + std::max(0.0f, viewport->WorkSize.x - 340.0f * dpi_scale_),
+               viewport->WorkPos.y + 44.0f * dpi_scale_),
+        ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(300.0f * dpi_scale_, 0.0f));
+    if (std::exchange(focus_background_adjust_next_, false)) {
+        ImGui::SetNextWindowFocus();
+        wake_main_window();
+    }
+    const std::string title = tr("dialog.bgimage_adjust") + "###BackgroundImageAdjust";
+    bool open = true;
+    if (ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_AlwaysAutoResize |
+                     ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_NoCollapse)) {
+        const bool editing_blocked = bg_drag_.has_value() || pick_slot_ != 0;
+        ImGui::BeginDisabled(editing_blocked);
+        if (ImGui::BeginTable("bg_adjust_params", 2, ImGuiTableFlags_SizingStretchProp)) {
+            const auto row = [&](const char* key) {
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(tr(key).c_str());
+                ImGui::TableSetColumnIndex(1);
+                ImGui::SetNextItemWidth(160.0f * dpi_scale_);
+            };
+            const auto input = [&](const char* id, const char* key, double& value) {
+                row(key);
+                ImGui::InputDouble(id, &value, 0.0, 0.0, "%.3f");
+            };
+            input("##bg_adjust_x", "label.bgimg_x", pending_bg_transform_.x);
+            input("##bg_adjust_y", "label.bgimg_y", pending_bg_transform_.y);
+            input("##bg_adjust_width", "label.bgimg_width", pending_bg_transform_.width);
+            input("##bg_adjust_height", "label.bgimg_height", pending_bg_transform_.height);
+            input("##bg_adjust_rotation", "label.bgimg_rotation", pending_bg_transform_.rotation_deg);
+            row("label.bgimg_brightness");
+            float brightness = static_cast<float>(pending_bg_brightness_);
+            if (ImGui::SliderFloat("##bg_adjust_brightness", &brightness, 1.0f, 200.0f, "%.0f%%",
+                                   ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput)) {
+                pending_bg_brightness_ = brightness;
+            }
+            ImGui::EndTable();
+        }
+        ImGui::EndDisabled();
+
+        const bool valid = pending_bg_transform_.valid();
+        if (!valid) {
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 260.0f * dpi_scale_);
+            ImGui::TextUnformatted(tr("hint.bgimage_geometry").c_str());
+            ImGui::PopTextWrapPos();
+        }
+        ImGui::Separator();
+        ImGui::BeginDisabled(editing_blocked || !valid);
+        if (ImGui::Button(tr("button.ok").c_str())) {
+            apply_pending_background_values(true);
+            open = false;
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button(tr("button.cancel").c_str())) open = false;
+    }
+    ImGui::End();
+    if (!open) close_background_adjust();
 }
 
 void App::render_popups() {
+    render_editable_list_comment_dialog();
     if (signal_aspect_column_confirmation_ &&
         signal_aspect_column_confirmation_->popup_requested) {
         ImGui::OpenPopup(tr("dialog.signal_columns_delete_title").c_str());
@@ -507,17 +499,12 @@ void App::render_popups() {
         ImGui::PopTextWrapPos();
         ImGui::Separator();
         if (ImGui::Button(tr("button.ok").c_str())) {
-            if (resource_list_file_change_confirmation_) {
-                resource_list_file_change_confirmation_->confirmed_discard = true;
-                pending_resource_list_file_change_request_ = std::move(
-                    *resource_list_file_change_confirmation_);
-                resource_list_file_change_confirmation_.reset();
-            }
+            finish_resource_replacement(true);
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
         if (ImGui::Button(tr("button.cancel").c_str())) {
-            resource_list_file_change_confirmation_.reset();
+            finish_resource_replacement(false);
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
@@ -614,7 +601,9 @@ void App::render_popups() {
         ImGui::Separator();
         if (ImGui::Button(tr("button.ok").c_str())) {
             set_inspector_coordinate_offsets_enabled(inspector_, false);
+            stage_inspector_hot_edit();
             ImGui::CloseCurrentPopup();
+            wake_main_window();
         }
         ImGui::SameLine();
         if (ImGui::Button(tr("button.cancel").c_str())) {
@@ -641,7 +630,9 @@ void App::render_popups() {
             }
             inspector_.pending_signal_full_form_field.clear();
             inspector_.pending_signal_full_form_value.clear();
+            stage_inspector_hot_edit();
             ImGui::CloseCurrentPopup();
+            wake_main_window();
         }
         ImGui::SameLine();
         if (ImGui::Button(tr("button.cancel").c_str())) {
@@ -652,47 +643,28 @@ void App::render_popups() {
         ImGui::EndPopup();
     }
 
-    if (inspector_.open && inspector_.z_rebase_prompt_requested) {
-        ImGui::OpenPopup(tr("dialog.structure_z_rebase_title").c_str());
-        inspector_.z_rebase_prompt_requested = false;
+    const std::string z_rebase_title = tr("dialog.structure_z_rebase_title") + "###ZRebase";
+    if (inspector_.pending_z_rebase && !ImGui::IsPopupOpen(z_rebase_title.c_str())) {
+        ImGui::OpenPopup(z_rebase_title.c_str());
     }
-    bool apply_z_rebase_after_popup = false;
-    if (ImGui::BeginPopupModal(tr("dialog.structure_z_rebase_title").c_str(), nullptr,
-                               ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 480.0f);
-        ImGui::TextUnformatted(tr("dialog.structure_z_rebase_message").c_str());
-        ImGui::PopTextWrapPos();
-        ImGui::Separator();
-        if (ImGui::Button(tr("button.ok").c_str())) {
-            MapElementEditFieldState* distance_field = find_inspector_field(inspector_, "distance");
-            MapElementEditFieldState* z_field = find_inspector_field(inspector_, "z");
-            double distance = 0.0;
-            double z = 0.0;
-            if (!distance_field || !z_field ||
-                !parse_gui_edit_number(edit_field_buffer_text(*distance_field), &distance) ||
-                !parse_gui_edit_number(edit_field_buffer_text(*z_field), &z)) {
-                set_program_status("status.edit.invalid_number");
-                ImGui::CloseCurrentPopup();
-            } else {
-                z = truncate_gui_thousandths(z);
-                const double distance_part = std::trunc(z);
-                set_edit_field_buffer(*distance_field,
-                                      format_double(distance + distance_part, 12));
-                set_edit_field_buffer(*z_field,
-                                      format_gui_transform_number(z - distance_part));
-                ImGui::CloseCurrentPopup();
-                apply_z_rebase_after_popup = true;
-            }
+    std::optional<bool> adjust_distance;
+    if (ImGui::BeginPopupModal(z_rebase_title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        if (inspector_.pending_z_rebase) {
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 480.0f);
+            ImGui::TextUnformatted(tr("dialog.structure_z_rebase_message").c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::Separator();
+            if (ImGui::Button(tr("button.yes").c_str())) adjust_distance = true;
+            ImGui::SameLine();
+            if (ImGui::Button(tr("button.no").c_str())) adjust_distance = false;
         }
-        ImGui::SameLine();
-        if (ImGui::Button(tr("button.cancel").c_str())) {
+        if (adjust_distance.has_value() || !inspector_.pending_z_rebase) {
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
     }
-    if (apply_z_rebase_after_popup) {
-        request_edit_ui_operation(PendingEditUiOperation::ApplyInspector);
-        return;
+    if (adjust_distance.has_value()) {
+        resolve_inspector_z_rebase(*adjust_distance);
     }
 
     bool cancel_distance_resolution = false;
@@ -787,7 +759,7 @@ void App::render_popups() {
                 choice.distance_expression.begin(), choice.distance_expression.end(),
                 [](unsigned char ch) { return std::isspace(ch) != 0; });
             ImGui::BeginDisabled(empty_expression || rejected_choice);
-            if (ImGui::Button(tr("button.apply").c_str())) {
+            if (ImGui::Button(tr("button.ok").c_str())) {
                 if (apply_distance_resolution_choice(choice)) ImGui::CloseCurrentPopup();
             }
             ImGui::EndDisabled();
@@ -1095,30 +1067,30 @@ void App::render_popups() {
             apply_scene_instance_warning_preview();
         }
         if (ImGui::Button(tr("button.ok").c_str())) {
-            scene_draw_distance_m_ = clamp_scene_draw_distance(pending_scene_draw_distance_m_);
-            scene_edit_component_size_percent_ = clamp_scene_edit_component_size_percent(
+            view_3d_.scene_draw_distance_m = clamp_scene_draw_distance(pending_scene_draw_distance_m_);
+            view_3d_.scene_edit_component_size_percent = clamp_scene_edit_component_size_percent(
                 pending_scene_edit_component_size_percent_);
-            scene_camera_speed_percent_ = pending_scene_camera_speed_percent_;
-            scene_performance_warning_enabled_ = pending_scene_performance_warning_enabled_;
-            scene_instance_warning_threshold_ = pending_scene_instance_warning_threshold_;
-            scene_instance_critical_warning_threshold_ =
+            view_3d_.scene_camera_speed_percent = pending_scene_camera_speed_percent_;
+            view_3d_.scene_performance_warning_enabled = pending_scene_performance_warning_enabled_;
+            view_3d_.scene_instance_warning_threshold = pending_scene_instance_warning_threshold_;
+            view_3d_.scene_instance_critical_warning_threshold =
                 pending_scene_instance_critical_warning_threshold_;
             normalize_scene_instance_warning_thresholds(
-                scene_instance_warning_threshold_,
-                scene_instance_critical_warning_threshold_);
-            scene_fog_enabled_ = pending_scene_fog_enabled_;
-            scene_map_draw_distance_enabled_ = pending_scene_map_draw_distance_enabled_;
-            scene_auto_load_on_map_open_ = pending_scene_auto_load_on_map_open_;
+                view_3d_.scene_instance_warning_threshold,
+                view_3d_.scene_instance_critical_warning_threshold);
+            view_3d_.scene_fog_enabled = pending_scene_fog_enabled_;
+            view_3d_.scene_map_draw_distance_enabled = pending_scene_map_draw_distance_enabled_;
+            view_3d_.scene_auto_load_on_map_open = pending_scene_auto_load_on_map_open_;
             sync_scene_settings_dialog_state_from_current();
-            apply_scene_draw_distance_to_canvas(scene_draw_distance_m_);
-            apply_scene_edit_component_size_to_canvas(scene_edit_component_size_percent_);
-            apply_scene_camera_speed_to_canvas(scene_camera_speed_percent_);
-            apply_scene_fog_effect_to_canvas(scene_fog_enabled_);
-            apply_scene_map_draw_distance_to_canvas(scene_map_draw_distance_enabled_);
+            apply_scene_draw_distance_to_canvas(view_3d_.scene_draw_distance_m);
+            apply_scene_edit_component_size_to_canvas(view_3d_.scene_edit_component_size_percent);
+            apply_scene_camera_speed_to_canvas(view_3d_.scene_camera_speed_percent);
+            apply_scene_fog_effect_to_canvas(view_3d_.scene_fog_enabled);
+            apply_scene_map_draw_distance_to_canvas(view_3d_.scene_map_draw_distance_enabled);
             apply_scene_performance_warning_to_canvas(
-                scene_performance_warning_enabled_,
-                scene_instance_warning_threshold_,
-                scene_instance_critical_warning_threshold_);
+                view_3d_.scene_performance_warning_enabled,
+                view_3d_.scene_instance_warning_threshold,
+                view_3d_.scene_instance_critical_warning_threshold);
             persist_user_settings();
             ImGui::CloseCurrentPopup();
         }
@@ -1161,6 +1133,7 @@ void App::render_popups() {
         popups_.control_points = false;
     }
     if (ImGui::BeginPopupModal((tr("menu.controlpoints") + "###ControlPoints").c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::BeginDisabled(map_edit_queue_busy());
         ImGui::InputDouble((tr("label.minimum") + "##ControlPointsMin").c_str(), &cp_start_);
         ImGui::InputDouble((tr("label.maximum") + "##ControlPointsMax").c_str(), &cp_end_);
         ImGui::InputDouble((tr("label.interval") + "##ControlPointsInterval").c_str(), &cp_interval_);
@@ -1168,58 +1141,12 @@ void App::render_popups() {
             regenerate_geometry();
             ImGui::CloseCurrentPopup();
         }
+        ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button(tr("button.reset").c_str())) {
             cp_start_ = std::max(0.0, round_to_100(model_.own.empty() ? 0.0 : model_.own.at(0, 0)) - 500.0);
             cp_end_ = round_to_100(model_.own.empty() ? 0.0 : model_.own.at(model_.own.rows - 1, 0)) + 500.0;
             cp_interval_ = 25.0;
-        }
-        ImGui::EndPopup();
-    }
-
-    if (popups_.background_adjust) {
-        ImGui::OpenPopup(tr("dialog.bgimage_adjust").c_str());
-        popups_.background_adjust = false;
-    }
-    if (ImGui::BeginPopupModal(tr("dialog.bgimage_adjust").c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        if (ImGui::BeginTable("bg_adjust_params", 2, ImGuiTableFlags_SizingStretchProp)) {
-            auto input_row = [](const char* id, const std::string& label, double& value, const char* format) {
-                ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(0);
-                ImGui::TextUnformatted(label.c_str());
-                ImGui::TableSetColumnIndex(1);
-                ImGui::SetNextItemWidth(220.0f);
-                ImGui::InputDouble(id, &value, 0.0, 0.0, format);
-            };
-            auto slider_row = [](const char* id, const std::string& label, double& value, double min_value, double max_value, const char* format) {
-                ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(0);
-                ImGui::TextUnformatted(label.c_str());
-                ImGui::TableSetColumnIndex(1);
-                ImGui::SetNextItemWidth(220.0f);
-                float slider_value = static_cast<float>(std::clamp(value, min_value, max_value));
-                if (ImGui::SliderFloat(id, &slider_value, static_cast<float>(min_value), static_cast<float>(max_value), format,
-                                       ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput)) {
-                    value = slider_value;
-                }
-            };
-            input_row("##bg_adjust_x", tr("label.bgimg_x"), pending_bg_x_, "%.3f");
-            input_row("##bg_adjust_y", tr("label.bgimg_y"), pending_bg_y_, "%.3f");
-            input_row("##bg_adjust_width", tr("label.bgimg_width"), pending_bg_width_, "%.3f");
-            input_row("##bg_adjust_height", tr("label.bgimg_height"), pending_bg_height_, "%.3f");
-            input_row("##bg_adjust_rotation", tr("label.bgimg_rotation"), pending_bg_rotation_deg_, "%.3f");
-            slider_row("##bg_adjust_brightness", tr("label.bgimg_brightness"), pending_bg_brightness_, 1.0, 200.0, "%.0f%%");
-            ImGui::EndTable();
-        }
-        ImGui::Separator();
-        if (ImGui::Button(tr("button.ok").c_str())) {
-            apply_pending_background_values(true);
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::SameLine();
-        if (ImGui::Button(tr("button.cancel").c_str())) {
-            sync_pending_background_values();
-            ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
     }
@@ -1321,7 +1248,7 @@ void App::render_popups() {
         ImGui::TextUnformatted(tr("dialog.revert_all_edits_message").c_str());
         ImGui::PopTextWrapPos();
         ImGui::Separator();
-        if (ImGui::Button(tr("button.revert").c_str())) {
+        if (ImGui::Button(tr("button.revert_all").c_str())) {
             request_edit_ui_operation(PendingEditUiOperation::Revert);
             ImGui::CloseCurrentPopup();
         }
@@ -1354,10 +1281,12 @@ void App::render_popups() {
                 ? "dialog.unsaved_exit_message"
                 : "dialog.unsaved_close_edit_message").c_str());
             const bool list_drafts_pending = has_unapplied_editable_list_drafts();
-            if (list_drafts_pending) {
+            const bool plan_drafts_pending = plan_alignment_->dirty();
+            if (!live_map_edits_ && (plan_drafts_pending || list_drafts_pending)) {
                 ImGui::Spacing();
                 ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f), "%s",
-                                   tr("dialog.apply_list_before_save").c_str());
+                                   tr(plan_drafts_pending ? "status.edit.apply_plan_before_save"
+                                                          : "dialog.apply_list_before_save").c_str());
             }
             ImGui::PopTextWrapPos();
             ImGui::Separator();
@@ -1366,7 +1295,8 @@ void App::render_popups() {
                 ImGui::CloseCurrentPopup();
             }
             ImGui::SameLine();
-            ImGui::BeginDisabled(list_drafts_pending);
+            ImGui::BeginDisabled(queued_document_save_.has_value() ||
+                (!live_map_edits_ && (list_drafts_pending || plan_drafts_pending)));
             if (ImGui::Button(tr(exiting
                     ? "button.save_changes_and_exit"
                     : "button.save_changes_and_close_edit").c_str())) {
@@ -1384,13 +1314,17 @@ void App::render_popups() {
     }
 
     if (popups_.about) {
+        constexpr std::string_view version_token = "{version}";
+        popups_.about_text = tr("about.text");
+        popups_.about_text.replace(popups_.about_text.find(version_token), version_token.size(),
+                                   kme::version_with_build_info());
         ImGui::OpenPopup(tr("menu.about").c_str());
         popups_.about = false;
     }
     ImGui::SetNextWindowSize(ImVec2(560.0f, 0.0f), ImGuiCond_Appearing);
     if (ImGui::BeginPopupModal(tr("menu.about").c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 520.0f);
-        ImGui::TextUnformatted(tr("about.text").c_str());
+        ImGui::TextUnformatted(popups_.about_text.c_str());
         ImGui::PopTextWrapPos();
         if (ImGui::Button(tr("button.ok").c_str())) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
@@ -1468,5 +1402,5 @@ void App::confirm_scenario_route_selection() {
     scenario_route_pick_ = ScenarioRoutePickState{};
     begin_map_load(chosen.resolved_path, preserve_settings, record_history,
                    std::move(background), preserve_models, preserve_camera, std::move(view_to_restore),
-                   notify_creator_messages);
+                   notify_creator_messages, false);
 }

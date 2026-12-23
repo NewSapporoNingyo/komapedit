@@ -89,10 +89,6 @@ public:
     std::string take() { return std::move(data_); }
 
     static std::string_view snapshot_text(const KvMapSnapshot& snapshot, KvStringRef ref) {
-        if (ref.offset > snapshot.string_size || ref.length > snapshot.string_size - ref.offset ||
-            (ref.length != 0 && !snapshot.string_data)) {
-            throw std::runtime_error("typed snapshot string reference is out of bounds");
-        }
         return ref.length == 0
             ? std::string_view{}
             : std::string_view(snapshot.string_data + static_cast<size_t>(ref.offset),
@@ -112,12 +108,7 @@ private:
 };
 
 std::string text(const KvMapSnapshot& snapshot, KvStringRef ref) {
-    const std::string_view view = SemanticWriter::snapshot_text(snapshot, ref);
-    return std::string(view.data(), view.size());
-}
-
-bool span_valid(KvSpan span, std::uint64_t count) {
-    return span.offset <= count && span.count <= count - span.offset;
+    return std::string(SemanticWriter::snapshot_text(snapshot, ref));
 }
 
 void field(SemanticWriter& out, const char* name, std::string_view value) {
@@ -148,9 +139,6 @@ void field(SemanticWriter& out, const KvMapSnapshot& snapshot,
 
 void value_span(SemanticWriter& out, const KvMapSnapshot& snapshot,
                 const char* name, KvSpan span) {
-    if (!span_valid(span, snapshot.value_count) || (span.count != 0 && !snapshot.values)) {
-        throw std::runtime_error("typed snapshot value span is out of bounds");
-    }
     out.label(name);
     out.signed_integer(static_cast<std::int64_t>(span.count));
     for (std::uint64_t i = 0; i < span.count; ++i) {
@@ -159,7 +147,7 @@ void value_span(SemanticWriter& out, const KvMapSnapshot& snapshot,
 }
 
 std::string source_path(const KvMapSnapshot& snapshot, const KvRowMetadata& metadata) {
-    if (metadata.source_file_index >= snapshot.source_file_count || !snapshot.source_files) return {};
+    if (metadata.source_file_index == KV_INDEX_NONE) return {};
     return text(snapshot, snapshot.source_files[metadata.source_file_index].file_path);
 }
 
@@ -306,11 +294,23 @@ void changed_cab_illuminance_value(SemanticWriter& out,
     }
 }
 
+void write_resource_list_comment(SemanticWriter& out, const KvMapSnapshot& snapshot,
+                                 KvStringRef comment, const MapEditChange* change) {
+    if (const auto* edited = changed_field(change, "comment")) {
+        field(out, "comment", *edited);
+    } else if (change && !change->replacement_statement.empty()) {
+        field(out, "comment", parse_resource_list_line(change->replacement_statement).comment);
+    } else {
+        field(out, "comment", text(snapshot, comment));
+    }
+}
+
 void write_structure_model(SemanticWriter& out, const KvMapSnapshot& snapshot,
                            const KvStructureModelRow& row,
                            const MapEditChange* change = nullptr) {
     field(out, "structureKey", changed_string(snapshot, change, "structureKey", row.structure_key));
     field(out, "filePath", changed_string(snapshot, change, "filePath", row.file_path));
+    write_resource_list_comment(out, snapshot, row.comment, change);
 }
 
 void write_sound_list(SemanticWriter& out, const KvMapSnapshot& snapshot,
@@ -327,6 +327,7 @@ void write_sound_list(SemanticWriter& out, const KvMapSnapshot& snapshot,
     field(out, "filePath", changed_string(snapshot, change, "filePath", row.file_path));
     field(out, "bufferCount", static_cast<std::int64_t>(buffer_count));
     field(out, "is3D", row.is_3d != 0);
+    write_resource_list_comment(out, snapshot, row.comment, change);
 }
 
 void write_structure_put(SemanticWriter& out, const KvMapSnapshot& snapshot,
@@ -344,7 +345,7 @@ void write_structure_put(SemanticWriter& out, const KvMapSnapshot& snapshot,
     field(out, "rz", changed_number(change, "rz", row.rz));
     field(out, "tilt", changed_number(change, "tilt", row.tilt));
     field(out, "span", changed_number(change, "span", row.span));
-    field(out, "filePath", text(snapshot, row.file_path));
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
 }
 
 void write_structure_between(SemanticWriter& out, const KvMapSnapshot& snapshot,
@@ -356,7 +357,7 @@ void write_structure_between(SemanticWriter& out, const KvMapSnapshot& snapshot,
     changed_track_key(out, snapshot, change, "trackKey1", row.track_key1);
     changed_track_key(out, snapshot, change, "trackKey2", row.track_key2);
     field(out, "flag", changed_number(change, "flag", row.flag));
-    field(out, "filePath", text(snapshot, row.file_path));
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
 }
 
 void write_station_put(SemanticWriter& out, const KvMapSnapshot& snapshot,
@@ -367,7 +368,7 @@ void write_station_put(SemanticWriter& out, const KvMapSnapshot& snapshot,
     changed_optional_number(out, snapshot, change, "door", row.door);
     changed_optional_number(out, snapshot, change, "margin1", row.margin1);
     changed_optional_number(out, snapshot, change, "margin2", row.margin2);
-    field(out, "filePath", text(snapshot, row.file_path));
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
 }
 
 void write_irregularity(SemanticWriter& out, const KvMapSnapshot& snapshot,
@@ -380,7 +381,7 @@ void write_irregularity(SemanticWriter& out, const KvMapSnapshot& snapshot,
     field(out, "lx", changed_number(change, "lx", row.lx));
     field(out, "ly", changed_number(change, "ly", row.ly));
     field(out, "lr", changed_number(change, "lr", row.lr));
-    field(out, "filePath", text(snapshot, row.file_path));
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
 }
 
 bool optional_number_present(const MapEditChange* change, const char* key,
@@ -395,11 +396,37 @@ void write_pretrain(SemanticWriter& out, const KvMapSnapshot& snapshot,
     field(out, "distance", changed_number(change, "distance", row.distance));
     out.label("passTime");
     if (const std::string* input = changed_field(change, "passTime")) {
-        out.value(pretrain_time_from_edit_text(*input));
+        out.value(time_from_edit_text(*input, "PreTrain.Pass passTime"));
     } else {
         out.value(snapshot, row.pass_time);
     }
-    field(out, "filePath", text(snapshot, row.file_path));
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
+}
+
+void write_other_train_enable(SemanticWriter& out, const KvMapSnapshot& snapshot,
+                              const KvOtherTrainEnableRow& row,
+                              const MapEditChange* change = nullptr) {
+    field(out, "distance", changed_number(change, "distance", row.distance));
+    changed_value(out, snapshot, change, "trainKey", row.train_key);
+    out.label("time");
+    if (const std::string* input = changed_field(change, "time")) {
+        out.value(time_from_edit_text(*input, "Train.Enable time", true));
+    } else {
+        out.value(snapshot, row.time);
+    }
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
+}
+
+void write_other_train_stop(SemanticWriter& out, const KvMapSnapshot& snapshot,
+                            const KvOtherTrainStopRow& row,
+                            const MapEditChange* change = nullptr) {
+    field(out, "distance", changed_number(change, "distance", row.distance));
+    changed_value(out, snapshot, change, "trainKey", row.train_key);
+    changed_required_number_value(out, snapshot, change, "decelerate", row.decelerate);
+    changed_required_number_value(out, snapshot, change, "stopTime", row.stop_time);
+    changed_required_number_value(out, snapshot, change, "accelerate", row.accelerate);
+    changed_required_number_value(out, snapshot, change, "speed", row.speed);
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
 }
 
 void write_beacon(SemanticWriter& out, const KvMapSnapshot& snapshot,
@@ -408,14 +435,14 @@ void write_beacon(SemanticWriter& out, const KvMapSnapshot& snapshot,
     changed_required_number_value(out, snapshot, change, "type", row.type);
     changed_required_number_value(out, snapshot, change, "section", row.section);
     changed_required_number_value(out, snapshot, change, "sendData", row.send_data);
-    field(out, "filePath", text(snapshot, row.file_path));
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
 }
 
 void write_map_sound(SemanticWriter& out, const KvMapSnapshot& snapshot,
                      const KvMapSoundRow& row, const MapEditChange* change = nullptr) {
     field(out, "distance", changed_number(change, "distance", row.distance));
     changed_value(out, snapshot, change, "soundKey", row.sound_key);
-    field(out, "filePath", text(snapshot, row.file_path));
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
 }
 
 void write_map_sound_3d(SemanticWriter& out, const KvMapSnapshot& snapshot,
@@ -425,14 +452,14 @@ void write_map_sound_3d(SemanticWriter& out, const KvMapSnapshot& snapshot,
     changed_value(out, snapshot, change, "soundKey", row.sound_key);
     field(out, "x", changed_number(change, "x", row.x));
     field(out, "y", changed_number(change, "y", row.y));
-    field(out, "filePath", text(snapshot, row.file_path));
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
 }
 
 void write_noise(SemanticWriter& out, const KvMapSnapshot& snapshot,
                  const KvNoiseRow& row, const MapEditChange* change = nullptr) {
     field(out, "distance", changed_number(change, "distance", row.distance));
     changed_required_number_value(out, snapshot, change, "index", row.index);
-    field(out, "filePath", text(snapshot, row.file_path));
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
 }
 
 void write_background(SemanticWriter& out, const KvMapSnapshot& snapshot,
@@ -440,7 +467,7 @@ void write_background(SemanticWriter& out, const KvMapSnapshot& snapshot,
                       const MapEditChange* change = nullptr) {
     field(out, "distance", changed_number(change, "distance", row.distance));
     changed_value(out, snapshot, change, "structureKey", row.structure_key);
-    field(out, "filePath", text(snapshot, row.file_path));
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
 }
 
 void write_adhesion(SemanticWriter& out, const KvMapSnapshot& snapshot,
@@ -455,7 +482,7 @@ void write_adhesion(SemanticWriter& out, const KvMapSnapshot& snapshot,
     changed_required_number_value(out, snapshot, change, "a", row.a);
     changed_optional_number(out, snapshot, change, "b", row.b);
     changed_optional_number(out, snapshot, change, "c", row.c);
-    field(out, "filePath", text(snapshot, row.file_path));
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
 }
 
 void write_cab_illuminance(SemanticWriter& out, const KvMapSnapshot& snapshot,
@@ -463,7 +490,7 @@ void write_cab_illuminance(SemanticWriter& out, const KvMapSnapshot& snapshot,
                            const MapEditChange* change = nullptr) {
     field(out, "distance", changed_number(change, "distance", row.distance));
     changed_cab_illuminance_value(out, snapshot, change, "value", row.value);
-    field(out, "filePath", text(snapshot, row.file_path));
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
 }
 
 void write_fog(SemanticWriter& out, const KvMapSnapshot& snapshot,
@@ -481,7 +508,7 @@ void write_fog(SemanticWriter& out, const KvMapSnapshot& snapshot,
     changed_optional_number(out, snapshot, change, "red", row.red);
     changed_optional_number(out, snapshot, change, "green", row.green);
     changed_optional_number(out, snapshot, change, "blue", row.blue);
-    field(out, "filePath", text(snapshot, row.file_path));
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
 }
 
 void write_legacy_fog(SemanticWriter& out, const KvMapSnapshot& snapshot,
@@ -492,7 +519,7 @@ void write_legacy_fog(SemanticWriter& out, const KvMapSnapshot& snapshot,
     field(out, "red", changed_number(change, "red", row.red));
     field(out, "green", changed_number(change, "green", row.green));
     field(out, "blue", changed_number(change, "blue", row.blue));
-    field(out, "filePath", text(snapshot, row.file_path));
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
 }
 
 void write_light_color(SemanticWriter& out, const KvMapSnapshot& snapshot,
@@ -501,7 +528,7 @@ void write_light_color(SemanticWriter& out, const KvMapSnapshot& snapshot,
     field(out, "red", changed_number(change, "red", row.red));
     field(out, "green", changed_number(change, "green", row.green));
     field(out, "blue", changed_number(change, "blue", row.blue));
-    field(out, "filePath", text(snapshot, row.file_path));
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
 }
 
 void write_creator_message(SemanticWriter& out, const KvMapSnapshot& snapshot,
@@ -509,7 +536,7 @@ void write_creator_message(SemanticWriter& out, const KvMapSnapshot& snapshot,
                            const MapEditChange* change = nullptr) {
     const std::string* input = changed_field(change, "content");
     // Message content is literal user text; unlike BVE keys it is never trimmed.
-    field(out, "content", input ? *input : text(snapshot, row.content));
+    field(out, "content", input ? std::string_view(*input) : SemanticWriter::snapshot_text(snapshot, row.content));
     field(out, "filePath", normalized_source_key(text(snapshot, row.file_path)));
 }
 
@@ -518,7 +545,7 @@ void write_light_direction(SemanticWriter& out, const KvMapSnapshot& snapshot,
                            const MapEditChange* change = nullptr) {
     field(out, "pitch", changed_number(change, "pitch", row.pitch));
     field(out, "yaw", changed_number(change, "yaw", row.yaw));
-    field(out, "filePath", text(snapshot, row.file_path));
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
 }
 
 void write_draw_distance(SemanticWriter& out, const KvMapSnapshot& snapshot,
@@ -526,7 +553,7 @@ void write_draw_distance(SemanticWriter& out, const KvMapSnapshot& snapshot,
                          const MapEditChange* change = nullptr) {
     field(out, "distance", changed_number(change, "distance", row.distance));
     field(out, "value", changed_number(change, "value", row.value));
-    field(out, "filePath", text(snapshot, row.file_path));
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
 }
 
 void write_speed_limit(SemanticWriter& out, const KvMapSnapshot& snapshot,
@@ -543,7 +570,7 @@ void write_speed_limit(SemanticWriter& out, const KvMapSnapshot& snapshot,
         changed_required_number_value(
             out, snapshot, change, "speed", row.speed);
     }
-    field(out, "filePath", text(snapshot, row.file_path));
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
 }
 
 void write_section_row(SemanticWriter& out, const KvMapSnapshot& snapshot,
@@ -562,11 +589,6 @@ void write_section_row(SemanticWriter& out, const KvMapSnapshot& snapshot,
             out.value(Value::num(parse_changed_number(value, values_name)));
         }
     } else {
-        if (!span_valid(row.values, snapshot.value_count) ||
-            (row.values.count != 0 && !snapshot.values)) {
-            throw std::runtime_error(
-                "typed snapshot Section value span is out of bounds");
-        }
         validate_section_sparse_indices(values, static_cast<size_t>(row.values.count));
         out.label(values_name);
         out.signed_integer(static_cast<std::int64_t>(row.values.count));
@@ -580,7 +602,7 @@ void write_section_row(SemanticWriter& out, const KvMapSnapshot& snapshot,
             }
         }
     }
-    field(out, "filePath", text(snapshot, row.file_path));
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
 }
 
 void write_curve(SemanticWriter& out, const KvMapSnapshot& snapshot,
@@ -614,38 +636,34 @@ void write_curve(SemanticWriter& out, const KvMapSnapshot& snapshot,
             field(out, snapshot, "cant", row.cant);
         }
     }
-    field(out, "filePath", text(snapshot, row.file_path));
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
 }
 
 void write_gradient(SemanticWriter& out, const KvMapSnapshot& snapshot,
                     const KvGradientRow& row,
                     const MapEditChange* change = nullptr) {
+    const std::string method = text(snapshot, row.method);
     field(out, "distance", changed_number(change, "distance", row.distance));
-    field(out, "method", text(snapshot, row.method));
+    field(out, "method", method);
     field(out, "argumentCount", static_cast<std::int64_t>(row.argument_count));
-    if (row.argument_count == 0) {
+    if (row.argument_count == 0 || method == "Gradient.Interpolate") {
         if (changed_field(change, "gradient")) {
-            throw std::runtime_error("gradient statement has no editable value field");
+            throw std::runtime_error(method + " supports distance edits only");
         }
         field(out, snapshot, "gradient", row.gradient);
     } else {
         changed_required_number_value(out, snapshot, change, "gradient", row.gradient);
     }
-    field(out, "filePath", text(snapshot, row.file_path));
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
 }
 
 void write_other_track_change(SemanticWriter& out,
                               const KvMapSnapshot& snapshot,
                               const KvOtherTrackChangeRow& row,
                               const MapEditChange* change = nullptr) {
-    if (!span_valid(row.parameters, snapshot.value_count) ||
-        (row.parameters.count != 0 && !snapshot.values)) {
-        throw std::runtime_error(
-            "typed snapshot other-track parameter span is out of bounds");
-    }
     field(out, "distance", changed_number(change, "distance", row.distance));
     changed_track_key(out, snapshot, change, "trackKey", row.track_key);
-    field(out, "method", text(snapshot, row.method));
+    field(out, "method", SemanticWriter::snapshot_text(snapshot, row.method));
     field(out, "parameterCount",
           static_cast<std::int64_t>(row.parameters.count));
     for (std::uint64_t index = 0; index < row.parameters.count; ++index) {
@@ -653,7 +671,7 @@ void write_other_track_change(SemanticWriter& out,
         changed_optional_number(out, snapshot, change, name.c_str(),
                                 snapshot.values[row.parameters.offset + index]);
     }
-    field(out, "filePath", text(snapshot, row.file_path));
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
 }
 
 void write_station_list(SemanticWriter& out, const KvMapSnapshot& snapshot,
@@ -669,6 +687,7 @@ void write_station_list(SemanticWriter& out, const KvMapSnapshot& snapshot,
         out.label("field");
         out.string(value);
     }
+    write_resource_list_comment(out, snapshot, row.comment, change);
 }
 
 void write_signal_aspect_values(
@@ -690,6 +709,10 @@ void write_signal_aspect_values(
         out.string(normalized_signal_aspect_edit_value(
             values.structure_keys[index], field_name, false));
     }
+    field(out, "comment", values.comment);
+    out.label("glareComments");
+    out.signed_integer(static_cast<std::int64_t>(values.glare_comments.size()));
+    for (const std::string& comment : values.glare_comments) out.string(comment);
 }
 
 void write_signal_aspect(SemanticWriter& out,
@@ -698,11 +721,7 @@ void write_signal_aspect(SemanticWriter& out,
     SignalAspectSourceValues values;
     values.signal_aspect_key = text(snapshot, row.signal_aspect_key);
     values.main_structure_key_count = row.metadata.reserved;
-    if (!span_valid(row.structure_keys, snapshot.string_ref_count) ||
-        (row.structure_keys.count != 0 && !snapshot.string_refs)) {
-        throw std::runtime_error(
-            "typed snapshot Signal aspect structure-key span is out of bounds");
-    }
+    values.comment = text(snapshot, row.comment);
     values.structure_keys.reserve(
         static_cast<size_t>(row.structure_keys.count));
     for (std::uint64_t index = 0;
@@ -711,6 +730,29 @@ void write_signal_aspect(SemanticWriter& out,
             snapshot,
             snapshot.string_refs[
                 row.structure_keys.offset + index]));
+    }
+    values.glare_comments.reserve(static_cast<size_t>(row.glare_comments.count));
+    for (std::uint64_t index = 0; index < row.glare_comments.count; ++index) {
+        values.glare_comments.push_back(
+            text(snapshot, snapshot.string_refs[row.glare_comments.offset + index]));
+    }
+    write_signal_aspect_values(out, std::move(values));
+}
+
+void write_expected_signal_aspect(SemanticWriter& out, SignalAspectSourceValues values,
+                                  const SignalAspectSourceValues& source,
+                                  const MapEditChange& change) {
+    const auto* comment = changed_field(&change, "comment");
+    values.comment = comment ? *comment : source.comment;
+    for (size_t index = 0; index < values.glare_comments.size(); ++index) {
+        const auto edited = change.field_changes.find(glare_comment_field_name(index));
+        if (edited != change.field_changes.end()) {
+            values.glare_comments[index] = edited->second;
+        } else if (index < source.glare_comments.size()) {
+            values.glare_comments[index] = source.glare_comments[index];
+        } else {
+            values.glare_comments[index].clear();
+        }
     }
     write_signal_aspect_values(out, std::move(values));
 }
@@ -730,7 +772,7 @@ void write_signal_put(SemanticWriter& out, const KvMapSnapshot& snapshot,
     field(out, "rz", changed_number(change, "rz", row.rz));
     field(out, "tilt", changed_number(change, "tilt", row.tilt));
     field(out, "span", changed_number(change, "span", row.span));
-    field(out, "filePath", text(snapshot, row.file_path));
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
 }
 
 void write_repeater(SemanticWriter& out, const KvMapSnapshot& snapshot,
@@ -769,7 +811,7 @@ void write_repeater(SemanticWriter& out, const KvMapSnapshot& snapshot,
         }
         out.label("structureKeys");
         out.signed_integer(0);
-        field(out, "filePath", text(snapshot, row.file_path));
+        field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
         return;
     }
     field(out, "distance", changed_number(change, "distance", row.distance));
@@ -792,14 +834,14 @@ void write_repeater(SemanticWriter& out, const KvMapSnapshot& snapshot,
         out.signed_integer(static_cast<std::int64_t>(structure_keys.values.size()));
         for (const std::string& value : structure_keys.values) out.string_value(value);
     }
-    field(out, "filePath", text(snapshot, row.file_path));
+    field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
 }
 
 void reject_unknown_target_fields(const SemanticElementSnapshot& target,
                                   const MapEditChange& change) {
     std::set<std::string> allowed;
     if (target.row_kind == "structure.model") {
-        allowed = {"structureKey", "filePath"};
+        allowed = {"structureKey", "filePath", "comment"};
     } else if (target.row_kind == "structure.put") {
         allowed = {"distance", "method", "structureKey", "trackKey", "x", "y", "z",
                    "rx", "ry", "rz", "tilt", "span"};
@@ -813,6 +855,10 @@ void reject_unknown_target_fields(const SemanticElementSnapshot& target,
         allowed = {"distance", "type", "section", "sendData"};
     } else if (target.row_kind == "preTrain.pass") {
         allowed = {"distance", "passTime"};
+    } else if (target.row_kind == "otherTrain.enable") {
+        allowed = {"distance", "time"};
+    } else if (target.row_kind == "otherTrain.stop") {
+        allowed = {"distance", "decelerate", "stopTime", "accelerate", "speed"};
     } else if (target.row_kind == "mapSound.play") {
         allowed = {"distance", "soundKey"};
     } else if (target.row_kind == "mapSound3D.put") {
@@ -853,10 +899,7 @@ void reject_unknown_target_fields(const SemanticElementSnapshot& target,
     } else if (target.row_kind == "otherTrack.change") {
         for (const auto& input : change.field_changes) {
             if (input.first == "distance" || input.first == "trackKey" ||
-                (input.first.compare(0, 9, "parameter") == 0 &&
-                 input.first.size() > 9 &&
-                 input.first.find_first_not_of("0123456789", 9) ==
-                     std::string::npos)) {
+                !other_track_parameter_digits(input.first).empty()) {
                 continue;
             }
             throw std::runtime_error("unsupported semantic edit field " +
@@ -867,13 +910,13 @@ void reject_unknown_target_fields(const SemanticElementSnapshot& target,
         allowed = {"stationKey", "stationName", "arrivalTime", "depertureTime",
                    "stoppageTime", "defaultTime", "signalFlag", "alightingTime",
                    "passengers", "arrivalSoundKey", "depertureSoundKey",
-                   "doorReopen", "stuckInDoor"};
+                   "doorReopen", "stuckInDoor", "comment"};
     } else if (target.row_kind == "sound.list" ||
                target.row_kind == "sound3D.list") {
-        allowed = {"soundKey", "filePath", "bufferCount"};
+        allowed = {"soundKey", "filePath", "bufferCount", "comment"};
     } else if (target.row_kind == "signal.aspect") {
         for (const auto& input : change.field_changes) {
-            if (input.first == "signalAspectKey" ||
+            if (input.first == "comment" || input.first == "signalAspectKey" ||
                 input.first == "deleteGlare" ||
                 input.first == "addGlare" ||
                 input.first == "mainStructureKeyCount" ||
@@ -882,7 +925,8 @@ void reject_unknown_target_fields(const SemanticElementSnapshot& target,
             }
             size_t key_index = 0;
             if (!parse_signal_aspect_structure_key_field_name(
-                    input.first, key_index)) {
+                    input.first, key_index) &&
+                !parse_glare_comment_field_name(input.first, key_index)) {
                 throw std::runtime_error(
                     "unsupported semantic edit field " + input.first +
                     " for " + target.row_kind);
@@ -1021,10 +1065,6 @@ SemanticMapSnapshot build_semantic_map_snapshot(MapContext& ctx) {
         field(full, "otherTrackOrder", key);
         field(full, "otherTrackRangeMin", track.range_min);
         field(full, "otherTrackRangeMax", track.range_max);
-        if (!span_valid(track.events, snapshot.other_track_event_count) ||
-            (track.events.count != 0 && !snapshot.other_track_events)) {
-            throw std::runtime_error("typed snapshot other-track event span is out of bounds");
-        }
         for (std::uint64_t i = 0; i < track.events.count; ++i) {
             const KvTrackEventRow& row = snapshot.other_track_events[track.events.offset + i];
             const bool typed_statement = row.metadata.line > 0 &&
@@ -1127,23 +1167,14 @@ SemanticMapSnapshot build_semantic_map_snapshot(MapContext& ctx) {
         const KvOtherTrainEnableRow& row = snapshot.other_train_enables[i];
         emit_element(output, full, snapshot, row.metadata, "otherTrain.enable", "otherTrain.enable",
                      static_cast<size_t>(i), [&](SemanticWriter& out) {
-            field(out, "distance", row.distance);
-            field(out, snapshot, "trainKey", row.train_key);
-            field(out, snapshot, "time", row.time);
-            field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
+            write_other_train_enable(out, snapshot, row);
         });
     }
     for (std::uint64_t i = 0; i < snapshot.other_train_stop_count; ++i) {
         const KvOtherTrainStopRow& row = snapshot.other_train_stops[i];
         emit_element(output, full, snapshot, row.metadata, "otherTrain.stop", "otherTrain.stop",
                      static_cast<size_t>(i), [&](SemanticWriter& out) {
-            field(out, "distance", row.distance);
-            field(out, snapshot, "trainKey", row.train_key);
-            field(out, snapshot, "decelerate", row.decelerate);
-            field(out, snapshot, "stopTime", row.stop_time);
-            field(out, snapshot, "accelerate", row.accelerate);
-            field(out, snapshot, "speed", row.speed);
-            field(out, "filePath", SemanticWriter::snapshot_text(snapshot, row.file_path));
+            write_other_train_stop(out, snapshot, row);
         });
     }
     auto emit_sections = [&](const KvSectionRow* rows, std::uint64_t count,
@@ -1380,209 +1411,114 @@ std::string expected_target_semantic(MapContext& ctx,
         }
     }
     begin_element(out, target.source_file, expected_container, target.row_kind);
-    if (target.row_kind == "structure.model") {
-        if (target.row_index >= snapshot.structure_model_count || !snapshot.structure_models) {
-            throw std::runtime_error("structure.model target row is out of bounds");
+    const auto row_at = [&](const auto* rows, std::uint64_t count, size_t index) -> const auto& {
+        if (index >= count) {
+            throw std::runtime_error(target.row_kind + " target row is out of bounds");
         }
-        write_structure_model(out, snapshot, snapshot.structure_models[target.row_index], &change);
-    } else if (target.row_kind == "sound.list" ||
-               target.row_kind == "sound3D.list") {
+        const auto& row = rows[index];
+        if (SemanticWriter::snapshot_text(snapshot, row.metadata.edit_id) != target.edit_id) {
+            throw std::runtime_error(target.row_kind + " target row identity changed");
+        }
+        return row;
+    };
+    const auto write = [&](const auto* rows, std::uint64_t count, auto writer) {
+        writer(out, snapshot, row_at(rows, count, target.row_index), &change);
+    };
+
+    if (target.row_kind == "structure.model") {
+        write(snapshot.structure_models, snapshot.structure_model_count, write_structure_model);
+    } else if (target.row_kind == "curve") {
+        write(snapshot.curves, snapshot.curve_count, write_curve);
+    } else if (target.row_kind == "gradient") {
+        write(snapshot.gradients, snapshot.gradient_count, write_gradient);
+    } else if (target.row_kind == "otherTrack.change") {
+        write(snapshot.other_track_changes, snapshot.other_track_change_count, write_other_track_change);
+    } else if (target.row_kind == "structure.put") {
+        write(snapshot.structure_puts, snapshot.structure_put_count, write_structure_put);
+    } else if (target.row_kind == "structure.between") {
+        write(snapshot.structure_betweens, snapshot.structure_between_count, write_structure_between);
+    } else if (target.row_kind == "station.put") {
+        write(snapshot.station_puts, snapshot.station_put_count, write_station_put);
+    } else if (target.row_kind == "irregularity.change") {
+        write(snapshot.irregularities, snapshot.irregularity_count, write_irregularity);
+    } else if (target.row_kind == "beacon.put") {
+        write(snapshot.beacons, snapshot.beacon_count, write_beacon);
+    } else if (target.row_kind == "preTrain.pass") {
+        write(snapshot.pretrains, snapshot.pretrain_count, write_pretrain);
+    } else if (target.row_kind == "otherTrain.enable") {
+        write(snapshot.other_train_enables, snapshot.other_train_enable_count,
+              write_other_train_enable);
+    } else if (target.row_kind == "otherTrain.stop") {
+        write(snapshot.other_train_stops, snapshot.other_train_stop_count,
+              write_other_train_stop);
+    } else if (target.row_kind == "mapSound.play") {
+        write(snapshot.map_sounds, snapshot.map_sound_count, write_map_sound);
+    } else if (target.row_kind == "mapSound3D.put") {
+        write(snapshot.map_sounds_3d, snapshot.map_sound_3d_count, write_map_sound_3d);
+    } else if (target.row_kind == "rollingNoise.change") {
+        write(snapshot.rolling_noises, snapshot.rolling_noise_count, write_noise);
+    } else if (target.row_kind == "flangeNoise.change") {
+        write(snapshot.flange_noises, snapshot.flange_noise_count, write_noise);
+    } else if (target.row_kind == "jointNoise.play") {
+        write(snapshot.joint_noises, snapshot.joint_noise_count, write_noise);
+    } else if (target.row_kind == "background.change") {
+        write(snapshot.backgrounds, snapshot.background_count, write_background);
+    } else if (target.row_kind == "adhesion.change") {
+        write(snapshot.adhesions, snapshot.adhesion_count, write_adhesion);
+    } else if (target.row_kind == "cabIlluminance.change") {
+        write(snapshot.cab_illuminance, snapshot.cab_illuminance_count, write_cab_illuminance);
+    } else if (target.row_kind == "fog.change") {
+        write(snapshot.fogs, snapshot.fog_count, write_fog);
+    } else if (target.row_kind == "legacyFog.change") {
+        write(snapshot.legacy_fogs, snapshot.legacy_fog_count, write_legacy_fog);
+    } else if (target.row_kind == "creator.message") {
+        write(snapshot.creator_messages, snapshot.creator_message_count, write_creator_message);
+    } else if (target.row_kind == "light.ambient") {
+        write(snapshot.light_ambient, snapshot.light_ambient_count, write_light_color);
+    } else if (target.row_kind == "light.diffuse") {
+        write(snapshot.light_diffuse, snapshot.light_diffuse_count, write_light_color);
+    } else if (target.row_kind == "light.direction") {
+        write(snapshot.light_direction, snapshot.light_direction_count, write_light_direction);
+    } else if (target.row_kind == "drawDistance.change") {
+        write(snapshot.draw_distances, snapshot.draw_distance_count, write_draw_distance);
+    } else if (target.row_kind == "speedlimit") {
+        write(snapshot.speed_limits, snapshot.speed_limit_count, write_speed_limit);
+    } else if (target.row_kind == "station.list") {
+        write(snapshot.station_list, snapshot.station_list_count, write_station_list);
+    } else if (target.row_kind == "signal.put") {
+        write(snapshot.signal_puts, snapshot.signal_put_count, write_signal_put);
+    } else if (target.row_kind == "repeater") {
+        write(snapshot.repeaters, snapshot.repeater_count, write_repeater);
+    } else if (target.row_kind == "sound.list" || target.row_kind == "sound3D.list") {
         const bool want_3d = target.row_kind == "sound3D.list";
-        const KvSoundListRow* selected = nullptr;
         size_t matching_index = 0;
-        for (std::uint64_t i = 0; i < snapshot.sound_list_count; ++i) {
-            const KvSoundListRow& row = snapshot.sound_list[i];
-            if ((row.is_3d != 0) != want_3d) continue;
-            if (matching_index++ == target.row_index) {
-                selected = &row;
-                break;
+        for (size_t i = 0; i < snapshot.sound_list_count; ++i) {
+            if ((snapshot.sound_list[i].is_3d != 0) == want_3d &&
+                matching_index++ == target.row_index) {
+                write_sound_list(out, snapshot, row_at(snapshot.sound_list, snapshot.sound_list_count, i),
+                                 &change);
+                return out.take();
             }
         }
-        if (!selected) {
-            throw std::runtime_error(target.row_kind +
-                                     " target row is out of bounds");
-        }
-        write_sound_list(out, snapshot, *selected, &change);
-    } else if (target.row_kind == "curve") {
-        if (target.row_index >= snapshot.curve_count || !snapshot.curves) {
-            throw std::runtime_error("curve target row is out of bounds");
-        }
-        write_curve(out, snapshot, snapshot.curves[target.row_index], &change);
-    } else if (target.row_kind == "gradient") {
-        if (target.row_index >= snapshot.gradient_count || !snapshot.gradients) {
-            throw std::runtime_error("gradient target row is out of bounds");
-        }
-        write_gradient(out, snapshot, snapshot.gradients[target.row_index], &change);
-    } else if (target.row_kind == "otherTrack.change") {
-        if (target.row_index >= snapshot.other_track_change_count ||
-            !snapshot.other_track_changes) {
-            throw std::runtime_error(
-                "otherTrack.change target row is out of bounds");
-        }
-        write_other_track_change(
-            out, snapshot, snapshot.other_track_changes[target.row_index],
-            &change);
-    } else if (target.row_kind == "structure.put") {
-        if (target.row_index >= snapshot.structure_put_count || !snapshot.structure_puts) {
-            throw std::runtime_error("structure.put target row is out of bounds");
-        }
-        write_structure_put(out, snapshot, snapshot.structure_puts[target.row_index], &change);
-    } else if (target.row_kind == "structure.between") {
-        if (target.row_index >= snapshot.structure_between_count || !snapshot.structure_betweens) {
-            throw std::runtime_error("structure.between target row is out of bounds");
-        }
-        write_structure_between(out, snapshot, snapshot.structure_betweens[target.row_index], &change);
-    } else if (target.row_kind == "station.put") {
-        if (target.row_index >= snapshot.station_put_count || !snapshot.station_puts) {
-            throw std::runtime_error("station.put target row is out of bounds");
-        }
-        write_station_put(out, snapshot, snapshot.station_puts[target.row_index], &change);
-    } else if (target.row_kind == "irregularity.change") {
-        if (target.row_index >= snapshot.irregularity_count || !snapshot.irregularities) {
-            throw std::runtime_error("irregularity.change target row is out of bounds");
-        }
-        write_irregularity(out, snapshot, snapshot.irregularities[target.row_index], &change);
-    } else if (target.row_kind == "beacon.put") {
-        if (target.row_index >= snapshot.beacon_count || !snapshot.beacons) {
-            throw std::runtime_error("beacon.put target row is out of bounds");
-        }
-        write_beacon(out, snapshot, snapshot.beacons[target.row_index], &change);
-    } else if (target.row_kind == "preTrain.pass") {
-        if (target.row_index >= snapshot.pretrain_count || !snapshot.pretrains) {
-            throw std::runtime_error("preTrain.pass target row is out of bounds");
-        }
-        write_pretrain(out, snapshot, snapshot.pretrains[target.row_index], &change);
-    } else if (target.row_kind == "mapSound.play") {
-        if (target.row_index >= snapshot.map_sound_count || !snapshot.map_sounds) {
-            throw std::runtime_error("mapSound.play target row is out of bounds");
-        }
-        write_map_sound(out, snapshot, snapshot.map_sounds[target.row_index], &change);
-    } else if (target.row_kind == "mapSound3D.put") {
-        if (target.row_index >= snapshot.map_sound_3d_count || !snapshot.map_sounds_3d) {
-            throw std::runtime_error("mapSound3D.put target row is out of bounds");
-        }
-        write_map_sound_3d(out, snapshot, snapshot.map_sounds_3d[target.row_index], &change);
-    } else if (target.row_kind == "rollingNoise.change" ||
-               target.row_kind == "flangeNoise.change" ||
-               target.row_kind == "jointNoise.play") {
-        const KvNoiseRow* rows = target.row_kind == "rollingNoise.change"
-            ? snapshot.rolling_noises
-            : target.row_kind == "flangeNoise.change" ? snapshot.flange_noises
-                                                        : snapshot.joint_noises;
-        const std::uint64_t count = target.row_kind == "rollingNoise.change"
-            ? snapshot.rolling_noise_count
-            : target.row_kind == "flangeNoise.change" ? snapshot.flange_noise_count
-                                                        : snapshot.joint_noise_count;
-        if (target.row_index >= count || !rows) {
-            throw std::runtime_error(target.row_kind + " target row is out of bounds");
-        }
-        write_noise(out, snapshot, rows[target.row_index], &change);
-    } else if (target.row_kind == "background.change") {
-        if (target.row_index >= snapshot.background_count || !snapshot.backgrounds) {
-            throw std::runtime_error("background.change target row is out of bounds");
-        }
-        write_background(out, snapshot, snapshot.backgrounds[target.row_index], &change);
-    } else if (target.row_kind == "adhesion.change") {
-        if (target.row_index >= snapshot.adhesion_count || !snapshot.adhesions) {
-            throw std::runtime_error("adhesion.change target row is out of bounds");
-        }
-        write_adhesion(out, snapshot, snapshot.adhesions[target.row_index], &change);
-    } else if (target.row_kind == "cabIlluminance.change") {
-        if (target.row_index >= snapshot.cab_illuminance_count || !snapshot.cab_illuminance) {
-            throw std::runtime_error("cabIlluminance.change target row is out of bounds");
-        }
-        write_cab_illuminance(out, snapshot, snapshot.cab_illuminance[target.row_index], &change);
-    } else if (target.row_kind == "fog.change") {
-        if (target.row_index >= snapshot.fog_count || !snapshot.fogs) {
-            throw std::runtime_error("fog.change target row is out of bounds");
-        }
-        write_fog(out, snapshot, snapshot.fogs[target.row_index], &change);
-    } else if (target.row_kind == "legacyFog.change") {
-        if (target.row_index >= snapshot.legacy_fog_count || !snapshot.legacy_fogs) {
-            throw std::runtime_error("legacyFog.change target row is out of bounds");
-        }
-        write_legacy_fog(out, snapshot, snapshot.legacy_fogs[target.row_index], &change);
-    } else if (target.row_kind == "creator.message") {
-        if (target.row_index >= snapshot.creator_message_count || !snapshot.creator_messages) {
-            throw std::runtime_error("creator.message target row is out of bounds");
-        }
-        write_creator_message(out, snapshot, snapshot.creator_messages[target.row_index], &change);
-    } else if (target.row_kind == "light.ambient" ||
-               target.row_kind == "light.diffuse") {
-        const KvLightColorRow* rows = target.row_kind == "light.ambient"
-            ? snapshot.light_ambient
-            : snapshot.light_diffuse;
-        const std::uint64_t count = target.row_kind == "light.ambient"
-            ? snapshot.light_ambient_count
-            : snapshot.light_diffuse_count;
-        if (target.row_index >= count || !rows) {
-            throw std::runtime_error(target.row_kind + " target row is out of bounds");
-        }
-        write_light_color(out, snapshot, rows[target.row_index], &change);
-    } else if (target.row_kind == "light.direction") {
-        if (target.row_index >= snapshot.light_direction_count ||
-            !snapshot.light_direction) {
-            throw std::runtime_error("light.direction target row is out of bounds");
-        }
-        write_light_direction(
-            out, snapshot, snapshot.light_direction[target.row_index], &change);
-    } else if (target.row_kind == "drawDistance.change") {
-        if (target.row_index >= snapshot.draw_distance_count || !snapshot.draw_distances) {
-            throw std::runtime_error("drawDistance.change target row is out of bounds");
-        }
-        write_draw_distance(out, snapshot, snapshot.draw_distances[target.row_index], &change);
-    } else if (target.row_kind == "speedlimit") {
-        if (target.row_index >= snapshot.speed_limit_count || !snapshot.speed_limits) {
-            throw std::runtime_error("speedlimit target row is out of bounds");
-        }
-        write_speed_limit(out, snapshot, snapshot.speed_limits[target.row_index], &change);
-    } else if (target.row_kind == "section.begin" ||
-               target.row_kind == "section.speedLimit") {
+        throw std::runtime_error(target.row_kind + " target row is out of bounds");
+    } else if (target.row_kind == "section.begin" || target.row_kind == "section.speedLimit") {
         const bool begins = target.row_kind == "section.begin";
-        const KvSectionRow* rows = begins
-            ? snapshot.section_begins : snapshot.section_speed_limits;
-        const std::uint64_t count = begins
-            ? snapshot.section_begin_count : snapshot.section_speed_limit_count;
-        if (target.row_index >= count || !rows) {
-            throw std::runtime_error(target.row_kind + " target row is out of bounds");
-        }
-        write_section_row(out, snapshot, rows[target.row_index],
-                          begins ? "signalIndices" : "speeds", &change);
-    } else if (target.row_kind == "station.list") {
-        if (target.row_index >= snapshot.station_list_count || !snapshot.station_list) {
-            throw std::runtime_error("station.list target row is out of bounds");
-        }
-        write_station_list(out, snapshot, snapshot.station_list[target.row_index], &change);
+        const auto& row = row_at(begins ? snapshot.section_begins : snapshot.section_speed_limits,
+                                 begins ? snapshot.section_begin_count : snapshot.section_speed_limit_count,
+                                 target.row_index);
+        write_section_row(out, snapshot, row, begins ? "signalIndices" : "speeds", &change);
     } else if (target.row_kind == "signal.aspect") {
-        if (target.row_index >= snapshot.signal_aspect_count ||
-            !snapshot.signal_aspects ||
-            target.row_index >= ctx.signal_aspects.size()) {
-            throw std::runtime_error(
-                "signal.aspect target row is out of bounds");
+        row_at(snapshot.signal_aspects, snapshot.signal_aspect_count, target.row_index);
+        const SignalAspect& source = ctx.signal_aspects[target.row_index];
+        const std::string rebuilt =
+            build_signal_aspect_statement(change, ctx.parsed_statements[source.edit_ref.statement_index]);
+        auto values = parse_signal_aspect_source_values(rebuilt);
+        if (change.replacement_statement.empty()) {
+            write_expected_signal_aspect(out, std::move(values), source, change);
+        } else {
+            write_expected_signal_aspect(out, std::move(values),
+                parse_signal_aspect_source_values(change.replacement_statement), change);
         }
-        const EditSourceRef ref =
-            ctx.signal_aspects[target.row_index].edit_ref;
-        if (!ref.valid() ||
-            ref.statement_index >= ctx.parsed_statements.size()) {
-            throw std::runtime_error(
-                "signal.aspect target has no source statement");
-        }
-        const std::string rebuilt_statement =
-            build_signal_aspect_statement(
-                change, ctx.parsed_statements[ref.statement_index]);
-        write_signal_aspect_values(
-            out, parse_signal_aspect_source_values(
-                     rebuilt_statement));
-    } else if (target.row_kind == "signal.put") {
-        if (target.row_index >= snapshot.signal_put_count || !snapshot.signal_puts) {
-            throw std::runtime_error("signal.put target row is out of bounds");
-        }
-        write_signal_put(out, snapshot, snapshot.signal_puts[target.row_index], &change);
-    } else if (target.row_kind == "repeater") {
-        if (target.row_index >= snapshot.repeater_count || !snapshot.repeaters) {
-            throw std::runtime_error("repeater target row is out of bounds");
-        }
-        write_repeater(out, snapshot, snapshot.repeaters[target.row_index], &change);
     } else {
         throw std::runtime_error("unsupported semantic edit target: " + target.row_kind);
     }
@@ -1597,42 +1533,6 @@ struct FakeInsertSnapshotState {
     KvMapSnapshot snapshot{};
 };
 
-// Mirrors the container names emitted by build_semantic_map_snapshot() for the
-// row kinds the new-element wizard can insert. Container identity is part of
-// the element canonical, so it must match the reparser output exactly.
-std::string insert_semantic_container(const std::string& row_kind) {
-    if (row_kind == "creator.message") return "creator.message";
-    if (row_kind == "structure.put") return "structure.data";
-    if (row_kind == "structure.between") return "structure.between_data";
-    if (row_kind == "repeater") return "repeater";
-    if (row_kind == "station.put") return "station.put";
-    if (row_kind == "signal.put") return "signal.data";
-    if (row_kind == "curve") return "curve";
-    if (row_kind == "gradient") return "gradient";
-    if (row_kind == "otherTrack.change") return "otherTrack.change";
-    if (row_kind == "irregularity.change") return "irregularity";
-    if (row_kind == "beacon.put") return "beacon";
-    if (row_kind == "preTrain.pass") return "preTrain";
-    if (row_kind == "mapSound.play") return "mapSound";
-    if (row_kind == "mapSound3D.put") return "mapSound3D";
-    if (row_kind == "rollingNoise.change") return "rollingNoise";
-    if (row_kind == "flangeNoise.change") return "flangeNoise";
-    if (row_kind == "jointNoise.play") return "jointNoise";
-    if (row_kind == "background.change") return "background";
-    if (row_kind == "adhesion.change") return "adhesion";
-    if (row_kind == "cabIlluminance.change") return "cabIlluminance";
-    if (row_kind == "fog.change") return "fog";
-    if (row_kind == "legacyFog.change") return "legacyFog";
-    if (row_kind == "light.ambient") return "light.ambient";
-    if (row_kind == "light.diffuse") return "light.diffuse";
-    if (row_kind == "light.direction") return "light.direction";
-    if (row_kind == "drawDistance.change") return "drawDistance";
-    if (row_kind == "speedlimit") return "speedlimit";
-    if (row_kind == "section.begin") return "section.begin";
-    if (row_kind == "section.speedLimit") return "section.speedLimit";
-    throw std::runtime_error("unsupported semantic insert container: " + row_kind);
-}
-
 bool is_resource_list_content_insert_kind(const std::string& row_kind) {
     return row_kind == "station.list" ||
         row_kind == "structure.model" ||
@@ -1645,8 +1545,7 @@ std::vector<std::string> resource_list_insert_fields(
     const MapEditChange& change) {
     const std::string statement = build_insert_statement(change);
     const size_t line_end = statement.find_first_of("\r\n");
-    return parse_comma_separated_fields(
-        statement.substr(0, line_end), true);
+    return parse_resource_list_line(std::string_view(statement).substr(0, line_end)).fields;
 }
 
 std::string expected_resource_list_content_insert_semantic(
@@ -1655,12 +1554,14 @@ std::string expected_resource_list_content_insert_semantic(
     SemanticWriter out;
     if (change.row_kind == "signal.aspect") {
         begin_element(out, target.file_path, "signal.aspects");
-        write_signal_aspect_values(
-            out, parse_signal_aspect_source_values(build_insert_statement(change)));
+        write_expected_signal_aspect(out,
+            parse_signal_aspect_source_values(build_insert_statement(change)), {}, change);
         return out.take();
     }
 
     const std::vector<std::string> fields = resource_list_insert_fields(change);
+    const auto* comment = changed_field(&change, "comment");
+    const std::string_view comment_text = comment ? std::string_view(*comment) : std::string_view{};
     if (change.row_kind == "structure.model") {
         if (fields.size() != k_structure_list_field_names.size()) {
             throw std::runtime_error("Structure List insert has an invalid field count");
@@ -1668,6 +1569,7 @@ std::string expected_resource_list_content_insert_semantic(
         begin_element(out, target.file_path, "structure.models");
         field(out, "structureKey", fields[0]);
         field(out, "filePath", fields[1]);
+        field(out, "comment", comment_text);
         return out.take();
     }
     if (change.row_kind == "sound.list" || change.row_kind == "sound3D.list") {
@@ -1678,8 +1580,9 @@ std::string expected_resource_list_content_insert_semantic(
         field(out, "soundKey", fields[0]);
         field(out, "filePath", fields[1]);
         field(out, "bufferCount", static_cast<std::int64_t>(
-            parse_sound_buffer_count(fields[2])));
+            parse_sound_buffer_count(fields[2]).value));
         field(out, "is3D", change.row_kind == "sound3D.list");
+        field(out, "comment", comment_text);
         return out.take();
     }
     if (change.row_kind == "station.list") {
@@ -1692,6 +1595,7 @@ std::string expected_resource_list_content_insert_semantic(
             out.label("field");
             out.string(field_value);
         }
+        field(out, "comment", comment_text);
         return out.take();
     }
     throw std::runtime_error(
@@ -1700,7 +1604,6 @@ std::string expected_resource_list_content_insert_semantic(
 
 std::string expected_insert_semantic(MapContext& ctx,
                                      const MapEditChange& change) {
-    validate_insert_change(change);
     const size_t target_index = find_source_file_index(ctx, change.target_file_path);
     if (target_index == k_no_source_ref) {
         throw std::runtime_error(
@@ -1760,7 +1663,7 @@ std::string expected_insert_semantic(MapContext& ctx,
     fake.snapshot.string_data = fake.arena.data();
     fake.snapshot.string_size = fake.arena.size();
     SemanticWriter out;
-    begin_element(out, target.file_path, insert_semantic_container(row_kind), row_kind);
+    begin_element(out, target.file_path, editable_row_semantic_container(row_kind), row_kind);
     if (row_kind == "creator.message") {
         KvCreatorMessageRow row{};
         path_row(row);
@@ -1836,6 +1739,14 @@ std::string expected_insert_semantic(MapContext& ctx,
         KvPreTrainRow row{};
         path_row(row);
         write_pretrain(out, fake.snapshot, row, &change);
+    } else if (row_kind == "otherTrain.enable") {
+        KvOtherTrainEnableRow row{};
+        path_row(row);
+        write_other_train_enable(out, fake.snapshot, row, &change);
+    } else if (row_kind == "otherTrain.stop") {
+        KvOtherTrainStopRow row{};
+        path_row(row);
+        write_other_train_stop(out, fake.snapshot, row, &change);
     } else if (row_kind == "mapSound.play") {
         KvMapSoundRow row{};
         path_row(row);

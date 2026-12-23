@@ -10,68 +10,18 @@
 #endif
 
 #include "kme.h"
-#include "app_settings.h"
-#include "debug_headless.h"
-#include "touch_input.h"
-
-#include "canvas3D.h"
-#include "maploader.h"
-#include "numeric_safety.h"
-#include "own_track_transition_linkage.h"
-#include "repeater_linkage.h"
-#include "text_decoder.h"
-#include "resource.h"
-
-#include "imgui.h"
-#include "imgui_internal.h"
-#include "misc/cpp/imgui_stdlib.h"
-#include "imgui_impl_dx11.h"
-#include "imgui_impl_win32.h"
-#include "implot.h"
-
-#include <windows.h>
-#if defined(_MSC_VER) && !defined(NDEBUG)
-#include <crtdbg.h>
-#endif
-#include <commdlg.h>
-#include <d3d11.h>
-#include <shellapi.h>
-#include <shlobj.h>
-#include <wincodec.h>
 
 #include <algorithm>
-#include <array>
-#include <cerrno>
-#include <chrono>
-#include <cmath>
 #include <cctype>
-#include <cstdio>
-#include <cstdint>
-#include <cstdlib>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
-#include <iomanip>
-#include <iostream>
-#include <iterator>
-#include <limits>
 #include <map>
-#include <memory>
-#include <mutex>
-#include <new>
 #include <optional>
 #include <set>
 #include <sstream>
-#include <stdexcept>
 #include <string>
 #include <string_view>
-#include <tuple>
-#include <thread>
-#include <type_traits>
 #include <utility>
 #include <vector>
-
-extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 namespace {
 
@@ -318,7 +268,8 @@ void App::begin_distance_resolution_workflow(
     std::optional<MapElementInspectorRequest> reload_request,
     bool applying_delete,
     std::string origin_edit_id,
-    const std::vector<DistanceResolutionRequest>& requests) {
+    const std::vector<DistanceResolutionRequest>& requests,
+    bool applying_plan_alignment) {
     if (requests.empty()) return;
 
     DistanceResolutionWorkflowState workflow;
@@ -326,6 +277,7 @@ void App::begin_distance_resolution_workflow(
     workflow.candidate_changes = changes;
     workflow.reload_request = std::move(reload_request);
     workflow.applying_delete = applying_delete;
+    workflow.applying_plan_alignment = applying_plan_alignment;
     workflow.origin_edit_id = std::move(origin_edit_id);
     if (workflow.origin_edit_id.empty()) {
         for (const std::string& edit_id : workflow.request.affected_edit_ids) {
@@ -422,7 +374,7 @@ void App::begin_distance_resolution_workflow(
         (!needs_expression &&
          distance_resolution_workflow_.request.allowed_boundaries.empty() &&
          !distance_resolution_workflow_.request.can_confirm_reuse)) {
-        KME_ADD_LOG("[error]distance resolution has no actionable source choice: reason=" +
+        KME_ADD_LOG(LogSeverity::Error, "distance resolution has no actionable source choice: reason=" +
                     distance_resolution_workflow_.request.reason);
         distance_resolution_workflow_ = DistanceResolutionWorkflowState{};
         text_preview_.placement = TextPreviewPlacementState{};
@@ -471,7 +423,7 @@ bool App::apply_distance_resolution_choice(const DistanceResolutionChoice& choic
     }
     if (!applied && !workflow.origin_edit_id.empty()) apply_to_edit(workflow.origin_edit_id);
     if (!applied) {
-        KME_ADD_LOG("[error]distance resolution does not reference a change in the current batch");
+        KME_ADD_LOG(LogSeverity::Error, "distance resolution does not reference a change in the current batch");
         set_program_status("status.edit.distance_resolution_blocked");
         return false;
     }
@@ -511,6 +463,13 @@ void App::confirm_distance_resolution_boundary() {
 }
 
 void App::cancel_distance_resolution_workflow() {
+    if (blocked_map_edit_) {
+        auto edit = std::move(*blocked_map_edit_);
+        blocked_map_edit_.reset();
+        reject_map_edit(edit);
+        wake_main_window();
+    }
+    const bool plan_alignment_workflow = distance_resolution_workflow_.applying_plan_alignment;
     const bool had_active_workflow =
         distance_resolution_workflow_.phase != DistanceResolutionPhase::None ||
         distance_resolution_workflow_.retry_requested;
@@ -521,7 +480,7 @@ void App::cancel_distance_resolution_workflow() {
     text_preview_.placement = TextPreviewPlacementState{};
     distance_resolution_workflow_ = DistanceResolutionWorkflowState{};
     distance_resolution_attempt_history_ = DistanceResolutionAttemptHistory{};
-    if (had_active_workflow && inspector_.open) {
+    if (had_active_workflow && (inspector_.open || plan_alignment_workflow)) {
         set_program_status("status.edit.distance_resolution_cancelled");
     }
 }
@@ -530,6 +489,11 @@ void App::process_distance_resolution_retry() {
     if (!distance_resolution_workflow_.retry_requested) return;
     DistanceResolutionWorkflowState workflow = std::move(distance_resolution_workflow_);
     distance_resolution_workflow_ = DistanceResolutionWorkflowState{};
+    if (blocked_map_edit_ && !workflow.submitted_choice_key.empty()) {
+        distance_resolution_attempt_history_.rejected_choices[workflow.attempt_context]
+            .insert(workflow.submitted_choice_key);
+    }
+    if (retry_map_edit(workflow.candidate_changes)) return;
     const bool finish_repeater_end_wizard =
         new_element_wizard_.open &&
         new_element_wizard_.close_after_successful_apply &&
@@ -539,7 +503,7 @@ void App::process_distance_resolution_retry() {
             new_element_wizard_.return_inspector_request->edit_id;
     const bool applied = apply_edit_ledger_to_preview(
         workflow.candidate_changes, std::move(workflow.reload_request),
-        workflow.applying_delete, std::move(workflow.origin_edit_id));
+        workflow.applying_delete, std::move(workflow.origin_edit_id), workflow.applying_plan_alignment);
     if (applied) {
         if (finish_repeater_end_wizard) finish_new_element_wizard_after_successful_apply();
         return;

@@ -74,7 +74,8 @@
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 bool App::render_map_element_field_control(MapElementEditFieldState& field,
-                                           float width) {
+                                           float width,
+                                           std::string_view row_kind) {
     ImGui::SetNextItemWidth(width);
     const MapElementNumericChoiceSet options =
         map_element_numeric_choices(field.numeric_constraint);
@@ -154,6 +155,20 @@ bool App::render_map_element_field_control(MapElementEditFieldState& field,
     case MapElementKeySource::SignalAspect:
         render_table_options(model_.signal_aspects, "signalAspectKey");
         break;
+    case MapElementKeySource::Train: {
+        std::set<std::string> seen;
+        if (row_kind == "otherTrain.enable") {
+            for (const TableRow& row : model_.other_train_enables) {
+                seen.insert(normalize_train_lookup_key(table_cell(row, "trainKey")));
+            }
+        }
+        for (const TableRow& row : model_.other_trains) {
+            const std::string& candidate = table_cell(row, "trainKey");
+            const std::string key = normalize_train_lookup_key(candidate);
+            if (!key.empty() && seen.insert(key).second) select_option(candidate, candidate);
+        }
+        break;
+    }
     case MapElementKeySource::Track: {
         static const std::array<std::string, 3> k_own_track_keys = {
             "0", "''", "'0'"
@@ -229,6 +244,12 @@ void App::render_map_element_field_inputs(
         inspector.row_kind == "structure.put" || repeater_inspector;
     const bool section_inspector = inspector.row_kind == "section.begin" ||
         inspector.row_kind == "section.speedLimit";
+    const bool other_track_draft = &inspector == &inspector_ &&
+        inspector.row_kind == "otherTrack.change" && other_track_drafts_.count(inspector.edit_id);
+    size_t draft_row = inspector.model_row_index;
+    if (other_track_draft && inspector.model_row_source_revision != plan_data_source_revision_) {
+        find_row_index_by_edit_id(model_.other_track_changes, inspector.edit_id, draft_row);
+    }
     for (size_t field_index = 0; field_index < inspector.fields.size(); ++field_index) {
         MapElementEditFieldState& field = inspector.fields[field_index];
         if (repeater_inspector && is_repeater_structure_key_field(field)) {
@@ -250,9 +271,24 @@ void App::render_map_element_field_inputs(
         if (changed) ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.28f, 0.23f, 0.08f, 1.0f));
         const float input_width =
             std::max(160.0f, ImGui::GetContentRegionAvail().x * 0.55f);
+        if (other_track_draft && draft_row < model_.other_track_changes.size() &&
+            model_.other_track_changes[draft_row].edit_id == inspector.edit_id) {
+            auto preview = field;
+            if (const auto value = other_track_draft_field(draft_row, field.key)) {
+                set_edit_field_buffer(preview, format_double(*value, 9));
+            }
+            ImGui::BeginDisabled();
+            render_map_element_field_control(preview, input_width, inspector.row_kind);
+            ImGui::EndDisabled();
+            if (changed) ImGui::PopStyleColor();
+            continue;
+        }
         ImGui::BeginDisabled(field.read_only || field.disabled);
         const std::string previous_value = edit_field_buffer_text(field);
-        const bool input_changed = render_map_element_field_control(field, input_width);
+        const bool input_changed = render_map_element_field_control(
+            field, input_width, inspector.row_kind);
+        const bool active_text = field.key_source == MapElementKeySource::None &&
+            map_element_numeric_choices(field.numeric_constraint).count == 0 && ImGui::IsItemActive();
         ImGui::EndDisabled();
         if (input_changed && field.requires_signal_full_form &&
             inspector.source_signal_short_form &&
@@ -262,12 +298,23 @@ void App::render_map_element_field_inputs(
             set_edit_field_buffer(field, previous_value);
             inspector.signal_full_form_prompt_requested = true;
         }
-        if (ImGui::IsItemDeactivatedAfterEdit() &&
+        const bool deactivated_after_edit = ImGui::IsItemDeactivatedAfterEdit();
+        if (deactivated_after_edit &&
             !validate_and_canonicalize_edit_field(field, true)) {
             set_program_status("status.edit.invalid_number");
         }
-        if (inspector.row_kind == "preTrain.pass" && field.key == "passTime" &&
-            ImGui::IsItemHovered()) {
+        if (&inspector == &inspector_) {
+            if (active_text) hot_edit_input_active_ = true;
+            if (input_changed) ++inspector_edit_version_;
+            if (!inspector.signal_full_form_prompt_requested &&
+                (deactivated_after_edit || (input_changed && !active_text))) {
+                stage_inspector_hot_edit();
+            }
+        }
+        const bool clock_field =
+            (inspector.row_kind == "preTrain.pass" && field.key == "passTime") ||
+            (inspector.row_kind == "otherTrain.enable" && field.key == "time");
+        if (clock_field && ImGui::IsItemHovered()) {
             const ImVec2 label_size = ImGui::CalcTextSize(field.label.c_str(), nullptr, true);
             const ImVec2 label_min(
                 ImGui::GetItemRectMax().x - label_size.x,
@@ -302,135 +349,91 @@ void App::render_map_element_field_inputs(
     }
 }
 
+namespace {
+
+template<class RenderField, class MakeField, class Reindex>
+bool render_ordered_inspector_fields(MapElementInspectorState& inspector,
+                                     const std::string& id,
+                                     bool (*is_field)(const MapElementEditFieldState&),
+                                     RenderField&& render_field, MakeField&& make_field,
+                                     Reindex&& reindex) {
+    std::vector<size_t> indices;
+    for (size_t index = 0; index < inspector.fields.size(); ++index) {
+        if (is_field(inspector.fields[index])) indices.push_back(index);
+    }
+    std::optional<size_t> remove_index;
+    std::optional<std::pair<size_t, size_t>> move_indices;
+    const float input_x = ImGui::GetCursorPosX();
+    const float input_width = std::max(160.0f, ImGui::GetContentRegionAvail().x * 0.42f);
+    const float add_width = std::max(80.0f, input_width * 0.5f);
+    for (size_t index = 0; index < indices.size(); ++index) {
+        auto& field = inspector.fields[indices[index]];
+        const bool changed = edit_field_buffer_text(field) != field.original_value;
+        if (changed) ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.28f, 0.23f, 0.08f, 1.0f));
+        render_field(field, input_width);
+        if (changed) ImGui::PopStyleColor();
+
+        const std::string row_id = id + std::to_string(index);
+        ImGui::SameLine();
+        ImGui::BeginDisabled(index == 0);
+        if (ImGui::SmallButton((u8"\u2191" + row_id).c_str())) move_indices.emplace(index, index - 1);
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(index + 1 == indices.size());
+        if (ImGui::SmallButton((u8"\u2193" + row_id).c_str())) move_indices.emplace(index, index + 1);
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(indices.size() == 1);
+        if (ImGui::SmallButton(("-" + row_id).c_str())) remove_index = index;
+        ImGui::EndDisabled();
+    }
+
+    ImGui::SetCursorPosX(input_x + (input_width - add_width) * 0.5f);
+    const bool added = ImGui::Button(("+" + id).c_str(), ImVec2(add_width, 0.0f));
+    if (added) {
+        inspector.fields.push_back(make_field(inspector, indices.size(), {}));
+    }
+    if (remove_index) {
+        const size_t index = indices[*remove_index];
+        inspector.fields.erase(inspector.fields.begin() + static_cast<std::ptrdiff_t>(index));
+    } else if (move_indices) {
+        const auto [from, to] = *move_indices;
+        std::swap(inspector.fields[indices[from]], inspector.fields[indices[to]]);
+    }
+    if (remove_index || move_indices) reindex(inspector);
+    return added || remove_index || move_indices;
+}
+
+} // namespace
+
 void App::render_repeater_structure_keys_edit_ui(MapElementInspectorState& inspector) {
     ImGui::Separator();
     ImGui::TextUnformatted(tr("label.repeater_structure_keys").c_str());
     ImGui::PushID(&inspector);
-    std::vector<size_t> key_field_indices;
-    for (size_t index = 0; index < inspector.fields.size(); ++index) {
-        if (is_repeater_structure_key_field(inspector.fields[index])) {
-            key_field_indices.push_back(index);
-        }
-    }
-    std::optional<size_t> remove_key_index;
-    std::optional<size_t> move_key_from;
-    std::optional<size_t> move_key_to;
-    const float structure_key_input_x = ImGui::GetCursorPosX();
-    const float structure_key_input_width =
-        std::max(160.0f, ImGui::GetContentRegionAvail().x * 0.42f);
-    const float add_structure_key_button_width =
-        std::max(80.0f, structure_key_input_width * 0.5f);
-    for (size_t list_index = 0; list_index < key_field_indices.size(); ++list_index) {
-        MapElementEditFieldState& field = inspector.fields[key_field_indices[list_index]];
-        const bool changed = edit_field_buffer_text(field) != field.original_value;
-        if (changed) ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.28f, 0.23f, 0.08f, 1.0f));
-        render_map_element_field_control(field, structure_key_input_width);
-        if (changed) ImGui::PopStyleColor();
-        ImGui::SameLine();
-        ImGui::BeginDisabled(list_index == 0);
-        if (ImGui::SmallButton((u8"\u2191##RepeaterKey" + std::to_string(list_index)).c_str())) {
-            move_key_from = list_index;
-            move_key_to = list_index - 1;
-        }
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        ImGui::BeginDisabled(list_index + 1 >= key_field_indices.size());
-        if (ImGui::SmallButton((u8"\u2193##RepeaterKey" + std::to_string(list_index)).c_str())) {
-            move_key_from = list_index;
-            move_key_to = list_index + 1;
-        }
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        ImGui::BeginDisabled(key_field_indices.size() <= 1);
-        if (ImGui::SmallButton(("-##RepeaterKey" + std::to_string(list_index)).c_str())) {
-            remove_key_index = list_index;
-        }
-        ImGui::EndDisabled();
-    }
-    ImGui::SetCursorPosX(structure_key_input_x +
-                         (structure_key_input_width - add_structure_key_button_width) * 0.5f);
-    if (ImGui::Button("+##RepeaterKey", ImVec2(add_structure_key_button_width, 0.0f))) {
-        inspector.fields.push_back(make_repeater_structure_key_field(
-            inspector, key_field_indices.size(), {}));
-    }
-    if (remove_key_index && *remove_key_index < key_field_indices.size()) {
-        inspector.fields.erase(inspector.fields.begin() + static_cast<std::ptrdiff_t>(
-            key_field_indices[*remove_key_index]));
-    } else if (move_key_from && move_key_to &&
-               *move_key_from < key_field_indices.size() &&
-               *move_key_to < key_field_indices.size()) {
-        std::swap(inspector.fields[key_field_indices[*move_key_from]],
-                  inspector.fields[key_field_indices[*move_key_to]]);
-    }
-    if (remove_key_index || move_key_from) {
-        reindex_repeater_structure_key_fields(inspector);
-    }
+    const bool edited = render_ordered_inspector_fields(inspector, "##RepeaterKey", is_repeater_structure_key_field,
+        [this, &inspector](MapElementEditFieldState& field, float width) {
+            if (render_map_element_field_control(field, width) && &inspector == &inspector_) {
+                stage_inspector_hot_edit();
+            }
+        }, make_repeater_structure_key_field, reindex_repeater_structure_key_fields);
+    if (edited && &inspector == &inspector_) stage_inspector_hot_edit();
     ImGui::PopID();
 }
 
 void App::render_section_values_edit_ui(MapElementInspectorState& inspector) {
     ImGui::Separator();
     ImGui::TextUnformatted(tr("label.section_parameters").c_str());
-    std::vector<size_t> value_field_indices;
-    for (size_t index = 0; index < inspector.fields.size(); ++index) {
-        if (is_section_values_field(inspector.fields[index])) {
-            value_field_indices.push_back(index);
-        }
-    }
-    std::optional<size_t> remove_value_index;
-    std::optional<size_t> move_value_from;
-    std::optional<size_t> move_value_to;
-    const float section_value_input_x = ImGui::GetCursorPosX();
-    const float section_value_input_width =
-        std::max(160.0f, ImGui::GetContentRegionAvail().x * 0.42f);
-    const float add_section_value_button_width =
-        std::max(80.0f, section_value_input_width * 0.5f);
-    for (size_t list_index = 0; list_index < value_field_indices.size(); ++list_index) {
-        MapElementEditFieldState& field = inspector.fields[value_field_indices[list_index]];
-        const bool changed = edit_field_buffer_text(field) != field.original_value;
-        if (changed) ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.28f, 0.23f, 0.08f, 1.0f));
-        ImGui::SetNextItemWidth(section_value_input_width);
-        ImGui::InputText(field.label.c_str(), &field.value);
-        if (changed) ImGui::PopStyleColor();
-        ImGui::SameLine();
-        ImGui::BeginDisabled(list_index == 0);
-        if (ImGui::SmallButton((u8"\u2191##SectionValue" + std::to_string(list_index)).c_str())) {
-            move_value_from = list_index;
-            move_value_to = list_index - 1;
-        }
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        ImGui::BeginDisabled(list_index + 1 >= value_field_indices.size());
-        if (ImGui::SmallButton((u8"\u2193##SectionValue" + std::to_string(list_index)).c_str())) {
-            move_value_from = list_index;
-            move_value_to = list_index + 1;
-        }
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        ImGui::BeginDisabled(value_field_indices.size() <= 1);
-        if (ImGui::SmallButton(("-##SectionValue" + std::to_string(list_index)).c_str())) {
-            remove_value_index = list_index;
-        }
-        ImGui::EndDisabled();
-    }
-    ImGui::SetCursorPosX(section_value_input_x +
-                         (section_value_input_width - add_section_value_button_width) * 0.5f);
-    if (ImGui::Button("+##SectionValue", ImVec2(add_section_value_button_width, 0.0f))) {
-        inspector.fields.push_back(make_section_values_field(
-            inspector, value_field_indices.size(), {}));
-    }
-    if (remove_value_index && *remove_value_index < value_field_indices.size()) {
-        inspector.fields.erase(inspector.fields.begin() + static_cast<std::ptrdiff_t>(
-            value_field_indices[*remove_value_index]));
-    } else if (move_value_from && move_value_to &&
-               *move_value_from < value_field_indices.size() &&
-               *move_value_to < value_field_indices.size()) {
-        std::swap(inspector.fields[value_field_indices[*move_value_from]],
-                  inspector.fields[value_field_indices[*move_value_to]]);
-    }
-    if (remove_value_index || move_value_from) {
-        reindex_section_values_fields(inspector);
-    }
+    const bool edited = render_ordered_inspector_fields(inspector, "##SectionValue", is_section_values_field,
+        [this, &inspector](MapElementEditFieldState& field, float width) {
+            ImGui::SetNextItemWidth(width);
+            const bool changed = ImGui::InputText(field.label.c_str(), &field.value);
+            if (&inspector == &inspector_) {
+                if (ImGui::IsItemActive()) hot_edit_input_active_ = true;
+                if (changed) ++inspector_edit_version_;
+                if (ImGui::IsItemDeactivatedAfterEdit()) stage_inspector_hot_edit();
+            }
+        }, make_section_values_field, reindex_section_values_fields);
+    if (edited && &inspector == &inspector_) stage_inspector_hot_edit();
 }
 
 void App::render_element_inspector() {
@@ -450,8 +453,8 @@ void App::render_element_inspector() {
         const bool closed = !inspector_.open;
         ImGui::End();
         if (closed) {
-            cancel_distance_resolution_workflow();
             clear_scene_placement_edit_target();
+            wake_main_window();
         }
         return;
     }
@@ -515,11 +518,14 @@ void App::render_element_inspector() {
         if (ImGui::Button(tr(button_key).c_str())) {
             if (!inspector_.coordinate_offsets_enabled) {
                 set_inspector_coordinate_offsets_enabled(inspector_, true);
+                stage_inspector_hot_edit();
             } else if (inspector_coordinate_offsets_are_zero(inspector_)) {
                 set_inspector_coordinate_offsets_enabled(inspector_, false);
+                stage_inspector_hot_edit();
             } else {
                 inspector_.coordinate_offset_discard_prompt_requested = true;
             }
+            wake_main_window();
         }
         if (repeater_inspector) {
             ImGui::SameLine();
@@ -546,21 +552,14 @@ void App::render_element_inspector() {
     if (section_inspector) {
         render_section_values_edit_ui(inspector_);
     }
-    if (ImGui::Button(tr("button.apply").c_str())) {
-        request_edit_ui_operation(PendingEditUiOperation::ApplyInspector);
-    }
-    ImGui::SameLine();
-    if (ImGui::Button(tr("button.close").c_str())) {
-        cancel_distance_resolution_workflow();
-        clear_scene_placement_edit_target();
+    if (toolbar_icons_.button(toolbar_icons::Icon::Close, tr("button.close").c_str())) {
+        if (hot_edit_object_ == "inspector:" + inspector_.edit_id) flush_hot_edit(true);
         inspector_.open = false;
     }
 
     ImGui::End();
-    if (!inspector_.open &&
-        (distance_resolution_workflow_.phase != DistanceResolutionPhase::None ||
-         distance_resolution_workflow_.retry_requested)) {
-        cancel_distance_resolution_workflow();
+    if (!inspector_.open) {
+        clear_scene_placement_edit_target();
+        wake_main_window();
     }
-    if (!inspector_.open) clear_scene_placement_edit_target();
 }

@@ -10,6 +10,7 @@
 #endif
 
 #include "kme.h"
+#include "../canvas2d/canvas2d_alignment.h"
 #include "app_settings.h"
 #include "debug_headless.h"
 #include "touch_input.h"
@@ -77,10 +78,19 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg
 std::ostream* g_debug_plan_benchmark_log = nullptr;
 #endif
 
+namespace {
+
+// Keep TLS access in this translation unit for optimized TDM-GCC builds.
+thread_local std::vector<std::string>* map_edit_worker_logs = nullptr;
+
+} // namespace
+
 App::App(ID3D11Device* device, UserSettings settings, float dpi_scale, bool viewports_enabled, bool has_saved_layout)
-    : device_(device), dpi_scale_(dpi_scale), viewports_enabled_(viewports_enabled), settings_(std::move(settings)),
+    : device_(device), toolbar_icons_(device), dpi_scale_(dpi_scale), viewports_enabled_(viewports_enabled),
+      settings_(std::move(settings)),
       has_saved_layout_(has_saved_layout) {
     g_app = this;
+    plan_alignment_ = std::make_unique<canvas2d::AlignmentEditor>();
     kv_set_log_callback(&App::log_callback);
     model_preview_canvas_ = std::make_unique<Canvas3D>(device_);
     model_preview_canvas_->set_background_color(model_preview_bg_color_);
@@ -129,6 +139,9 @@ App::App(ID3D11Device* device, UserSettings settings, float dpi_scale, bool view
 }
 
 App::~App() {
+    if (map_edit_worker_.joinable()) map_edit_worker_.join();
+    if (other_track_preview_worker_.joinable()) other_track_preview_worker_.join();
+    plan_alignment_.reset();
     stop_loader();
     discard_pending_load_result();
     if (handle_) kv_free(handle_);
@@ -136,6 +149,18 @@ App::~App() {
     g_app = nullptr;
 }
 
+App::MapEditLogCapture::MapEditLogCapture(std::vector<std::string>& logs) noexcept {
+    map_edit_worker_logs = &logs;
+}
+
+App::MapEditLogCapture::~MapEditLogCapture() noexcept {
+    map_edit_worker_logs = nullptr;
+}
+
 void App::log_callback(const char* message) {
+    if (map_edit_worker_logs) {
+        map_edit_worker_logs->emplace_back(message);
+        return;
+    }
     if (g_app && message) g_app->add_forwarded_log(message);
 }

@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="en" viewBox="0 0 960 566" width="960" height="566" role="img" aria-labelledby="title desc">
+<title id="title">Opening a map and enabling editing</title>
+<desc id="desc">The GUI copies the borrowed snapshot for preview. Edit metadata is merged only if sources, rows and events still match.</desc>
+<rect x="1" y="1" width="958" height="564" rx="18" fill="#FAFCFF" stroke="#CAD6E5" stroke-width="1.5"/>
+<rect x="27" y="21" width="52" height="34" rx="8" fill="#152B46" stroke="none" stroke-width="1.5"/>
+<text x="53" y="45" text-anchor="middle" fill="white" font-family="Arial, sans-serif" font-size="21" font-weight="700">09</text>
+<text x="95" y="47" text-anchor="start" fill="#152B46" font-family="Arial, sans-serif" font-size="26" font-weight="700">Opening a map and enabling editing</text>
+<path d="M28 73H932" fill="none" stroke="#D6DFEA" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="29" y="94" width="902" height="165" rx="15" fill="#FFFFFF" stroke="#80C9BB" stroke-width="1.5"/>
+<text x="46" y="122" text-anchor="start" fill="#006C61" font-family="Arial, sans-serif" font-size="18" font-weight="700">1   /   Open a map   ·   kv_load_map_ex</text>
+<rect x="47" y="149" width="262" height="80" rx="12" fill="#E2F6F0" stroke="#80C9BB" stroke-width="1.5"/>
+<g transform="translate(62 161)">
+<path d="M5 2H17L23 8V26H5Z M17 2V8H23M9 13H18M9 18H18M9 22H15" fill="none" stroke="#006C61" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="100" y="182" text-anchor="start" fill="#006C61" font-family="Arial, sans-serif" font-size="19" font-weight="700">KV_LOAD_PREVIEW</text>
+<text x="178" y="211" text-anchor="middle" fill="#152B46" font-family="Arial, sans-serif" font-size="18" font-weight="400">Parse for display</text>
+<rect x="349" y="149" width="262" height="80" rx="12" fill="#E2F6F0" stroke="#80C9BB" stroke-width="1.5"/>
+<g transform="translate(364 161)">
+<path d="M2 9L14 3L26 9L14 15Z M2 14L14 20L26 14M2 19L14 25L26 19" fill="none" stroke="#006C61" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="402" y="182" text-anchor="start" fill="#006C61" font-family="Arial, sans-serif" font-size="20" font-weight="700">KvMapSnapshot</text>
+<text x="480" y="211" text-anchor="middle" fill="#152B46" font-family="Arial, sans-serif" font-size="18" font-weight="400">Borrow from the handle</text>
+<rect x="651" y="149" width="262" height="80" rx="12" fill="#EAF3FF" stroke="#9BBFEA" stroke-width="1.5"/>
+<g transform="translate(666 161)">
+<path d="M2 14Q14 -4 26 14Q14 32 2 14Z M18 14A4 4 0 1 1 10 14A4 4 0 1 1 18 14" fill="none" stroke="#1757AA" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="704" y="182" text-anchor="start" fill="#1757AA" font-family="Arial, sans-serif" font-size="20" font-weight="700">MapModel</text>
+<text x="782" y="211" text-anchor="middle" fill="#152B46" font-family="Arial, sans-serif" font-size="18" font-weight="400">Copy data for the views</text>
+<path d="M309 189 L341 189" fill="none" stroke="#006C61" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M349 189l-12 -6l0 12Z" fill="#006C61"/>
+<path d="M611 189 L643 189" fill="none" stroke="#1757AA" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M651 189l-12 -6l0 12Z" fill="#1757AA"/>
+<rect x="29" y="308" width="902" height="230" rx="15" fill="#FFFFFF" stroke="#E9B677" stroke-width="1.5"/>
+<text x="46" y="336" text-anchor="start" fill="#984308" font-family="Arial, sans-serif" font-size="18" font-weight="700">2   /   Enable editing   ·   kv_load_map_ex</text>
+<path d="M782 259 L782 280 L178 280 L178 300" fill="none" stroke="#984308" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 6"/>
+<path d="M178 308l6 -12l-12 0Z" fill="#984308"/>
+<rect x="49" y="389" width="330" height="80" rx="12" fill="#FFF1DE" stroke="#E9B677" stroke-width="1.5"/>
+<g transform="translate(64 401)">
+<path d="M5 2H17L23 8V26H5Z M17 2V8H23M9 13H18M9 18H18M9 22H15" fill="none" stroke="#984308" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="102" y="422" text-anchor="start" fill="#984308" font-family="Arial, sans-serif" font-size="18" font-weight="700">KV_LOAD_EDIT_METADATA</text>
+<text x="214" y="451" text-anchor="middle" fill="#152B46" font-family="Arial, sans-serif" font-size="18" font-weight="400">Load source bindings separately</text>
+<path d="M379 429 L421 429" fill="none" stroke="#984308" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M429 429l-12 -6l0 12Z" fill="#984308"/>
+<rect x="429" y="376" width="252" height="106" rx="12" fill="#FFF1DE" stroke="#E9B677" stroke-width="1.5"/>
+<g transform="translate(444 388)">
+<path d="M14 2L25 6V13Q24 21 14 26Q4 21 3 13V6Z M9 13L13 17L20 10" fill="none" stroke="#984308" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="482" y="409" text-anchor="start" fill="#984308" font-family="Arial, sans-serif" font-size="20" font-weight="700">Compare</text>
+<text x="555" y="438" text-anchor="middle" fill="#152B46" font-family="Arial, sans-serif" font-size="18" font-weight="400">Paths and file hashes</text>
+<text x="555" y="464" text-anchor="middle" fill="#152B46" font-family="Arial, sans-serif" font-size="18" font-weight="400">Row counts and events</text>
+<rect x="720" y="339" width="194" height="80" rx="12" fill="#E2F6F0" stroke="#80C9BB" stroke-width="1.5"/>
+<g transform="translate(735 351)">
+<path d="M10 17L18 9M9 10L5 14A6 6 0 0 0 14 23L18 19M10 8L14 4A6 6 0 0 1 23 13L19 17" fill="none" stroke="#006C61" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="773" y="372" text-anchor="start" fill="#006C61" font-family="Arial, sans-serif" font-size="20" font-weight="700">Match</text>
+<text x="817" y="401" text-anchor="middle" fill="#152B46" font-family="Arial, sans-serif" font-size="18" font-weight="400">Merge metadata</text>
+<rect x="720" y="438" width="194" height="80" rx="12" fill="#EDF1F6" stroke="#BECBDC" stroke-width="1.5"/>
+<g transform="translate(735 450)">
+<path d="M26 14A12 12 0 1 1 2 14A12 12 0 1 1 26 14M9 9L19 19M9 19L19 9" fill="none" stroke="#43556F" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="773" y="471" text-anchor="start" fill="#43556F" font-family="Arial, sans-serif" font-size="20" font-weight="700">Mismatch</text>
+<text x="817" y="500" text-anchor="middle" fill="#152B46" font-family="Arial, sans-serif" font-size="18" font-weight="400">Discard result</text>
+<path d="M681 397 L712 397" fill="none" stroke="#006C61" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M720 397l-12 -6l0 12Z" fill="#006C61"/>
+<path d="M681 462 L712 462" fill="none" stroke="#43556F" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 6"/>
+<path d="M720 462l-12 -6l0 12Z" fill="#43556F"/>
+</svg>

@@ -44,16 +44,9 @@ void run_unused_key_search(TableFindState& state,
                            size_t definition_key_column,
                            NoteUsedKeysFn note_used_keys,
                            UndefinedKeyFn on_undefined_key) {
-    state.exact = true;
-    state.committed.clear();
-    state.matches.clear();
-    state.row_matches.clear();
-    state.current = -1;
-    state.scroll_row = -1;
-    state.has_run = false;
+    reset_table_find_results(state);
+    state.draft_revision = definition_rows.revision();
     state.unused_row_matches.assign(definition_rows.size(), 0);
-    state.unused_count = 0;
-    state.unused_total = 0;
     state.unused_has_run = true;
 
     std::unordered_map<std::string, std::vector<size_t>> rows_by_key;
@@ -64,7 +57,7 @@ void run_unused_key_search(TableFindState& state,
         const std::string* key =
             definition_rows.cell(row_index, definition_key_column);
         if (!key || blank_ascii(*key)) continue;
-        rows_by_key[ascii_case_key(*key)].push_back(row_index);
+        rows_by_key[ascii_lower(*key)].push_back(row_index);
     }
 
     std::vector<unsigned char> used_rows(definition_rows.size(), 0);
@@ -72,7 +65,7 @@ void run_unused_key_search(TableFindState& state,
     auto note_key = [&](const std::string& raw_key) {
         std::string key = trim_gui_ascii_copy(raw_key);
         if (key.empty()) return;
-        std::string folded_key = ascii_case_key(key);
+        std::string folded_key = ascii_lower(key);
         auto match = rows_by_key.find(folded_key);
         if (match == rows_by_key.end()) {
             if (warned_undefined_keys.insert(folded_key).second) {
@@ -104,7 +97,7 @@ void App::run_structure_model_find() {
         structure_model_edit_, k_structure_model_edit_spec);
     ensure_table_cache();
     run_table_find(structure_model_find_,
-                   editable_table_find_rows(
+                   TableFindRowsView(
                        table_cache_.structure_model_rows,
                        structure_model_edit_,
                        k_structure_model_edit_spec),
@@ -118,11 +111,11 @@ void App::run_unused_structure_model_search() {
     commit_editable_list_active_edit(
         signal_aspect_edit_, k_signal_aspect_edit_spec);
     ensure_table_cache();
-    KME_ADD_LOG("[INFO]Searching unused models...");
+    KME_ADD_LOG(LogSeverity::Info, "Searching unused models...");
 
     run_unused_key_search(
         structure_model_find_,
-        editable_table_find_rows(
+        TableFindRowsView(
             table_cache_.structure_model_rows,
             structure_model_edit_,
             k_structure_model_edit_spec),
@@ -148,14 +141,7 @@ void App::run_unused_structure_model_search() {
                 }
             }
             if (signal_aspect_edit_.rows_initialized) {
-                for (size_t visible_index :
-                     signal_aspect_edit_.visible_rows) {
-                    if (visible_index >=
-                        signal_aspect_edit_.rows.size()) {
-                        continue;
-                    }
-                    const EditableListDraftRow& row =
-                        signal_aspect_edit_.rows[visible_index];
+                for (const auto& row : signal_aspect_edit_.rows) {
                     if (row.deleted) continue;
                     const size_t main_end = std::min(
                         row.values.size(),
@@ -190,14 +176,14 @@ void App::run_unused_structure_model_search() {
             }
         },
         [this](const std::string& key) {
-            KME_ADD_LOG("[WARN]Found undefined structureKey:\"" +
+            KME_ADD_LOG(LogSeverity::Warning, "Found undefined structureKey:\"" +
                     key + "\"");
         });
 
     if (structure_model_find_.unused_count == 0) {
-        KME_ADD_LOG("[INFO]No unused models found");
+        KME_ADD_LOG(LogSeverity::Info, "No unused models found");
     } else {
-        KME_ADD_LOG("[INFO]Found unused models (" +
+        KME_ADD_LOG(LogSeverity::Info, "Found unused models (" +
                 std::to_string(structure_model_find_.unused_count) + "/" +
                 std::to_string(structure_model_find_.unused_total) + ")");
     }
@@ -206,7 +192,7 @@ void App::run_unused_structure_model_search() {
 void App::find_structure_model_for_structure_key(const std::string& structure_key) {
     if (blank_ascii(structure_key)) return;
     set_exact_table_find_query(structure_model_find_, structure_key);
-    show_structure_models_window_ = true;
+    window_visibility_.show_structure_models_window = true;
     run_structure_model_find();
 }
 
@@ -232,7 +218,7 @@ void App::run_signal_aspect_find() {
     ensure_table_cache();
     run_table_find(
         signal_aspect_find_,
-        editable_table_find_rows(
+        TableFindRowsView(
             table_cache_.signal_aspect_rows,
             signal_aspect_edit_,
             k_signal_aspect_edit_spec),
@@ -243,11 +229,11 @@ void App::run_unused_signal_aspect_search() {
     commit_editable_list_active_edit(
         signal_aspect_edit_, k_signal_aspect_edit_spec);
     ensure_table_cache();
-    KME_ADD_LOG("[INFO]Searching unused signal aspects...");
+    KME_ADD_LOG(LogSeverity::Info, "Searching unused signal aspects...");
 
     run_unused_key_search(
         signal_aspect_find_,
-        editable_table_find_rows(
+        TableFindRowsView(
             table_cache_.signal_aspect_rows,
             signal_aspect_edit_,
             k_signal_aspect_edit_spec),
@@ -260,13 +246,13 @@ void App::run_unused_signal_aspect_search() {
             }
         },
         [this](const std::string& key) {
-            KME_ADD_LOG("[WARN]Found undefined signalAspectKey:\"" + key + "\"");
+            KME_ADD_LOG(LogSeverity::Warning, "Found undefined signalAspectKey:\"" + key + "\"");
         });
 
     if (signal_aspect_find_.unused_count == 0) {
-        KME_ADD_LOG("[INFO]No unused signal aspects found");
+        KME_ADD_LOG(LogSeverity::Info, "No unused signal aspects found");
     } else {
-        KME_ADD_LOG("[INFO]Found unused signal aspects (" +
+        KME_ADD_LOG(LogSeverity::Info, "Found unused signal aspects (" +
                 std::to_string(signal_aspect_find_.unused_count) + "/" +
                 std::to_string(signal_aspect_find_.unused_total) + ")");
     }
@@ -275,7 +261,7 @@ void App::run_unused_signal_aspect_search() {
 void App::find_signal_aspect_for_signal_aspect_key(const std::string& signal_aspect_key) {
     if (blank_ascii(signal_aspect_key)) return;
     set_exact_table_find_query(signal_aspect_find_, signal_aspect_key);
-    show_signal_aspects_window_ = true;
+    window_visibility_.show_signal_aspects_window = true;
     focus_signal_aspects_next_ = true;
     run_signal_aspect_find();
 }
@@ -310,7 +296,7 @@ void App::run_sound_file_find(bool is_3d) {
         : table_cache_.sound_list_rows;
 
     run_table_find(state,
-                   editable_table_find_rows(rows, edit, spec),
+                   TableFindRowsView(rows, edit, spec),
                    {static_cast<size_t>(k_sound_list_key_column),
                     static_cast<size_t>(k_sound_list_file_path_column)});
 }
@@ -339,7 +325,7 @@ void App::run_unused_sound_file_search(bool is_3d) {
 
     run_unused_key_search(
         state,
-        editable_table_find_rows(file_rows, edit, spec),
+        TableFindRowsView(file_rows, edit, spec),
         static_cast<size_t>(k_sound_list_key_column),
         [&](auto& note_sound_key) {
             for (const CachedTableRow& row : usage_rows) {
@@ -352,7 +338,7 @@ void App::run_unused_sound_file_search(bool is_3d) {
                     note_sound_key(table_cell(row, "key"));
                 }
             } else {
-                const auto station_rows = editable_table_find_rows(
+                const TableFindRowsView station_rows(
                     table_cache_.station_definition_rows,
                     station_definition_edit_, k_station_definition_edit_spec);
                 for (size_t row = 0; row < station_rows.size(); ++row) {
@@ -367,7 +353,7 @@ void App::run_unused_sound_file_search(bool is_3d) {
             }
         },
         [this, is_3d](const std::string& key) {
-            KME_ADD_LOG(std::string("[WARN]Found undefined ") +
+            KME_ADD_LOG(LogSeverity::Warning, std::string("Found undefined ") +
                     (is_3d ? "3D " : "") + "soundKey:\"" + key + "\"");
         });
 
@@ -376,7 +362,7 @@ void App::run_unused_sound_file_search(bool is_3d) {
             ? "[INFO]No unused 3D sounds found"
             : "[INFO]No unused sounds found");
     } else {
-        KME_ADD_LOG(std::string("[INFO]Found unused ") +
+        KME_ADD_LOG(LogSeverity::Info, std::string("Found unused ") +
                 (is_3d ? "3D sounds (" : "sounds (") +
                 std::to_string(state.unused_count) + "/" +
                 std::to_string(state.unused_total) + ")");
@@ -388,9 +374,9 @@ void App::find_sound_file_for_sound_key(const std::string& sound_key, bool is_3d
     TableFindState& state = is_3d ? sound_3d_file_find_ : sound_file_find_;
     set_exact_table_find_query(state, sound_key);
     if (is_3d) {
-        show_sound_3d_list_window_ = true;
+        window_visibility_.show_sound_3d_list_window = true;
     } else {
-        show_sound_list_window_ = true;
+        window_visibility_.show_sound_list_window = true;
     }
     run_sound_file_find(is_3d);
 }

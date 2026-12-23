@@ -1,204 +1,53 @@
-# AGENTS.md — komapedit Repository Rules
+# AGENTS.md — komapedit
 
-This file is the entry point for AI coding tools working in this repository. It contains non-negotiable constraints, the general change workflow, and indexes to detailed project skills and memories. Do not expand it into an exhaustive implementation manual.
+## Authority and scope
 
-## Authority and document ownership
+Resolve conflicts in this order, highest priority first.
 
-Resolve conflicts in this order:
+1. Current user request and approved plan
+2. Repository constraints in this file
+3. Current source, public headers, tests, and build scripts
+4. Project documentation and [unfinished work](TODO.md)
+5. [Project memories](.agents/memories/INDEX.md) as historical context only
 
-1. the current user request;
-2. this file's non-negotiable repository constraints;
-3. current source code, public headers, tests, and build scripts;
-4. current project documentation and `TODO.md`;
-5. `.agents/memories`, which is historical evidence only.
+Keep komapedit-specific skills and shareable lessons in the repository's `.agents/` tree. Consult only relevant memory topics.
 
-Use the documents by ownership:
+## Project constraints
 
-- `README.md` / `docs/README_zhcn.md`: user-visible behavior, setup, usage, supported syntax, and limitations.
-- `TODO.md`: unfinished work only; `docs/TODO_done.md`: completed-work archive.
-- `docs/dev.md` / `docs/dev_zhcn.md`: human development setup, architecture, source map, and validation details.
-- `docs/ai-dev.md` / `docs/ai-dev_zhcn.md`: guidance for people operating AI coding tools.
-- `.agents/skills/*`: repeatable AI execution workflows.
-- `.agents/memories/*`: durable lessons and historical task evidence.
+- Preserve C++17 on Windows with Win32, DirectX 11, WIC, Dear ImGui, ImPlot, CMake, and Ninja.
+- Keep `komapedit.exe`, `maploader.dll`, and `model_loader.dll` separate. Use exact versioned C ABIs, explicit ownership, and strongly typed map data and edits.
+- Keep route parsing and source identity in maploader. GUI views consume typed snapshots and share the source-backed edit pipeline.
+- Use official BVE syntax, including for presets. Preserve supported legacy forms, Include semantics, expressions, order, comments, geometry, encoding, BOM, and line endings. Block unrepresentable writes.
+- Ask before adopting a new format strategy, compatibility break, ABI migration, dependency, framework, build tool, or architecture change unless the user has already decided it.
 
-Keep every skill or distilled memory that applies only to komapedit in these project `.agents` directories. User-level Codex directories are for genuinely cross-project assets. Do not replace curated project memories by copying a mixed global memory registry; distill only shareable conclusions that still agree with current source.
+## Writing and coding principles
 
-Current implementation status comes from source and `TODO.md`, not from an old memory or an exhaustive list copied into this file.
+- State each rule once in plain, direct language. Omit disclaimers, defensive contrasts, repetition, and explanations of removed content.
+- Comment only on non-obvious intent or formula sources. Keep file metadata out of code and documentation.
+- Validate external inputs at the boundary. Trust internal contracts, fail fast, and convert exceptions to errors only at defined boundaries.
+- Eliminate redundant checks, copies, wrappers, repeated sanitization, speculative compatibility shims, and silent fallbacks. Fail explicitly on missing dependencies or invalid configuration.
 
-## Important Notes in the Various Types of Coding Agents Listed Below (Very Important)
-You should read the following notes related to your current agent. If a note applies to a different agent, you may ignore it.
-### Pi Agent
-- Running .bat scripts in Pi Agent can be challenging and requires methods such as calling PowerShell to execute them.
-### Opencode
-- In Opencode, the plan/build modes are switched manually by the user. Once a plan is finalized, it should be paused and await user review. Do not use a confirmation dialog to ask the user “Should the plan be executed? Select a option below!” as this will prevent the user from switching to build mode.
-### Codex
-- If the `apply_patch` tool is rejected multiple times while modifying a file, you may retry up to three times. If it is rejected a fourth time, stop the current task immediately and report the issue. **Never use alternative methods (such as patches in Git) to modify the file, as this could lead to serious incidents, such as “the entire source code file being wiped.”**
-- The Codex UI can escape `_` in a user-entered Windows path as `\_`. If a literal path is missing, verify the candidate with that escape removed; if interpretation remains ambiguous, ask the user instead of treating the escape as a directory separator.
+## Workflow and skill discovery
 
-## Non-negotiable project constraints
+1. Read the `description` fields in [`.agents/skills/*/SKILL.md`](.agents/skills/). Follow the matching task skill first, then each applicable specialist skill. Respect explicit activation conditions.
+2. **Before planning BVE format work**, also follow [komapedit-bve-format-compliance](.agents/skills/komapedit-bve-format-compliance/SKILL.md). Its dated cache check and compliance matrix are mandatory for map, list, other-train, and Scenario changes from reading through writeback.
+3. Inspect the working-tree diff, [source map](docs/dev.md#source-map), relevant [engineering rules](docs/dev.md#core-engineering-rules), TODO entries, source, headers, and tests. Ask the user to clarify ambiguous requirements or discrepancies with the implementation before editing.
+4. Define observable acceptance criteria. For bugs and cleanup, establish evidence and a plan first. Make the smallest coherent change in the owning module, extending shared state before consumers.
+5. Add focused coverage for deterministic behavior. Match validation to risk and scope. Prefer the project scripts and Debug for builds. Avoid redundant file checks, test runs, and log reviews.
+6. Synchronize affected documentation and translations. Review the final diff for scope, contracts, performance, generated files, encoding, and whitespace.
 
-### Platform and architecture
+## Agent-specific rules
 
-- Use C++17. Windows, Win32, DirectX 11, WIC, Dear ImGui, ImPlot, CMake, and Ninja are the supported application architecture and workflow.
-- Preserve the three runtime components: `maploader.dll`, `model_loader.dll`, and `komapedit.exe`.
-- Do not replace the GUI stack or introduce Qt, wxWidgets, SDL, GLFW, Electron, Tauri, another build system, or another package manager unless the task explicitly requires an approved architectural change.
-- Keep Assimp isolated inside `model_loader.dll` where practical. Do not leak Assimp types through the GUI-facing ABI.
-- Do not edit vendored `third_party` sources unless the task explicitly targets them.
+- **OpenCode** — Stop after planning for user review and manual mode switching. Omit confirmation dialogs.
+- **Codex** — After the fourth `apply_patch` rejection on a file, stop the task and report it. Never switch editing methods to bypass rejection.
+- **Codex** — If a Windows path containing `\_` is missing, try the literal underscore. Ask if the path remains ambiguous.
+- **Codex** — Before a full-screen screenshot, verify that komapedit is maximized and in the foreground.
+- **Pi** — If Pi Agent has trouble launching a batch script, use PowerShell.
 
-### BVE parsing, geometry, and source fidelity
+## Safety and delivery
 
-- Implement official BVE map/list syntax; do not add private route syntax extensions.
-- Always invoke `komapedit-bve-format-compliance` before implementation when changing or adding BVE map-element reading, parsing, validation, typed representation, editing, creation, serialization, or writeback logic, including the covered Map, Structure List, Signal Aspects List, Sound List, other-train, and Scenario formats. Combine it with the matching scenario/subsystem skills; its dated local official-page cache check and compliance matrix are mandatory.
-- Preserve currently supported encodings, BOMs, line endings, Include behavior, variables/expressions, parse order, comments, legacy syntax where already supported, and existing geometry semantics.
-- Keep source ownership in maploader records: physical source path, Include stack, source span, original statement/arguments, evaluated values, distance expression, global parse order, and stable edit identity.
-- Do not reparse route source in GUI tables/canvases or create a parallel GUI-owned source document model.
-- Source writeback must preserve original encoding and line endings where possible. If new text is not representable, block the write; do not silently convert to UTF-8.
-- Prefer general format rules over route-specific special cases. Presets must emit ordinary BVE statements.
-
-### Public C ABI and typed snapshots
-
-- `maploader.dll` uses the exact versioned typed C ABI in `include/maploader.h` and `include/maploader_snapshot.h`; `model_loader.dll` uses its documented v2 C ABI.
-- Never expose STL types, C++ classes, exceptions, or ownership-ambiguous pointers across a C ABI boundary. Catch exceptions at the boundary.
-- Every DLL allocation returned to a caller requires the matching DLL free function.
-- Treat typed ABI inputs as call-scoped views. Respect documented snapshot, scene snapshot, edit-target, and report ownership/lifetime invalidation.
-- Public ABI changes require an explicit version/structure-size decision, synchronized EXE/DLL updates, call-site updates, ownership documentation, and contract tests. Do not add legacy fallbacks to hide a version mismatch.
-- Runtime map data and edit commands must remain strongly typed. Text/JSON route transport, fallback models, alternate parsers, or disk snapshot caches require explicit human approval and a task that genuinely needs the architecture change.
-
-### Source-backed editing contract
-
-- Extend the shared source-first path (`SourceSpan`, parsed rows/statements, `EditSourceRef`, typed edit batches/reports). Do not duplicate string rewrite logic in UI features.
-- Preserve operation roles: dry run validates; memory Apply reparses the working copy for preview; direct Apply is the existing direct-write path; commit saves the validated working copy; reset discards overrides only when needed.
-- Properties/Edit `Apply` must not write disk. Toolbar/Ctrl+Shift+S `Save` commits. `Revert` discards pending in-memory changes. `Reload` rereads disk after unsaved-change confirmation.
-- Pending inline-list drafts must be applied in their table before Save is allowed.
-- `sourceHash` identifies the working copy. `expectedSourceHash` remains the disk-baseline concurrency guard across repeated Apply/Delete operations.
-- Before Apply or Save succeeds, fully reparse the patched sources, prove each target semantic value, and reject unexpected non-target or final-variable-binding changes. A valid edit may change the final current `distance`.
-- Preserve stable statement order and source structure. Use shared linkage helpers for Repeater and own-track transition chains.
-- Insertions must use structured fields and the same distance/environment/full-reparse validation as updates; do not accept arbitrary replacement source as an insertion shortcut.
-
-### UI, tables, 2D, and 3D behavior
-
-- Preserve the Dear ImGui docking/window model, shared menu concepts, cross-view navigation, current editing lifecycle, and table/plan/scene identity.
-- Update Simplified Chinese, Traditional Chinese (Taiwan), Traditional Chinese (Hong Kong), English, and Japanese together for visible UI text. Keep console diagnostics English by default.
-- Store application preferences in `settings/settings.ini`, recent-map/per-map history in `settings/history.ini`, and Dear ImGui layout in `settings/imgui.ini`; do not invent overlapping sidecar files.
-- Accept only the exact current settings/history sections, keys, and value grammars emitted by the savers. Do not add configuration aliases, migrations, or load-time rewrites without an explicit task that changes this policy.
-- Cache table rows, marker layouts, and scene data outside per-frame loops. Attach stable edit/navigation metadata during hydration/cache construction rather than ambiguous per-frame lookups.
-- Keep 2D pan/zoom/rotation, grid/background alignment, measurement, station/distance jump, markers, and navigation behavior unless the task explicitly changes them.
-- Keep 3D camera jumps, picking/highlights, route overlays, track visibility, Structure/Signal/Repeater gizmos, model loading, and shared marker visuals consistent. `Put`/`Put0` and `Begin`/`Begin0` conversion must use the explicit Inspector coordinate-offset controls and confirm before discarding nonzero offsets; short `Signal.Put` keeps its existing explicit confirmation path.
-- Perform Inspector/delete state mutation through deferred requests, not while an ImGui table or popup is rendering.
-
-### Performance, concurrency, and safety
-
-- Avoid repeated file reads, decoding, hashing, typed conversion, allocation, geometry generation, table rebuilding, or per-frame I/O when inputs have not changed.
-- Avoid accidental O(n²) work on large route arrays. Keep large data contiguous and cache repeated key/path lookups where practical.
-- Give every cache a complete key and an explicit invalidation owner. Do not disable caching globally to hide an invalidation bug.
-- Keep long parsing/model work off the UI thread or provide the existing progress/diagnostic behavior.
-- Preserve C-boundary error handling, numeric range checks, async resource limits, and graceful handling of missing/invalid models and textures.
-- Performance claims require comparable before/after measurements on the same route, parameters, build type, and load profile. Do not lower strict budgets to manufacture a pass.
-
-### Dependencies, distribution, and repository hygiene
-
-- New dependencies require an explicit need, Windows/toolchain compatibility review, CMake integration, developer documentation, license/notice updates, and runtime packaging verification.
-- Preserve `LICENSE`, `NOTICE`, and `THIRD_PARTY_NOTICES.md` unless a dependency/license task requires a synchronized update.
-- Do not commit `build/`, `build_release/`, cloned `third_party` trees, generated settings, CSV/test outputs, or temporary route/map/model fixtures.
-- Preserve unrelated user changes in a dirty worktree. Never use destructive Git recovery commands without explicit authorization.
-
-## General workflow
-
-1. Read this file and inspect `.agents/skills` descriptions. Use the matching scenario skill first, then every narrower skill that applies. For the BVE-format work defined above, `komapedit-bve-format-compliance` is mandatory in addition to those skills.
-2. Read the relevant section of `docs/dev.md`, `TODO.md`, current source, public headers, tests, and current working-tree diff.
-3. Convert the request into observable acceptance criteria and identify the owning component boundary.
-4. Inspect before editing. For bugs and slop-fix work, establish evidence and a plan before mutation.
-5. Implement the smallest coherent change in the owning layer; extend shared typed/state paths before consumers.
-6. Add or update focused coverage when the behavior has a deterministic contract.
-7. Build and validate in proportion to risk. Default to Debug; add Release only when justified.Under normal circumstances, you should use the build_dev.bat or build_release.bat scripts instead of running the cmake command directly.
-8. Synchronize the documents owned by the changed behavior/status/workflow.
-9. Review the final diff for scope, ABI/source fidelity, localization, cache/performance impact, generated files, encoding, and whitespace.
-10. Report the outcome, validation evidence, known failures, and remaining manual checks without overclaiming.
-11. If modified the code or documentation, generate a Git commit message in English based on the actual changes, using the format “Change Type: What Was Done.”
-
-Stop and request a human decision before silently choosing a new file-format strategy, compatibility break, public ABI migration, dependency, framework, or other architecture change not determined by the task.If there are any discrepancies between the requirements specification and the actual code, or if the description is unclear,also stop and ask for human decision.
-
-## Component routing
-
-Use `docs/dev.md` for the detailed source map. Start with these owners:
-
-| Area | Primary owners |
-| --- | --- |
-| Public map/model ABI | `include/maploader*.h`, `include/model_loader.h` |
-| Parser/source records/snapshots/edits | `src/maploader/` by module responsibility |
-| Model import | `src/model_loader/model_loader.cpp` |
-| Main GUI/settings/runtime loading | `src/main_window/` |
-| Shared numeric safety/edit timing | `include/numeric_safety.h`, `include/operation_timing.h` |
-| 2D plan/profile | `src/canvas2d/` |
-| 3D model/scene preview | `include/canvas3D.h`, the private `src/canvas3d/canvas3d_impl.h` state owner, and functional `src/canvas3d/canvas3d_*.cpp` modules; see the 3D source map in `docs/dev.md` |
-| Tables/navigation | `src/table/` |
-| Shared marker/linkage rules | `include/map_marker_visuals.h`, linkage headers, corresponding sources |
-| Contract/headless validation | `src/maploader/tests/`, `src/main_window/debug_headless.*`, `src/main_window/headless_entrypoints.cpp`, `src/main_window/edit_benchmark.cpp` |
-
-## Project skill index
-
-All project skills live under `.agents/skills/<name>/SKILL.md`.
-
-| Skill | Use for |
-| --- | --- |
-| `collaborate-with-pi` | Explicit user-requested, non-nested collaboration in which a non-Pi agent plans and reviews while Pi performs the main implementation |
-| `komapedit-develop` | Everyday scoped feature/behavior development and workflow routing |
-| `komapedit-bve-format-compliance` | Mandatory official-syntax verification for BVE map/list/scenario/train reading, editing, creation, serialization, and writeback |
-| `komapedit-fix` | Evidence-led diagnosis and minimal repair of a concrete defect |
-| `komapedit-slop-fix` | Sustainability audit and evidence-backed cleanup without behavior drift |
-| `komapedit-write-docs` | Documentation ownership, synchronization, bilingual updates, and AGENTS/TODO maintenance |
-| `komapedit-source-backed-editing` | Typed map/list edits plus Scenario direct-save drafts, source spans, insertion/deletion, writeback, and edit ABI |
-| `komapedit-resource-list-source-editing` | Station/Structure/Signal/Sound/Sound3D list loading, replacement, creation, blank-list first rows, insertion order, and glare-row workflows |
-| `komapedit-debug-headless-validation` | Debug/CTest/headless and benchmark selection, localization/file-creation contracts, real-route safety, and result interpretation |
-| `komapedit-3d-preview-workflow` | Canvas3D, scene geometry/cache, models, markers, gizmos, camera/depth, frame statistics/profiling, and packaging |
-| `komapedit-table-feature-workflow` | Typed snapshot table features, caching/find, and table↔plan/scene navigation |
-| `komapedit-station-edit-workflow` | `Station.List`/`Station.Put` identity, drafts, source order, markers, and writeback |
-| `komapedit-ui-persistence` | `settings.ini`, `history.ini`, `imgui.ini`, canonical schemas, defaults, visibility, and current 2D/3D controls |
-| `komapedit-trilingual-ui-menu-change` | Focused EN/ZH/zh-TW/zh-HK/JA UI/menu/label/link changes |
-| `komapedit-doc-sync-validation` | Final doc-only scope, parity, encoding, table, and link validation |
-
-## Build and validation baseline
-
-Initial third-party setup uses `.\get_3rd_party_packages.bat`; install Assimp for the active compiler/triplet.
-
-```bat
-.\build_dev.bat
-.\build_release.bat
-```
-
-- Debug output: `build\`; Release output: `build_release\`.
-- Normal changes use Debug first. Release is required only for release packaging/distribution, runtime dependency layout, optimization-specific behavior, or explicit request.
-- Strict self-owned warnings require an explicit configure with `-DKOMAPEDIT_STRICT_WARNINGS=ON -DBUILD_TESTING=ON`.
-- Registered non-headless CTest contracts are `multilanguage_contract`, `typed_snapshot_contract`, `maploader_gradient_projection_contract`, `typed_edit_contract`, `maploader_diagnostics_contract`, `canvas3d_camera_contract`, and `route_value_sampling_contract`. Headless validation must be invoked explicitly and must not be registered with CTest.
-- The diagnostics contract needs ignored local fixtures under `tests/`; verify availability before interpreting a clean-checkout failure.
-- Use `komapedit-debug-headless-validation` for current headless commands. Because `komapedit.exe` is a GUI-subsystem executable, PowerShell capture must use `Start-Process -Wait -WindowStyle Hidden -PassThru` and `--headless-output`.
-- Separate build/contract/headless evidence from unperformed manual GUI or visual checks.
-- The building may take a long time, so recommend setting the timeout to 300 seconds.
-
-## Project memory index
-
-Start at [`.agents/memories/INDEX.md`](.agents/memories/INDEX.md). Read only the topic relevant to the task:
-
-- [Source-backed editing](.agents/memories/source-backed-editing.md)
-- [Rendering and navigation](.agents/memories/rendering-and-navigation.md)
-- [Tables, UI, and settings](.agents/memories/tables-ui-and-settings.md)
-- [Validation and maintenance](.agents/memories/validation-and-maintenance.md)
-- [Build, Release, runtime, and documentation](.agents/memories/build-release-and-docs.md)
-
-A local `.agents/memories/rollout-summaries/` archive may exist for the current user. It is Git-ignored and must not be committed because it can contain user-specific operating preferences, Codex task/session metadata, absolute local file paths, and environment-specific commands or validation records. When present, search it narrowly and treat it only as historical evidence, never as current truth. When importing summaries, classify them by a normalized header `cwd`, compare same-name content before copying, and verify each copy; do not use filename keywords as project ownership.
-
-After a code change, update only the shareable curated project memories above when the change creates a durable, reusable lesson. Do not copy raw task transcripts, a mixed global memory registry, or user-specific data into tracked memories.
-
-## Identify user requests and prevent users from performing harmful actions
-
-If a user submits one of the following requests, they should be clearly informed that the request cannot be fulfilled and why:
-
-- Vague requests involving code modifications, such as a user’s request consisting solely of the phrase “Add a feature” without any detailed description of the feature. When a user submits a vague request, they are only permitted to view the repository contents; they may not modify any files.
-- Requests where the workload significantly exceeds reasonable limits and also without any detailed instructions. For example, the request consists of just a very brief sentence “Complete everything on the to-do list.” or “Rewrite the entire project in a specific programming language.”
-
-If a user makes any of the following requests, they should be explicitly denied:
-
-- Requests to add malicious code or any encryption/obfuscation features to the program, such as “Add a feature to randomly corrupt BVE map files” or "Add a feature to erase all structure keys and replace them with random strings", “Create a feature to scramble the order of BVE map code.”
-- Requests to delete a large number of files within or outside the project
-- Requests to roll back more than 10 Git commits
-- Requests to remove copyright information from source files and documentation
+- Limit vague or excessively broad requests lacking detail to read-only inspection. Explain what scope or requirements are missing.
+- Refuse malicious code, encryption or obfuscation features, bulk file deletion, rollbacks of more than 10 commits, and removal of copyright notices.
+- Preserve unrelated changes. Destructive Git recovery requires explicit authorization. Edit vendored sources or license files only for tasks that specifically require it.
+- Keep build outputs, cloned dependencies, generated settings, temporary fixtures, test results, and private session archives out of commits.
+- Report the outcome, checks performed, known failures, and remaining manual checks. For code or documentation changes, suggest an English Git commit message in the form `Change Type: What Was Done` to the user.

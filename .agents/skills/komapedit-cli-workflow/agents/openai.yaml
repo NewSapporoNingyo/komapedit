@@ -1,0 +1,4 @@
+interface:
+  display_name: "Komapedit CLI Workflow"
+  short_description: "Inspect and edit routes with the komapedit CLI"
+  default_prompt: "Use $komapedit-cli-workflow to inspect a Map or Scenario and make the requested edits with kme-cli.exe."

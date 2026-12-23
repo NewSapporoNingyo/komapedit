@@ -136,7 +136,7 @@ int App::run_debug_headless_creator_message(const HeadlessCreatorMessageOptions&
         app.recent_maps_.clear();
         app.creator_message_history_.clear();
         app.unit_distance_ = options.unit_distance;
-        app.scene_auto_load_on_map_open_ = false;
+        app.view_3d_.scene_auto_load_on_map_open = false;
         const auto wait_for_map = [&]() {
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(300);
             while (std::chrono::steady_clock::now() < deadline) {
@@ -272,8 +272,16 @@ int App::run_debug_headless_creator_message(const HeadlessCreatorMessageOptions&
         require("active_cell_blocks_save", app.has_creator_message_drafts() && !app.save_pending_edits(false));
         app.request_edit_ui_operation(PendingEditUiOperation::ApplyCreatorMessages);
         require("cell_apply_deferred", app.edit_ui_operation_pending() && !row_id("Root message").empty());
+        app.ensure_table_cache();
+        app.ensure_creator_message_layout(240.0f);
+        app.structure_model_find_.has_run = true;
         app.pending_edit_ui_operation_.progress_presented = true;
         app.process_pending_edit_ui_operation();
+        require("body_edit_locally_refreshes_creator_message",
+            app.table_cache_.valid && app.structure_model_find_.has_run &&
+            !app.table_cache_.creator_message_layout.valid &&
+            app.table_cache_.creator_message_rows.size() == 2 &&
+            app.table_cache_.creator_message_rows.front().cells[1] == "Cell draft");
         require("one_apply_collects_active_cell", !row_id("Cell draft").empty() &&
             app.creator_message_cell_edit_.edit_id.empty() && !app.has_creator_message_drafts() &&
             read_creator_message_source(map_path) == original_map);
@@ -288,7 +296,7 @@ int App::run_debug_headless_creator_message(const HeadlessCreatorMessageOptions&
         require("pending_delete_not_editable", !app.begin_creator_message_cell_edit(root_id) &&
             !app.stage_creator_message_delete(root_id));
         app.ensure_table_cache();
-        snprintf(app.creator_message_find_.query, sizeof(app.creator_message_find_.query), "%s", "Root message");
+        app.creator_message_find_.query = "Root message";
         app.run_creator_message_find();
         require("search_excludes_deleted_draft", app.creator_message_find_.matches.empty());
         require("context_delete_apply_memory_only", app.apply_creator_message_drafts() &&
@@ -321,7 +329,7 @@ int App::run_debug_headless_creator_message(const HeadlessCreatorMessageOptions&
         require("shorter_draft_reduces_height", app.table_cache_.creator_message_layout.offsets[1] < wide_offsets[1]);
         require("cell_search_begins", app.begin_creator_message_cell_edit(root_id));
         app.creator_message_cell_edit_.buffer = "Search active input";
-        snprintf(app.creator_message_find_.query, sizeof(app.creator_message_find_.query), "%s", "Search active");
+        app.creator_message_find_.query = "Search active";
         app.run_creator_message_find();
         require("search_collects_active_cell", app.creator_message_find_.matches.size() == 1 &&
             app.creator_message_cell_edit_.edit_id.empty());
@@ -497,7 +505,7 @@ int App::run_debug_headless_creator_message(const HeadlessCreatorMessageOptions&
             const std::string text = "Creation " + std::to_string(i);
             set_edit_field_buffer(*content, text);
             if (i == 6) {
-                app.show_creator_messages_window_ = false;
+                app.window_visibility_.show_creator_messages_window = false;
                 app.new_element_wizard_.apply_then_open_created_element = true;
             }
             const bool applied = app.apply_new_element_insert();
@@ -506,7 +514,7 @@ int App::run_debug_headless_creator_message(const HeadlessCreatorMessageOptions&
             creation_order.push_back(text);
             require("creation_order_after_" + std::to_string(i), order_matches());
             if (i == 6) {
-                require("apply_and_edit_opens_message_tab", app.show_creator_messages_window_ &&
+                require("apply_and_edit_opens_message_tab", app.window_visibility_.show_creator_messages_window &&
                     !app.new_element_wizard_.open && !app.pending_inspector_request_ && !app.inspector_.open);
             }
         }

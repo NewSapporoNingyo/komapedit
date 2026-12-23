@@ -138,9 +138,7 @@ void Canvas3D::Impl::draw_scene_route_overlay(ImDrawList* draw, ImVec2 origin, I
 
     const bool gradient_transition =
         gradient.mode != route_value_sampling::Mode::Constant;
-    const bool use_gradient_target =
-        !gradient_transition || std::abs(gradient.to_value) > k_scene_route_display_zero_epsilon ||
-        std::abs(gradient.from_value) <= k_scene_route_display_zero_epsilon;
+    const bool use_gradient_target = scene_route_overlay::use_transition_target(gradient);
     const double displayed_gradient = gradient_transition
         ? (use_gradient_target ? gradient.to_value : gradient.from_value)
         : gradient.value;
@@ -149,7 +147,7 @@ void Canvas3D::Impl::draw_scene_route_overlay(ImDrawList* draw, ImVec2 origin, I
                                        std::abs(displayed_gradient));
     char gradient_line[160] = {};
     const char* gradient_prefix = gradient_transition ? "[Tr.] " : "";
-    if (std::abs(displayed_gradient) <= k_scene_route_display_zero_epsilon) {
+    if (std::abs(displayed_gradient) <= scene_route_overlay::k_display_zero_epsilon) {
         std::snprintf(gradient_line, sizeof(gradient_line), "%s0‰", gradient_prefix);
     } else {
         std::snprintf(gradient_line, sizeof(gradient_line), "%s%s %s‰",
@@ -228,17 +226,21 @@ ImU32 Canvas3D::Impl::scene_instance_metric_color(size_t instance_count) const {
 }
 
 void Canvas3D::Impl::draw_scene_metrics_overlay(ImDrawList* draw, ImVec2 origin, ImVec2 size,
-                                const Canvas3DSceneStats& stats) const {
+                                const Canvas3DSceneStats& stats, bool show_fps) const {
     if (!draw || size.x <= 0.0f || size.y <= 0.0f || !scene_active) return;
     char prefix[64] = {};
     char instance[64] = {};
     char suffix[96] = {};
     std::snprintf(prefix, sizeof(prefix), "chunks=%zu  ", stats.chunk_count);
     std::snprintf(instance, sizeof(instance), "instances=%zu", stats.drawn_instance_count);
-    std::snprintf(suffix, sizeof(suffix), "  models=%zu/%zu  %.1f fps",
-                  stats.model_ready_count,
-                  stats.model_path_count,
-                  static_cast<double>(scene_fps_counter.value));
+    if (show_fps) {
+        std::snprintf(suffix, sizeof(suffix), "  models=%zu/%zu  %.1f fps",
+                      stats.model_ready_count, stats.model_path_count,
+                      static_cast<double>(scene_fps_counter.value));
+    } else {
+        std::snprintf(suffix, sizeof(suffix), "  models=%zu/%zu",
+                      stats.model_ready_count, stats.model_path_count);
+    }
     const ImVec2 prefix_size = ImGui::CalcTextSize(prefix);
     const ImVec2 instance_size = ImGui::CalcTextSize(instance);
     const ImVec2 suffix_size = ImGui::CalcTextSize(suffix);
@@ -255,6 +257,27 @@ void Canvas3D::Impl::draw_scene_metrics_overlay(ImDrawList* draw, ImVec2 origin,
                   scene_instance_metric_color(stats.drawn_instance_count), instance);
     ImVec2 suffix_pos(instance_pos.x + instance_size.x, layout.pos.y);
     draw->AddText(suffix_pos, normal_color, suffix);
+}
+
+void Canvas3D::Impl::draw_scene_image(ImVec2 origin, ImVec2 size,
+                                      const Canvas3DSceneUiText& ui_text,
+                                      const Canvas3DSceneStats& stats, bool show_fps) const {
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ImVec2 end(origin.x + size.x, origin.y + size.y);
+    draw->PushClipRect(origin, end, true);
+    if (render_srv) {
+        draw->AddImage(reinterpret_cast<void*>(render_srv), origin, end);
+    } else {
+        draw->AddRectFilled(origin, end, IM_COL32(0, 0, 0, 255));
+    }
+    if (stats.loading) {
+        draw_scene_loading_overlay(draw, origin, size, ui_text.loading);
+    } else {
+        draw_scene_overlay(draw, origin, size);
+        draw_scene_route_overlay(draw, origin, size, ui_text);
+        draw_scene_metrics_overlay(draw, origin, size, stats, show_fps);
+    }
+    draw->PopClipRect();
 }
 
 void Canvas3D::Impl::draw_scene_loading_overlay(ImDrawList* draw, ImVec2 origin, ImVec2 size,
@@ -473,26 +496,6 @@ Canvas3DSceneContextAction Canvas3D::Impl::render_scene_marker_context_popup(
     return action;
 }
 
-std::optional<double> Canvas3D::Impl::render_scene_mileage_context_popup(
-    const Canvas3DSceneUiText& ui_text,
-    const Canvas3DSceneContextMenuOptions& context_menu_options) {
-    std::optional<double> requested_mileage;
-    if (ImGui::BeginPopup("ScenePreviewMileageContext")) {
-        if (scene_interaction_mode != Canvas3DSceneInteractionMode::MileageSelect ||
-            !scene_context_mileage) {
-            ImGui::CloseCurrentPopup();
-        } else if (ImGui::MenuItem(ui_text.add_map_element_at_mileage, nullptr, false,
-                                  context_menu_options.new_element_enabled)) {
-            requested_mileage = scene_context_mileage;
-        }
-        ImGui::EndPopup();
-    }
-    if (!ImGui::IsPopupOpen("ScenePreviewMileageContext")) {
-        scene_context_mileage.reset();
-    }
-    return requested_mileage;
-}
-
 void Canvas3D::Impl::draw_scene_mileage_label(ImVec2 origin,
                                      ImVec2 end,
                                      ImVec2 pointer_pos,
@@ -543,14 +546,14 @@ Canvas3DSceneFrameResult Canvas3D::Impl::render_scene_preview(
     avail.y = std::max(avail.y, 50.0f);
 
     ImVec2 origin = ImGui::GetCursorScreenPos();
-    ImGui::InvisibleButton("ScenePreview3DCanvas", avail,
-                           ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+    const bool canvas_pressed = ImGui::InvisibleButton(
+        "ScenePreview3DCanvas", avail, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+    const bool left_click = canvas_pressed && is_canvas_left_click(ImGui::GetItemID());
     bool hovered = ImGui::IsItemHovered();
     const bool context_popup_open =
         ImGui::IsPopupOpen("ScenePreviewObjectContext") ||
-        ImGui::IsPopupOpen("ScenePreviewMarkerContext") ||
-        ImGui::IsPopupOpen("ScenePreviewMileageContext");
-    const bool loading_before_render = scene_stats().loading;
+        ImGui::IsPopupOpen("ScenePreviewMarkerContext");
+    const bool loading_before_render = scene_is_loading();
     ImGuiIO& io = ImGui::GetIO();
     ImVec2 pointer_pos = io.MousePos;
     const touch_input::TouchFrame& touch = touch_input::current_frame();
@@ -560,15 +563,26 @@ Canvas3DSceneFrameResult Canvas3D::Impl::render_scene_preview(
 
     int width = std::max(1, static_cast<int>(std::round(avail.x)));
     int height = std::max(1, static_cast<int>(std::round(avail.y)));
+    const bool rotation_dragging = scene_structure_edit.dragging_gizmo == SceneGizmoTarget::Rotation;
+    const bool gizmo_held_left = scene_structure_edit.dragging_gizmo != SceneGizmoTarget::None ||
+        scene_structure_edit.rotation_waiting_for_release;
     if (scene_active && !loading_before_render) {
         result.placement_drag = handle_scene_structure_gizmo_input(
             hovered, width, height, mouse_local);
-        handle_scene_input(hovered, scene_structure_gizmo_consumes_left_input());
+        const bool rotation_input = rotation_dragging ||
+            scene_structure_edit.dragging_gizmo == SceneGizmoTarget::Rotation ||
+            scene_structure_edit.rotation_waiting_for_release;
+        handle_scene_input(hovered && !rotation_input, scene_structure_gizmo_consumes_left_input());
+    } else if (rotation_dragging) {
+        result.placement_drag = cancel_scene_rotation_drag();
     }
+    const bool gizmo_consumes_left = scene_structure_gizmo_consumes_left_input();
+    std::optional<SceneViewProjection> frame_view;
     if (scene_active) {
+        frame_view.emplace(scene_view_projection(width, height));
         render_scene_preview_target(
-            width, height, mouse_local,
-            (hovered || context_popup_open) && !scene_structure_gizmo_consumes_left_input(),
+            *frame_view, mouse_local,
+            (hovered || context_popup_open) && !gizmo_consumes_left,
             hovered && !loading_before_render);
     } else {
         std::string error;
@@ -585,47 +599,37 @@ Canvas3DSceneFrameResult Canvas3D::Impl::render_scene_preview(
     }
 
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    ImVec2 end(origin.x + avail.x, origin.y + avail.y);
-    if (render_srv) {
-        draw->AddImage(reinterpret_cast<void*>(render_srv), origin, end);
-    } else {
-        draw->AddRectFilled(origin, end, IM_COL32(0, 0, 0, 255));
-    }
+    const ImVec2 end(origin.x + avail.x, origin.y + avail.y);
     const Canvas3DSceneStats stats = scene_stats();
     {
     KME_SCENE_PROFILE(Overlay);
-    if (stats.loading) {
-        draw_scene_loading_overlay(draw, origin, avail, ui_text.loading);
-    } else {
-        draw_scene_overlay(draw, origin, avail);
-        draw_scene_route_overlay(draw, origin, avail, ui_text);
-        draw_scene_metrics_overlay(draw, origin, avail, stats);
-        draw_scene_structure_gizmo(draw, origin, width, height);
-    }
+    draw_scene_image(origin, avail, ui_text, stats, true);
+    if (!stats.loading && frame_view) draw_scene_structure_gizmo(draw, origin, *frame_view);
     }
 
     const bool select_mode = scene_interaction_mode == Canvas3DSceneInteractionMode::Select;
-    const bool mileage_select_mode =
-        scene_interaction_mode == Canvas3DSceneInteractionMode::MileageSelect;
-    if (mileage_select_mode && !stats.loading && hovered &&
+    const bool new_at_mileage_mode =
+        scene_interaction_mode == Canvas3DSceneInteractionMode::NewAtMileage;
+    if (new_at_mileage_mode && !stats.loading && hovered &&
         scene_hovered_mileage) {
         draw_scene_mileage_label(origin, end, pointer_pos,
                                  *scene_hovered_mileage, ui_text);
     }
-    const bool marker_context_available =
+    const Canvas3DSceneMarker* hovered_marker =
         scene_hovered_marker_index >= 0 &&
-        static_cast<size_t>(scene_hovered_marker_index) < scene_data.markers.size() &&
-        (scene_marker_has_list_target(
-             scene_data.markers[static_cast<size_t>(scene_hovered_marker_index)]) ||
-         scene_marker_has_edit_target(
-             scene_data.markers[static_cast<size_t>(scene_hovered_marker_index)]));
-    if (!stats.loading && scene_structure_gizmo_consumes_left_input()) {
+        static_cast<size_t>(scene_hovered_marker_index) < scene_data.markers.size()
+        ? &scene_data.markers[static_cast<size_t>(scene_hovered_marker_index)] : nullptr;
+    const bool marker_edit_target = hovered_marker && scene_marker_has_edit_target(*hovered_marker);
+    const bool marker_context_available = hovered_marker &&
+        (marker_edit_target || scene_marker_has_list_target(*hovered_marker));
+    if (!stats.loading && gizmo_consumes_left) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
     } else if (!stats.loading && select_mode && hovered &&
                (scene_hovered_object_index >= 0 ||
                 scene_hovered_marker_index >= 0)) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     }
+    const bool right_click = hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
     ImVec2 long_press_pos;
     const bool touch_context =
         select_mode && !stats.loading &&
@@ -633,7 +637,7 @@ Canvas3DSceneFrameResult Canvas3D::Impl::render_scene_preview(
         touch_input::consume_long_press_in_rect(origin, end, &long_press_pos);
     if (!stats.loading && select_mode &&
         (scene_hovered_object_index >= 0 || marker_context_available) &&
-        ((hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) || touch_context)) {
+        (right_click || touch_context)) {
         if (scene_hovered_object_index >= 0) {
             scene_context_object_index = scene_hovered_object_index;
             ImGui::OpenPopup("ScenePreviewObjectContext");
@@ -642,18 +646,31 @@ Canvas3DSceneFrameResult Canvas3D::Impl::render_scene_preview(
             ImGui::OpenPopup("ScenePreviewMarkerContext");
         }
     }
-    if (!stats.loading && mileage_select_mode && hovered && scene_hovered_mileage &&
-        ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
-        scene_context_mileage = scene_hovered_mileage;
-        ImGui::OpenPopup("ScenePreviewMileageContext");
-    }
     result.context_action = render_scene_context_popup(ui_text, context_menu_options);
     if (result.context_action.kind == Canvas3DSceneContextActionKind::None) {
         result.context_action = render_scene_marker_context_popup(
             ui_text, context_menu_options);
     }
-    result.new_element_mileage =
-        render_scene_mileage_context_popup(ui_text, context_menu_options);
+    if (left_click && scene_active && !loading_before_render && !stats.loading &&
+        !context_popup_open && !gizmo_held_left && !gizmo_consumes_left) {
+        if (new_at_mileage_mode && context_menu_options.new_element_enabled) {
+            result.new_element_mileage = scene_hovered_mileage;
+        } else if (select_mode && context_menu_options.element_properties_enabled) {
+            if (scene_hovered_object_index >= 0) {
+                const auto& object = scene_data.objects[static_cast<size_t>(scene_hovered_object_index)];
+                if (const char* row_kind = scene_object_edit_row_kind(object);
+                    row_kind && !object.edit_id.empty()) {
+                    result.context_action.kind = Canvas3DSceneContextActionKind::EditElement;
+                    result.context_action.edit_id = object.edit_id;
+                    result.context_action.row_kind = row_kind;
+                }
+            } else if (marker_edit_target && !hovered_marker->edit_id.empty()) {
+                result.context_action.kind = Canvas3DSceneContextActionKind::EditElement;
+                result.context_action.edit_id = hovered_marker->edit_id;
+                result.context_action.row_kind = hovered_marker->row_kind;
+            }
+        }
+    }
 #ifndef NDEBUG
     scene_frame_profiler.end_frame(context);
 #endif

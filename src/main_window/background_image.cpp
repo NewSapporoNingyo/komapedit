@@ -38,6 +38,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <wincodec.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <array>
@@ -79,8 +80,6 @@ bool checked_rgba_image_layout(UINT width,
                                UINT& row_stride,
                                size_t& pixel_bytes,
                                std::string& error) {
-    row_stride = 0;
-    pixel_bytes = 0;
     if (width == 0 || height == 0) {
         error = "image dimensions must be nonzero";
         return false;
@@ -106,89 +105,117 @@ struct DecodedRgbaImage {
     std::vector<unsigned char> pixels;
 };
 
-enum class WicDecodeDebugFault {
-    None,
-    GetSizeHresult,
-    Allocation,
-};
+#ifndef NDEBUG
+enum class WicDecodeDebugFault { None, GetSizeHresult, Allocation };
+#endif
 
-bool decode_background_image_rgba(const std::string& path,
-                                  DecodedRgbaImage& decoded,
-                                  std::string& error,
-                                  WicDecodeDebugFault debug_fault =
-                                      WicDecodeDebugFault::None) {
-    IWICImagingFactory* factory = nullptr;
-    IWICBitmapDecoder* decoder = nullptr;
-    IWICBitmapFrameDecode* frame = nullptr;
-    IWICFormatConverter* converter = nullptr;
-    auto release_wic = [&]() noexcept {
-        release_com(converter);
-        release_com(frame);
-        release_com(decoder);
-        release_com(factory);
-    };
-    auto fail = [&](const char* reason) {
-        release_wic();
+bool decode_background_image_rgba(const std::string& path, DecodedRgbaImage& decoded,
+                                  std::string& error
+#ifndef NDEBUG
+                                  , WicDecodeDebugFault debug_fault = WicDecodeDebugFault::None
+#endif
+                                  ) try {
+    using Microsoft::WRL::ComPtr;
+    const auto fail = [&](const char* reason) {
         error = reason;
         return false;
     };
+    ComPtr<IWICImagingFactory> factory;
+    HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                   IID_PPV_ARGS(factory.GetAddressOf()));
+    if (FAILED(hr)) return fail("failed to create the WIC imaging factory");
+    ComPtr<IWICBitmapDecoder> decoder;
+    hr = factory->CreateDecoderFromFilename(
+        utf8_to_wide(path).c_str(), nullptr, GENERIC_READ,
+        WICDecodeMetadataCacheOnLoad, decoder.GetAddressOf());
+    if (FAILED(hr)) return fail("the file cannot be opened or decoded");
+    ComPtr<IWICBitmapFrameDecode> frame;
+    hr = decoder->GetFrame(0, frame.GetAddressOf());
+    if (FAILED(hr)) return fail("the first image frame cannot be decoded");
+    ComPtr<IWICFormatConverter> converter;
+    hr = factory->CreateFormatConverter(converter.GetAddressOf());
+    if (FAILED(hr)) return fail("failed to create the WIC format converter");
+    hr = converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppRGBA,
+                               WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom);
+    if (FAILED(hr)) return fail("the image cannot be converted to RGBA");
 
-    try {
-        HRESULT hr = CoCreateInstance(
-            CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-            IID_PPV_ARGS(&factory));
-        if (FAILED(hr)) return fail("failed to create the WIC imaging factory");
-        hr = factory->CreateDecoderFromFilename(
-            utf8_to_wide(path).c_str(), nullptr, GENERIC_READ,
-            WICDecodeMetadataCacheOnLoad, &decoder);
-        if (FAILED(hr)) return fail("the file cannot be opened or decoded");
-        hr = decoder->GetFrame(0, &frame);
-        if (FAILED(hr)) return fail("the first image frame cannot be decoded");
-        hr = factory->CreateFormatConverter(&converter);
-        if (FAILED(hr)) return fail("failed to create the WIC format converter");
-        hr = converter->Initialize(
-            frame, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone,
-            nullptr, 0.0, WICBitmapPaletteTypeCustom);
-        if (FAILED(hr)) return fail("the image cannot be converted to RGBA");
+    UINT width = 0, height = 0;
+#ifndef NDEBUG
+    if (debug_fault == WicDecodeDebugFault::GetSizeHresult) return fail("failed to read image dimensions");
+#endif
+    hr = converter->GetSize(&width, &height);
+    if (FAILED(hr)) return fail("failed to read image dimensions");
+    UINT row_stride = 0;
+    size_t pixel_bytes = 0;
+    if (!checked_rgba_image_layout(width, height, row_stride, pixel_bytes, error)) return false;
 
-        UINT width = 0;
-        UINT height = 0;
-        hr = debug_fault == WicDecodeDebugFault::GetSizeHresult
-            ? E_FAIL : converter->GetSize(&width, &height);
-        if (FAILED(hr)) return fail("failed to read image dimensions");
-        UINT row_stride = 0;
-        size_t pixel_bytes = 0;
-        if (!checked_rgba_image_layout(
-                width, height, row_stride, pixel_bytes, error)) {
-            release_wic();
-            return false;
+#ifndef NDEBUG
+    if (debug_fault == WicDecodeDebugFault::Allocation) throw std::bad_alloc();
+#endif
+    std::vector<unsigned char> pixels(pixel_bytes);
+    hr = converter->CopyPixels(nullptr, row_stride, static_cast<UINT>(pixel_bytes), pixels.data());
+    if (FAILED(hr)) return fail("failed to copy image pixels");
+    decoded = {width, height, std::move(pixels)};
+    error.clear();
+    return true;
+} catch (const std::bad_alloc&) {
+    error = "memory allocation failed while decoding the image";
+    return false;
+} catch (const std::runtime_error& exception) {
+    error = exception.what();
+    return false;
+} catch (const std::length_error& exception) {
+    error = exception.what();
+    return false;
+}
+
+const char* upload_background_texture(ID3D11Device* device, TextureImage& image,
+                                      double brightness) try {
+    if (!device) return "Direct3D device is unavailable";
+    if (image.srv && image.brightness == brightness) return nullptr;
+    const unsigned char* pixels = image.pixels_rgba.data();
+    std::vector<unsigned char> adjusted;
+    if (brightness != 100.0) {
+        adjusted = image.pixels_rgba;
+        const double mul = brightness / 100.0;
+        for (size_t i = 0; i < adjusted.size(); i += 4) {
+            for (size_t channel = 0; channel < 3; ++channel) {
+                auto& component = adjusted[i + channel];
+                component = static_cast<unsigned char>(std::clamp(component * mul, 0.0, 255.0));
+            }
         }
-
-        if (debug_fault == WicDecodeDebugFault::Allocation) {
-            throw std::bad_alloc();
-        }
-        std::vector<unsigned char> pixels(pixel_bytes);
-        hr = converter->CopyPixels(
-            nullptr, row_stride, static_cast<UINT>(pixel_bytes), pixels.data());
-        if (FAILED(hr)) return fail("failed to copy image pixels");
-        release_wic();
-
-        DecodedRgbaImage next;
-        next.width = width;
-        next.height = height;
-        next.pixels = std::move(pixels);
-        decoded = std::move(next);
-        error.clear();
-        return true;
-    } catch (const std::bad_alloc&) {
-        return fail("memory allocation failed while decoding the image");
-    } catch (const std::exception& exception) {
-        release_wic();
-        error = exception.what();
-        return false;
-    } catch (...) {
-        return fail("an unknown error occurred while decoding the image");
+        pixels = adjusted.data();
     }
+
+    D3D11_TEXTURE2D_DESC desc = {};
+    desc.Width = static_cast<UINT>(image.width);
+    desc.Height = static_cast<UINT>(image.height);
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA sub = {};
+    sub.pSysMem = pixels;
+    sub.SysMemPitch = static_cast<UINT>(image.width) * 4;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+    HRESULT hr = device->CreateTexture2D(&desc, &sub, texture.GetAddressOf());
+    if (FAILED(hr)) return "Direct3D texture creation failed";
+
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> new_srv;
+    D3D11_SHADER_RESOURCE_VIEW_DESC srv_desc = {};
+    srv_desc.Format = desc.Format;
+    srv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    srv_desc.Texture2D.MipLevels = 1;
+    hr = device->CreateShaderResourceView(texture.Get(), &srv_desc, new_srv.GetAddressOf());
+    if (FAILED(hr)) return "Direct3D shader-resource-view creation failed";
+    release_com(image.srv);
+    image.srv = new_srv.Detach();
+    image.brightness = brightness;
+    return nullptr;
+} catch (const std::bad_alloc&) {
+    return "memory allocation failed while adjusting image brightness";
 }
 
 } // namespace
@@ -263,9 +290,133 @@ HeadlessResourceSafetyContractResult run_debug_resource_safety_contract(
     return result;
 }
 
+bool App::debug_background_drag_contract(const std::filesystem::path& directory, std::ostream& out) {
+    bool passed = true;
+    const auto check = [&](const char* name, bool value) {
+        out << "background_" << name << '=' << (value ? "PASS" : "FAIL") << '\n';
+        passed = value && passed;
+    };
+    const ImVec2 origin(15.0f, 29.0f);
+    const ImVec2 size(900.0f, 700.0f);
+    const auto* texture = bg_image_.srv;
+    history_path_ = directory / "history.ini";
+    recent_maps_.clear();
+    creator_message_history_.clear();
+    file_path_ = (directory / "drag-map.txt").u8string();
+    plan_view_.rotation = 0.55;
+    plan_view_.scale = 0.8;
+    plan_view_.cx = 100.0;
+    plan_view_.cy = -50.0;
+    show_background_adjust_ = true;
+    bg_transform_ = {125.0, -65.0, 320.0, 180.0, 32.0};
+    sync_pending_background_values();
+    pending_bg_transform_.x += 11.0;
+    pending_bg_brightness_ = 180.0;
+    auto& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(1280.0f, 900.0f);
+    io.DeltaTime = 1.0f / 60.0f;
+    io.Fonts->Build();
+    const auto frame = [&](ImVec2 pointer, bool hovered = true) {
+        io.AddMousePosEvent(pointer.x, pointer.y);
+        ImGui::NewFrame();
+        const bool consumed = process_background_drag(origin, size, 1.0f, hovered, true);
+        ImGui::EndFrame();
+        return consumed;
+    };
+    const auto mouse_button = [&](bool down, ImVec2 pointer, bool hovered = true) {
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, down);
+        return frame(pointer, hovered);
+    };
+    const auto point = [&](const canvas2d::BackgroundTransform& pose, double x, double y) {
+        const double angle = pose.rotation_deg * 3.14159265358979323846 / 180.0;
+        return plan_view_.world_to_screen(pose.x + x * std::cos(angle) - y * std::sin(angle),
+            pose.y + x * std::sin(angle) + y * std::cos(angle), origin, size);
+    };
+    const auto points_are_close = [](ImVec2 a, ImVec2 b, float tolerance) {
+        return std::hypot(a.x - b.x, a.y - b.y) < tolerance;
+    };
+    const auto history_bytes = [&]() {
+        std::ifstream input(history_path_, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    };
+
+    const auto typed = pending_bg_transform_;
+    const ImVec2 move_start = point(typed, 20.0, 15.0);
+    const ImVec2 move_end = point(typed, 62.0, -3.0);
+    frame(move_start);
+    check("interior_captures_drag", mouse_button(true, move_start) && bg_drag_.has_value());
+    frame(move_end, false);
+    check("move_uses_typed_preview", points_are_close(point(pending_bg_transform_, 0.0, 0.0),
+        point(typed, 42.0, -18.0), 2.0f) && bg_transform_.x == 125.0);
+    check("preview_reuses_texture_without_history", bg_image_.srv == texture && history_bytes().empty());
+    check("release_outside_commits", mouse_button(false, move_end, false) && !bg_drag_ &&
+        bg_transform_ == pending_bg_transform_ && bg_image_.srv == texture &&
+        bg_brightness_ != pending_bg_brightness_ && !history_bytes().empty());
+    const auto moved = bg_transform_;
+    const auto saved_move = history_bytes();
+
+    plan_view_.scale = 1.4;
+    const ImVec2 edge_start = point(moved, moved.width * 0.5, moved.height * 0.15);
+    const ImVec2 edge_end = point(moved, moved.width * 0.5 + 80.0, moved.height * 0.15 + 20.0);
+    frame(edge_start);
+    mouse_button(true, edge_start);
+    frame(edge_end);
+    const auto edge = pending_bg_transform_;
+    check("edge_local_axis_and_anchor", std::abs(edge.width - moved.width - 80.0) < 2.0 &&
+        edge.height == moved.height && points_are_close(point(edge, -edge.width * 0.5, 0.0),
+        point(moved, -moved.width * 0.5, 0.0), 0.02f));
+    io.AddKeyEvent(ImGuiMod_Shift, true);
+    frame(edge_end);
+    const auto scaled = pending_bg_transform_;
+    check("shift_preserves_drag_start_ratio", scaled.height > edge.height &&
+        std::abs(scaled.width / scaled.height - moved.width / moved.height) < 1e-12 &&
+        points_are_close(point(scaled, -scaled.width * 0.5, 0.0),
+                         point(moved, -moved.width * 0.5, 0.0), 0.02f));
+    io.AddKeyEvent(ImGuiKey_Escape, true);
+    const bool escape_consumed = frame(edge_end);
+    io.AddKeyEvent(ImGuiMod_Shift, false);
+    io.AddKeyEvent(ImGuiKey_Escape, false);
+    frame(edge_start);
+    check("escape_restores_and_consumes_release", escape_consumed && mouse_button(false, edge_start) &&
+        !bg_drag_ && pending_bg_transform_ == moved && bg_transform_ == moved && history_bytes() == saved_move);
+
+    const ImVec2 corner_start = point(moved, moved.width * 0.5, moved.height * 0.5);
+    const ImVec2 corner_end = point(moved, moved.width * 0.5 + 35.0, moved.height * 0.5 - 25.0);
+    frame(corner_start);
+    mouse_button(true, corner_start);
+    frame(corner_end);
+    mouse_button(false, corner_end);
+    const auto resized = bg_transform_;
+    check("corner_axes_and_anchor", std::abs(resized.width - moved.width - 35.0) < 2.0 &&
+        std::abs(resized.height - moved.height + 25.0) < 2.0 &&
+        points_are_close(point(resized, -resized.width * 0.5, -resized.height * 0.5),
+        point(moved, -moved.width * 0.5, -moved.height * 0.5), 0.02f));
+
+    const ImVec2 turn_start = point(resized, 0.0, -resized.height * 0.5 - 28.0 / plan_view_.scale);
+    const ImVec2 center = point(resized, 0.0, 0.0);
+    const ImVec2 turn_end(center.x - (turn_start.y - center.y), center.y + (turn_start.x - center.x));
+    frame(turn_start);
+    mouse_button(true, turn_start);
+    frame(turn_end);
+    mouse_button(false, turn_end);
+    const auto rotated = bg_transform_;
+    check("rotation_keeps_center_and_size", std::abs(rotated.rotation_deg - resized.rotation_deg - 90.0) < 2.0 &&
+        rotated.x == resized.x && rotated.y == resized.y &&
+        rotated.width == resized.width && rotated.height == resized.height && bg_image_.srv == texture);
+
+    const HistoryState saved = load_history_state(history_path_);
+    close_background_adjust();
+    clear_background_image();
+    check("history_restores_confirmed_pose", view_2d_.show_background_image && saved.recent_maps.size() == 1 &&
+        apply_background_history(saved.recent_maps.front().background) && bg_transform_ == rotated &&
+        bg_brightness_ == saved.recent_maps.front().background.brightness);
+    return passed;
+}
+
 bool App::debug_background_texture_contract(ID3D11Device* device,
                                              const std::string& image_path,
-                                             std::ostream& out) {
+                                             std::ostream& out,
+                                             bool test_pointer_drag) {
     bool passed = true;
     const auto check = [&](const char* name, bool value) {
         out << "background_" << name << '=' << (value ? "PASS" : "FAIL") << '\n';
@@ -339,16 +490,14 @@ bool App::debug_background_texture_contract(ID3D11Device* device,
         app.sync_pending_background_values();
         app.apply_pending_background_values(false);
         check("unchanged_reuses_texture", app.bg_image_.srv == original.value);
-        app.pending_bg_x_ += 10;
-        app.pending_bg_y_ -= 20;
-        app.pending_bg_width_ *= 2;
-        app.pending_bg_height_ *= 3;
-        app.pending_bg_rotation_deg_ += 30;
+        app.pending_bg_transform_.x += 10;
+        app.pending_bg_transform_.y -= 20;
+        app.pending_bg_transform_.width *= 2;
+        app.pending_bg_transform_.height *= 3;
+        app.pending_bg_transform_.rotation_deg += 30;
         app.apply_pending_background_values(false);
         check("geometry_reuses_texture", app.bg_image_.srv == original.value &&
-            app.bg_x_ == app.pending_bg_x_ && app.bg_y_ == app.pending_bg_y_ &&
-            app.bg_width_ == app.pending_bg_width_ && app.bg_height_ == app.pending_bg_height_ &&
-            app.bg_rotation_deg_ == app.pending_bg_rotation_deg_);
+            app.bg_transform_ == app.pending_bg_transform_);
         app.pending_bg_brightness_ = 200;
         app.apply_pending_background_values(false);
         check("brightness_rebuilds_texture", app.bg_image_.srv != original.value &&
@@ -385,12 +534,19 @@ bool App::debug_background_texture_contract(ID3D11Device* device,
             app.bg_image_.srv != previous.value && app.bg_image_.brightness == 150 &&
             pixel(app.bg_image_.srv) == std::array<unsigned char, 4>{120, 60, 30, 255});
 
+        if (test_pointer_drag) {
+            HeldView drag_texture(app.bg_image_.srv);
+            passed = app.debug_background_drag_contract(fixture.directory, out) && passed;
+        }
+
         // Same pixel data, build and Apply path for before/after measurements.
         app.bg_image_.release();
         app.bg_image_.width = app.bg_image_.height = 1024;
         app.bg_image_.pixels_rgba.assign(size_t{1024} * 1024 * 4, 127);
         app.bg_brightness_ = 100;
-        if (!app.rebuild_background_texture()) throw std::runtime_error("background benchmark upload failed");
+        if (const char* error = upload_background_texture(device, app.bg_image_, app.bg_brightness_)) {
+            throw std::runtime_error(error);
+        }
         app.sync_pending_background_values();
         std::vector<double> samples;
         size_t replacements = 0;
@@ -398,7 +554,7 @@ bool App::debug_background_texture_contract(ID3D11Device* device,
             const auto started = std::chrono::steady_clock::now();
             for (int iteration = 0; iteration < 8; ++iteration) {
                 HeldView before(app.bg_image_.srv);
-                app.pending_bg_x_ += 1;
+                app.pending_bg_transform_.x += 1;
                 app.apply_pending_background_values(false);
                 replacements += app.bg_image_.srv != before.value ? 1 : 0;
             }
@@ -427,7 +583,7 @@ void TextureImage::release() {
 }
 void App::save_history() {
     if (!save_history_state(history_path_, HistoryState{recent_maps_, creator_message_history_})) {
-        KME_ADD_LOG("[WARN] Failed to save history.ini");
+        KME_ADD_LOG(LogSeverity::Warning, "Failed to save history.ini");
     }
 }
 
@@ -468,11 +624,11 @@ BackgroundHistory App::current_background_history() const {
     if (bg_image_.path.empty()) return bg;
     bg.has_image = true;
     bg.image_path = normalized_storage_path(bg_image_.path);
-    bg.x = bg_x_;
-    bg.y = bg_y_;
-    bg.width = bg_width_;
-    bg.height = bg_height_;
-    bg.rotation_deg = bg_rotation_deg_;
+    bg.x = bg_transform_.x;
+    bg.y = bg_transform_.y;
+    bg.width = bg_transform_.width;
+    bg.height = bg_transform_.height;
+    bg.rotation_deg = bg_transform_.rotation_deg;
     bg.brightness = bg_brightness_;
     return bg;
 }
@@ -485,30 +641,33 @@ void App::save_current_background_to_history() {
 }
 
 void App::sync_pending_background_values() {
-    pending_bg_x_ = bg_x_;
-    pending_bg_y_ = bg_y_;
-    pending_bg_width_ = bg_width_;
-    pending_bg_height_ = bg_height_;
-    pending_bg_rotation_deg_ = bg_rotation_deg_;
+    pending_bg_transform_ = bg_transform_;
     pending_bg_brightness_ = bg_brightness_;
 }
 
 void App::apply_pending_background_values(bool save_history_entry) {
-    bg_x_ = pending_bg_x_;
-    bg_y_ = pending_bg_y_;
-    bg_width_ = pending_bg_width_;
-    bg_height_ = pending_bg_height_;
-    bg_rotation_deg_ = pending_bg_rotation_deg_;
-    bg_brightness_ = std::clamp(pending_bg_brightness_, 1.0, 200.0);
-    pending_bg_brightness_ = bg_brightness_;
-    if (!bg_image_.pixels_rgba.empty()) rebuild_background_texture();
+    const double brightness = std::clamp(pending_bg_brightness_, 1.0, 200.0);
+    if (bg_image_.srv) {
+        if (const char* error = upload_background_texture(device_, bg_image_, brightness)) {
+            KME_ADD_LOG(LogSeverity::Error, "Failed to adjust background image: " + bg_image_.path + ": " + error);
+            return;
+        }
+    }
+    bg_transform_ = pending_bg_transform_;
+    pending_bg_brightness_ = bg_brightness_ = brightness;
     if (save_history_entry) save_current_background_to_history();
 }
 
-void App::clear_background_image() {
-    bg_image_.release();
-    bg_show_ = false;
+void App::close_background_adjust() {
+    cancel_background_drag();
+    show_background_adjust_ = false;
+    focus_background_adjust_next_ = false;
     sync_pending_background_values();
+}
+
+void App::clear_background_image() {
+    close_background_adjust();
+    bg_image_.release();
 }
 
 bool App::apply_background_history(const BackgroundHistory& background) {
@@ -521,144 +680,53 @@ bool App::apply_background_history(const BackgroundHistory& background) {
     bool exists = std::filesystem::exists(std::filesystem::path(utf8_to_wide(background.image_path)), ec);
     if (ec || !exists) {
         clear_background_image();
-        std::string message = "[WARN] Background image not found: " + background.image_path;
-        KME_ADD_LOG(message);
-        std::cerr << message << std::endl;
+        std::string message = "Background image not found: " + background.image_path;
+        KME_ADD_LOG(LogSeverity::Warning, message);
+        std::cerr << "[WARN] " << message << std::endl;
         return false;
     }
 
-    bg_x_ = background.x;
-    bg_y_ = background.y;
-    bg_width_ = background.width;
-    bg_height_ = background.height;
-    bg_rotation_deg_ = background.rotation_deg;
+    bg_transform_ = {background.x, background.y, background.width,
+                     background.height, background.rotation_deg};
     bg_brightness_ = std::clamp(background.brightness, 1.0, 200.0);
-    bg_show_ = settings_.view_2d.show_background_image;
     if (!load_background_image(background.image_path, false)) {
-        bg_show_ = false;
         sync_pending_background_values();
         return false;
     }
-    if (bg_width_ <= 0.0) bg_width_ = static_cast<double>(bg_image_.width);
-    if (bg_height_ <= 0.0) bg_height_ = static_cast<double>(bg_image_.height);
+    if (bg_transform_.width <= 0.0) bg_transform_.width = static_cast<double>(bg_image_.width);
+    if (bg_transform_.height <= 0.0) bg_transform_.height = static_cast<double>(bg_image_.height);
     sync_pending_background_values();
     return true;
 }
 
 bool App::load_background_image(const std::string& path, bool reset_parameters) {
+    cancel_background_drag();
     bg_image_.release();
-    auto fail = [&](const std::string& reason) {
-        bg_image_.release();
+    const auto fail = [&](const std::string& reason) {
         const std::string message =
-            "[ERROR] Failed to load background image: " + path + ": " + reason;
-        KME_ADD_LOG(message);
-        std::cerr << message << std::endl;
+            "Failed to load background image: " + path + ": " + reason;
+        KME_ADD_LOG(LogSeverity::Error, message);
+        std::cerr << "[ERROR] " << message << std::endl;
         return false;
     };
 
-    try {
-        DecodedRgbaImage decoded;
-        std::string decode_error;
-        if (!decode_background_image_rgba(path, decoded, decode_error)) {
-            return fail(decode_error);
-        }
+    DecodedRgbaImage decoded;
+    std::string decode_error;
+    if (!decode_background_image_rgba(path, decoded, decode_error)) return fail(decode_error);
 
-        bg_image_.path = path;
-        bg_image_.width = static_cast<int>(decoded.width);
-        bg_image_.height = static_cast<int>(decoded.height);
-        bg_image_.pixels_rgba = std::move(decoded.pixels);
-        if (reset_parameters) {
-            bg_width_ = static_cast<double>(decoded.width);
-            bg_height_ = static_cast<double>(decoded.height);
-            bg_brightness_ = 100.0;
-        }
-        if (!rebuild_background_texture()) {
-            bg_image_.release();
-            return false;
-        }
-        return true;
-    } catch (const std::exception& error) {
-        return fail(error.what());
-    } catch (...) {
-        return fail("an unknown error occurred while decoding the image");
+    bg_image_.path = path;
+    bg_image_.width = static_cast<int>(decoded.width);
+    bg_image_.height = static_cast<int>(decoded.height);
+    bg_image_.pixels_rgba = std::move(decoded.pixels);
+    const double brightness = reset_parameters ? 100.0 : bg_brightness_;
+    if (const char* error = upload_background_texture(device_, bg_image_, brightness)) {
+        bg_image_.release();
+        return fail(error);
     }
-}
-
-bool App::rebuild_background_texture() {
-    if (!device_ || bg_image_.pixels_rgba.empty()) return false;
-    UINT row_stride = 0;
-    size_t pixel_bytes = 0;
-    std::string layout_error;
-    if (bg_image_.width <= 0 || bg_image_.height <= 0 ||
-        !checked_rgba_image_layout(
-            static_cast<UINT>(bg_image_.width),
-            static_cast<UINT>(bg_image_.height),
-            row_stride, pixel_bytes, layout_error) ||
-        pixel_bytes != bg_image_.pixels_rgba.size()) {
-        KME_ADD_LOG("[ERROR] Failed to rebuild background image texture: " +
-                (layout_error.empty() ? std::string("pixel buffer size is inconsistent")
-                                      : layout_error));
-        return false;
+    if (reset_parameters) {
+        bg_transform_.width = decoded.width;
+        bg_transform_.height = decoded.height;
+        bg_brightness_ = brightness;
     }
-
-    const double brightness = std::clamp(bg_brightness_, 1.0, 200.0);
-    if (bg_image_.srv && bg_image_.brightness == brightness) return true;
-
-    try {
-        std::vector<unsigned char> adjusted = bg_image_.pixels_rgba;
-        const double mul = brightness / 100.0;
-        for (size_t i = 0; i + 3 < adjusted.size(); i += 4) {
-            adjusted[i + 0] = static_cast<unsigned char>(
-                std::clamp(adjusted[i + 0] * mul, 0.0, 255.0));
-            adjusted[i + 1] = static_cast<unsigned char>(
-                std::clamp(adjusted[i + 1] * mul, 0.0, 255.0));
-            adjusted[i + 2] = static_cast<unsigned char>(
-                std::clamp(adjusted[i + 2] * mul, 0.0, 255.0));
-        }
-
-        D3D11_TEXTURE2D_DESC desc = {};
-        desc.Width = static_cast<UINT>(bg_image_.width);
-        desc.Height = static_cast<UINT>(bg_image_.height);
-        desc.MipLevels = 1;
-        desc.ArraySize = 1;
-        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        desc.SampleDesc.Count = 1;
-        desc.Usage = D3D11_USAGE_DEFAULT;
-        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        D3D11_SUBRESOURCE_DATA sub = {};
-        sub.pSysMem = adjusted.data();
-        sub.SysMemPitch = row_stride;
-        ID3D11Texture2D* texture = nullptr;
-        HRESULT hr = device_->CreateTexture2D(&desc, &sub, &texture);
-        if (FAILED(hr)) {
-            KME_ADD_LOG("[ERROR] Failed to rebuild background image texture: "
-                    "Direct3D texture creation failed");
-            return false;
-        }
-
-        ID3D11ShaderResourceView* new_srv = nullptr;
-        D3D11_SHADER_RESOURCE_VIEW_DESC srv_desc = {};
-        srv_desc.Format = desc.Format;
-        srv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-        srv_desc.Texture2D.MipLevels = 1;
-        hr = device_->CreateShaderResourceView(texture, &srv_desc, &new_srv);
-        texture->Release();
-        if (FAILED(hr)) {
-            release_com(new_srv);
-            KME_ADD_LOG("[ERROR] Failed to rebuild background image texture: "
-                    "Direct3D shader-resource-view creation failed");
-            return false;
-        }
-        release_com(bg_image_.srv);
-        bg_image_.srv = new_srv;
-        bg_image_.brightness = brightness;
-        return true;
-    } catch (const std::exception& error) {
-        KME_ADD_LOG("[ERROR] Failed to rebuild background image texture: " +
-                std::string(error.what()));
-        return false;
-    } catch (...) {
-        KME_ADD_LOG("[ERROR] Failed to rebuild background image texture: unknown error");
-        return false;
-    }
+    return true;
 }

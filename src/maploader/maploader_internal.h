@@ -12,8 +12,10 @@
 #include "operation_timing.h"
 
 #include "maploader.h"
+#include "own_track_transition_linkage.h"
 
 #include "diagnostics.h"
+#include "maploader_tasks.h"
 #include "text_decoder.h"
 
 #include <algorithm>
@@ -43,63 +45,20 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
-#include <thread>
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
 #include <windows.h>
-#endif
 
 namespace kme::maploader::detail {
-
-#if !defined(_WIN32)
-constexpr unsigned int CP_UTF8 = 65001;
-#endif
 
 using SteadyClock = std::chrono::steady_clock;
 
 constexpr double k_inf = std::numeric_limits<double>::infinity();
 constexpr double k_pi = 3.141592653589793238462643383279502884;
-inline constexpr size_t k_max_parallel_maploader_tasks = 32;
-
-bool try_acquire_maploader_task_slot() noexcept;
-void release_maploader_task_slot() noexcept;
-
-template <typename Function>
-auto launch_bounded_maploader_task(Function&& function)
-    -> std::future<std::invoke_result_t<std::decay_t<Function>&>> {
-    using Task = std::decay_t<Function>;
-    using Result = std::invoke_result_t<Task&>;
-    auto task = std::make_shared<Task>(std::forward<Function>(function));
-    auto deferred = [task]() mutable -> Result {
-        return (*task)();
-    };
-    if (!try_acquire_maploader_task_slot()) {
-        return std::async(std::launch::deferred, std::move(deferred));
-    }
-
-    try {
-        return std::async(std::launch::async, [task]() mutable -> Result {
-            struct SlotRelease {
-                ~SlotRelease() { release_maploader_task_slot(); }
-            } slot_release;
-            return (*task)();
-        });
-    } catch (const std::system_error&) {
-        release_maploader_task_slot();
-        return std::async(std::launch::deferred, std::move(deferred));
-    } catch (...) {
-        release_maploader_task_slot();
-        throw;
-    }
-}
 
 struct LoadTiming {
     double read_decode_seconds = 0.0;
@@ -135,8 +94,12 @@ private:
 };
 
 std::string ascii_lower(std::string s);
+std::string_view trim_field_view(std::string_view field);
 std::string trim_field_copy(const std::string& s);
 bool parse_finite_number(const std::string& text, double& value);
+std::string_view other_track_parameter_digits(std::string_view field);
+std::string format_c_decimal(double value, int significant_digits);
+std::string format_stream_decimal(double value, int significant_digits);
 std::string canonical_number(double value);
 std::uint64_t stable_hash64(const std::string& text);
 std::string hex64(std::uint64_t value);
@@ -179,15 +142,6 @@ struct SourceTextOverride {
 using SourceTextOverrides = std::map<std::string, SourceTextOverride>;
 
 std::string detect_newline(const std::string& text);
-LoadedText make_loaded_header_text(const std::filesystem::path& path,
-                                   std::string text,
-                                   std::string encoding,
-                                   std::string newline,
-                                   std::string source_hash,
-                                   size_t byte_length,
-                                   const std::string& head_str,
-                                   double min_version,
-                                   bool collect_source_metadata);
 LoadedText load_header_text(const std::filesystem::path& path,
                             const std::string& head_str,
                             double min_version,
@@ -195,7 +149,6 @@ LoadedText load_header_text(const std::filesystem::path& path,
                             bool collect_source_metadata = true,
                             std::string* full_text = nullptr,
                             bool* utf8_bom = nullptr);
-std::filesystem::path join_path(const std::filesystem::path& root, const std::string& file);
 
 /* Shared source-backed transaction primitive used by map and Scenario
    writeback. It verifies expected_hash immediately before replacement and
@@ -230,22 +183,64 @@ struct Value {
 using VariableEnvironment = std::unordered_map<std::string, Value>;
 using VariableEnvironmentSnapshot = std::shared_ptr<const VariableEnvironment>;
 
-double as_number(const Value& value, double fallback = 0.0);
+double as_number(const Value& value);
 std::string as_text(const Value& value);
 std::string truncated_integer_or_number_text(double value);
 std::string key_text(const Value& value);
 std::string track_key_display_text(const Value& value);
 Value track_key_from_display_text(const std::string& text);
-Value pretrain_time_from_edit_text(const std::string& text);
+Value time_from_edit_text(const std::string& text, const char* field_name,
+                         bool pad_single_digit_hour = false);
 const Value& arg_or_null(const std::vector<Value>& values, size_t index = 0);
 inline bool csv_comment_starts_at(std::string_view text, size_t index) {
     return index < text.size() && (text[index] == '#' ||
         (text[index] == '/' && index + 1 < text.size() && text[index + 1] == '/'));
 }
-std::vector<std::string> parse_comma_separated_fields(const std::string& line, bool stop_on_inline_comment);
+template<class ReadByte, class EndField>
+size_t scan_csv_fields(std::string_view line, bool stop_on_comment,
+                       ReadByte&& read_byte, EndField&& end_field) {
+    bool quoted = false;
+    size_t start = 0;
+    size_t i = 0;
+    for (; i < line.size(); ++i) {
+        const char ch = line[i];
+        if (ch == '"') {
+            if (quoted && i + 1 < line.size() && line[i + 1] == '"') {
+                read_byte(ch);
+                ++i;
+            } else {
+                quoted = !quoted;
+            }
+        } else if (!quoted && ch == ',') {
+            end_field(line.substr(start, i - start));
+            start = i + 1;
+        } else if (!quoted && stop_on_comment && csv_comment_starts_at(line, i)) {
+            break;
+        } else {
+            read_byte(ch);
+        }
+    }
+    end_field(line.substr(start, i - start));
+    return i;
+}
+
+struct ResourceListLine {
+    std::vector<std::string> fields;
+    std::string comment;
+};
+ResourceListLine parse_resource_list_line(std::string_view line);
+std::string replace_resource_list_comment(std::string_view line,
+                                          size_t comment_start,
+                                          std::string_view content);
+size_t ini_comment_begin(std::string_view line);
 std::string strip_ini_comment_copy(const std::string& line);
 std::string trim_matching_quotes(std::string text);
-int parse_sound_buffer_count(const std::string& text);
+enum class SoundBufferCountKind { Omitted, Valid, Invalid };
+struct SoundBufferCount {
+    SoundBufferCountKind kind;
+    int value;
+};
+SoundBufferCount parse_sound_buffer_count(const std::string& text);
 
 constexpr size_t k_no_source_ref = std::numeric_limits<size_t>::max();
 inline constexpr const char* k_root_include_invocation_key = "root";
@@ -317,6 +312,22 @@ enum class ResourceListLoadKind {
     Sound3D,
 };
 
+struct ResourceListHeader {
+    const char* prefix;
+    double minimum_version;
+};
+
+inline const ResourceListHeader& resource_list_header(ResourceListLoadKind kind) {
+    static constexpr ResourceListHeader headers[] = {
+        {"BveTs Station List ", 0.04},
+        {"BveTs Structure List ", 1.0},
+        {"BveTs Signal Aspects List ", 2.0},
+        {"BveTs Sound List ", 2.0},
+        {"BveTs Sound List ", 2.0},
+    };
+    return headers[static_cast<size_t>(kind)];
+}
+
 struct VariableAssignment {
     std::string normalized_name;
     std::string source_name;
@@ -356,15 +367,7 @@ struct DeferredKeyReference {
     MapDiagnostic source;
 };
 
-enum class TransitionEventKind {
-    CurveBeginTransition,
-    CurveBegin,
-    CurveBeginCircular,
-    CurveEnd,
-    GradientBeginTransition,
-    GradientBegin,
-    GradientEnd,
-};
+using TransitionEventKind = own_track_transition_linkage::EventKind;
 
 struct TransitionEvent {
     TransitionEventKind kind = TransitionEventKind::CurveBeginTransition;
@@ -434,6 +437,7 @@ struct StructureModel {
     std::string file_path;
     size_t source_file_index = k_no_source_ref;
     EditSourceRef edit_ref;
+    std::string comment;
 };
 
 struct SoundListEntry {
@@ -443,6 +447,7 @@ struct SoundListEntry {
     bool is_3d = false;
     size_t source_file_index = k_no_source_ref;
     EditSourceRef edit_ref;
+    std::string comment;
 };
 
 struct OtherTrainDefinition {
@@ -522,18 +527,16 @@ struct SectionSpeedLimit {
     EditSourceRef edit_ref;
 };
 
-struct SignalAspect {
-    std::string signal_aspect_key;
-    std::vector<std::string> structure_keys;
-    size_t main_structure_key_count = 0;
-    EditSourceRef edit_ref;
-};
-
 struct SignalAspectSourceValues {
     std::string signal_aspect_key;
     std::vector<std::string> structure_keys;
     size_t main_structure_key_count = 0;
-    size_t glare_row_count = 0;
+    std::string comment;
+    std::vector<std::string> glare_comments;
+};
+
+struct SignalAspect : SignalAspectSourceValues {
+    EditSourceRef edit_ref;
 };
 
 struct SignalPut {
@@ -767,6 +770,7 @@ struct StationListEntry {
     std::array<std::string, 13> fields{};
     int order = 0;
     EditSourceRef edit_ref;
+    std::string comment;
 };
 
 inline constexpr std::array<const char*, 13> k_station_list_field_names = {
@@ -842,13 +846,7 @@ inline std::string normalized_resource_list_edit_value(const std::string& input,
 inline std::string normalized_sound_buffer_count_edit_value(const std::string& input) {
     const std::string value =
         normalized_resource_list_edit_value(input, "bufferCount");
-    if (value.empty()) return {};
-
-    char* end = nullptr;
-    errno = 0;
-    const long parsed = std::strtol(value.c_str(), &end, 10);
-    if (end == value.c_str() || !end || *end != '\0' || errno == ERANGE ||
-        parsed < 1 || parsed > std::numeric_limits<int>::max()) {
+    if (parse_sound_buffer_count(value).kind == SoundBufferCountKind::Invalid) {
         throw std::runtime_error(
             "bufferCount must be empty or a positive integer");
     }
@@ -966,6 +964,18 @@ struct SourceContextEnvironment {
     double exit_distance = 0.0;
 };
 
+struct MapContext;
+struct EditableTarget;
+
+struct EditableTargetLocation {
+    const char* row_kind;
+    size_t storage_index;
+    size_t row_index;
+    EditableTarget (*restore)(const MapContext&, const EditableTargetLocation&);
+};
+
+using EditableTargetIndex = std::unordered_map<std::string, EditableTargetLocation>;
+
 struct MapContext {
     std::filesystem::path rootpath;
     std::string rootpath_utf8;
@@ -1052,7 +1062,6 @@ struct MapContext {
     std::array<double, 3> cp_arbdistribution{0.0, 0.0, 0.0};
     std::array<double, 3> cp_arbdistribution_default{0.0, 0.0, 0.0};
     std::array<double, 2> cp_defaultrange{0.0, 0.0};
-    bool has_cp_arbdistribution = false;
     bool cp_arbdistribution_explicit = false;
     std::unique_ptr<MapSnapshotStorage> map_snapshot;
     std::unique_ptr<SceneGeometrySnapshotStorage> scene_snapshot;
@@ -1079,6 +1088,7 @@ struct MapContext {
     std::unordered_map<std::string, std::string> disk_native_element_edit_id_to_stable;
     std::unordered_map<std::string, std::string> disk_source_hashes_for_stable_ids;
     mutable std::unordered_map<std::string, std::string> element_edit_id_cache;
+    std::unique_ptr<EditableTargetIndex> editable_target_index;
     std::vector<ParsedStatement> parsed_statements;
     std::vector<MapDiagnostic> diagnostics;
     std::vector<DeferredKeyReference> deferred_key_references;
@@ -1109,7 +1119,6 @@ std::string normalized_source_key(std::string path);
 size_t find_source_file_index(const MapContext& ctx, const std::string& file_path);
 std::string current_source_text(const MapContext& ctx, const std::string& file_path);
 size_t register_source_file_index(MapContext& ctx, const LoadedText& loaded);
-void register_source_file(MapContext& ctx, const LoadedText& loaded);
 std::string include_stack_key(const std::vector<std::string>& stack);
 size_t intern_include_stack(MapContext& ctx, const std::vector<std::string>& stack);
 std::string make_include_invocation_key(const std::string& parent_key,
@@ -1123,6 +1132,7 @@ const std::string& source_file_path(const MapContext& ctx, const SourceSpan& spa
 const std::string& source_file_key(const MapContext& ctx, const SourceSpan& span);
 const std::vector<std::string>& source_include_stack(const MapContext& ctx, const SourceSpan& span);
 const std::string& source_include_invocation_key(const MapContext& ctx, const SourceSpan& span);
+std::vector<bool> include_subtree_mask(const MapContext& ctx, const std::vector<size_t>& statement_indices);
 int utf8_column_count(const std::string& text, size_t begin, size_t end);
 std::pair<int, int> line_column_for_body_pos(const LoadedText& loaded, size_t body_pos);
 SourceSpan make_source_span(MapContext& ctx,
@@ -1175,15 +1185,6 @@ std::vector<size_t> merge_source_file_records(MapContext& dest, const MapContext
 std::vector<size_t> merge_include_stacks(MapContext& dest, const MapContext& child);
 std::vector<size_t> merge_include_invocation_keys(MapContext& dest, const MapContext& child);
 void offset_edit_ref(EditSourceRef& ref, size_t statement_index_base);
-template <typename Row>
-void offset_row_edit_ref(Row& row, size_t statement_index_base) {
-    offset_edit_ref(row.edit_ref, statement_index_base);
-}
-
-template <typename Rows>
-void offset_row_edit_refs(Rows& rows, size_t statement_index_base) {
-    for (auto& row : rows) offset_row_edit_ref(row, statement_index_base);
-}
 
 template <typename Fn>
 void for_each_loaded_body_line(const LoadedText& loaded, Fn&& fn) {
@@ -1222,6 +1223,8 @@ std::string signal_aspect_structure_key_field_name(size_t zero_based_index);
 bool parse_signal_aspect_structure_key_field_name(
     const std::string& field_name,
     size_t& zero_based_index);
+std::string glare_comment_field_name(size_t zero_based_index);
+bool parse_glare_comment_field_name(const std::string& field_name, size_t& zero_based_index);
 struct MapEditChange;
 std::string build_signal_aspect_statement(
     const MapEditChange& change,
@@ -1238,22 +1241,16 @@ void log_load_timing(const MapContext& ctx);
 void add_controlpoint(MapContext& ctx, double value);
 bool set_distance(MapContext& ctx, double value);
 void put_own(MapContext& ctx, const std::string& key, const Value& value, const std::string& flag = "");
-void ensure_othertrack(MapContext& ctx, const std::string& key);
+std::vector<OtherTrackEvent>& ensure_othertrack(MapContext& ctx, const std::string& key);
 void put_other(MapContext& ctx, const Value& track_key, const std::string& element_key,
                const Value& value, const std::string& flag = "");
 
 void relocate(MapContext& ctx);
 size_t validate_control_point_distribution(double start, double end, double step);
 void generate_geometry(MapContext& ctx, double unitdist,
-                       bool has_arb, double arb_start, double arb_end, double arb_step,
-                       const std::vector<double>* extra_controlpoints = nullptr,
-                       bool generate_auxiliary_buffers = true);
-std::vector<double> build_scene_adaptive_controlpoints(const MapContext& ctx,
-                                                       const Matrix& baseline,
-                                                       double min_step,
-                                                       double max_step,
-                                                       double max_angle_degrees,
-                                                       double max_chord_error);
+                       bool has_arb, double arb_start, double arb_end, double arb_step);
+void generate_scene_geometry(MapContext& ctx, double unitdist, double min_step, double max_step,
+                             double max_angle_degrees, double max_chord_error);
 
 const KvMapSnapshot& build_map_snapshot(MapContext& ctx);
 const KvSceneGeometrySnapshot& build_scene_geometry_snapshot(MapContext& ctx);
@@ -1263,14 +1260,66 @@ void invalidate_scene_geometry_snapshot(MapContext& ctx, bool scene_changed);
 std::string statement_edit_id(MapContext& ctx, ParsedStatement& statement);
 std::string native_element_edit_id(const MapContext& ctx, const EditSourceRef& ref,
                                    const std::string& row_kind);
+inline const ParsedStatement* edit_source_statement(const MapContext& ctx, const EditSourceRef& ref) {
+    return ref.valid() ? &ctx.parsed_statements[ref.statement_index] : nullptr;
+}
 std::string element_edit_id(const MapContext& ctx, const EditSourceRef& ref,
                             const std::string& row_kind);
+std::string element_edit_id(const MapContext& ctx, const EditSourceRef& ref,
+                            const ParsedStatement& statement, const std::string& row_kind);
 
 // Returns station-list entries in the canonical parse-order used by the
 // snapshot builder. The same ordering must be used by edit-target lookup and
 // committed-row population so that station.list row indices stay stable
 // across map snapshots, edit reports, and the GUI table cache.
 std::vector<const StationListEntry*> ordered_station_list_entries(const MapContext& ctx);
+
+template<class Visit>
+void visit_edit_row_families(const MapContext& ctx,
+                             const std::vector<const StationListEntry*>& station_entries,
+                             Visit&& visit) {
+    visit("own_track", ctx.own_track);
+    visit("curve", ctx.curves);
+    visit("gradient", ctx.gradients);
+    visit("otherTrack.change", ctx.other_track_changes);
+    visit("station.put", ctx.station_puts);
+    visit("station.list", station_entries);
+    visit("structure.load", ctx.structure_loads);
+    visit("structure.put", ctx.structure_puts);
+    visit("structure.between", ctx.structure_betweens);
+    visit("structure.model", ctx.structure_models);
+    visit("otherTrain.definition", ctx.other_trains);
+    visit("otherTrain.structureKey", ctx.other_train_structure_keys);
+    visit("otherTrain.sound3DKey", ctx.other_train_sound_3d_keys);
+    visit("otherTrain.enable", ctx.other_train_enables);
+    visit("otherTrain.stop", ctx.other_train_stops);
+    visit("section.begin", ctx.section_begins);
+    visit("section.speedLimit", ctx.section_speed_limits);
+    visit("signal.aspect", ctx.signal_aspects);
+    visit("signal.put", ctx.signal_puts);
+    visit("beacon.put", ctx.beacons);
+    visit("preTrain.pass", ctx.pretrains);
+    visit("sound.list", ctx.sound_list);
+    visit("mapSound.play", ctx.map_sounds);
+    visit("mapSound3D.put", ctx.map_sound_3d);
+    visit("rollingNoise.change", ctx.rolling_noises);
+    visit("flangeNoise.change", ctx.flange_noises);
+    visit("jointNoise.play", ctx.joint_noises);
+    visit("repeater", ctx.repeaters);
+    visit("irregularity.change", ctx.irregularities);
+    visit("background.change", ctx.backgrounds);
+    visit("adhesion.change", ctx.adhesions);
+    visit("cabIlluminance.change", ctx.cab_illuminance);
+    visit("fog.change", ctx.fogs);
+    visit("light.ambient", ctx.light_ambient);
+    visit("creator.message", ctx.creator_messages);
+    visit("light.diffuse", ctx.light_diffuse);
+    visit("light.direction", ctx.light_direction);
+    visit("legacyFog.change", ctx.legacy_fogs);
+    visit("drawDistance.change", ctx.draw_distances);
+    visit("speedlimit", ctx.speedlimits);
+}
+
 struct MapEditChange {
     std::string change_id;
     std::string edit_id;
@@ -1316,20 +1365,21 @@ inline bool is_repeater_edit_field(const std::string& field) {
            is_repeater_structure_key_edit_field(field);
 }
 
+bool parse_edit_decimal_index(std::string_view text, size_t& value);
+
+inline constexpr size_t k_section_repeater_index_limit =
+    (std::numeric_limits<size_t>::max() - 9) / 10 * 10 + 9;
+
 inline size_t repeater_structure_key_index(const std::string& field) {
     constexpr size_t k_prefix_size = 14;
     if (field.size() <= k_prefix_size ||
         field.compare(0, k_prefix_size, "structureKeys.") != 0) {
         throw std::runtime_error("invalid Repeater structure key field: " + field);
     }
-    size_t result = 0;
-    for (size_t pos = k_prefix_size; pos < field.size(); ++pos) {
-        const unsigned char ch = static_cast<unsigned char>(field[pos]);
-        if (!std::isdigit(ch) ||
-            result > (std::numeric_limits<size_t>::max() - 9) / 10) {
-            throw std::runtime_error("invalid Repeater structure key field: " + field);
-        }
-        result = result * 10 + static_cast<size_t>(ch - '0');
+    size_t result;
+    if (!parse_edit_decimal_index(std::string_view(field).substr(k_prefix_size), result) ||
+        result > k_section_repeater_index_limit) {
+        throw std::runtime_error("invalid Repeater structure key field: " + field);
     }
     return result;
 }
@@ -1355,14 +1405,9 @@ inline RepeaterStructureKeyEdit parse_repeater_structure_key_edit(
     if (count_text.empty()) {
         throw std::runtime_error("Repeater structureKeys.count is empty");
     }
-    size_t count = 0;
-    for (char raw : count_text) {
-        const unsigned char ch = static_cast<unsigned char>(raw);
-        if (!std::isdigit(ch) ||
-            count > (std::numeric_limits<size_t>::max() - 9) / 10) {
-            throw std::runtime_error("invalid Repeater structureKeys.count: " + count_text);
-        }
-        count = count * 10 + static_cast<size_t>(ch - '0');
+    size_t count;
+    if (!parse_edit_decimal_index(count_text, count) || count > k_section_repeater_index_limit) {
+        throw std::runtime_error("invalid Repeater structureKeys.count: " + count_text);
     }
     if (count == 0) {
         throw std::runtime_error("Repeater requires at least one structure key");
@@ -1441,14 +1486,10 @@ inline size_t section_values_index(const std::string& field) {
         field.compare(0, k_prefix_size, "values.") != 0) {
         throw std::runtime_error("invalid Section values field: " + field);
     }
-    size_t result = 0;
-    for (size_t pos = k_prefix_size; pos < field.size(); ++pos) {
-        const unsigned char ch = static_cast<unsigned char>(field[pos]);
-        if (!std::isdigit(ch) ||
-            result > (std::numeric_limits<size_t>::max() - 9) / 10) {
-            throw std::runtime_error("invalid Section values field: " + field);
-        }
-        result = result * 10 + static_cast<size_t>(ch - '0');
+    size_t result;
+    if (!parse_edit_decimal_index(std::string_view(field).substr(k_prefix_size), result) ||
+        result > k_section_repeater_index_limit) {
+        throw std::runtime_error("invalid Section values field: " + field);
     }
     return result;
 }
@@ -1493,14 +1534,9 @@ inline SectionValuesEdit parse_section_values_edit(const MapEditChange& change) 
     if (count_text.empty()) {
         throw std::runtime_error("Section values.count is empty");
     }
-    size_t count = 0;
-    for (char raw : count_text) {
-        const unsigned char ch = static_cast<unsigned char>(raw);
-        if (!std::isdigit(ch) ||
-            count > (std::numeric_limits<size_t>::max() - 9) / 10) {
-            throw std::runtime_error("invalid Section values.count: " + count_text);
-        }
-        count = count * 10 + static_cast<size_t>(ch - '0');
+    size_t count;
+    if (!parse_edit_decimal_index(count_text, count) || count > k_section_repeater_index_limit) {
+        throw std::runtime_error("invalid Section values.count: " + count_text);
     }
     if (count == 0) {
         throw std::runtime_error("Section requires at least one parameter");
@@ -1551,8 +1587,6 @@ struct SemanticMapSnapshot {
 };
 
 SemanticMapSnapshot build_semantic_map_snapshot(MapContext& ctx);
-void validate_insert_change(const MapEditChange& change,
-                            RepeaterStructureKeyEdit* repeater_keys = nullptr);
 std::string build_insert_statement(const MapEditChange& change,
                                    std::string_view inserted_newline = "\n");
 std::string insert_method_or_default(const MapEditChange& change,
@@ -1669,17 +1703,16 @@ struct MapEditReport {
     }
 };
 
+const char* editable_row_semantic_container(std::string_view kind);
 std::vector<MapEditChange> copy_edit_batch(const KvEditBatch& batch);
 const KvEditTargetSnapshot& build_edit_target_snapshot(MapContext& ctx,
                                                        const std::string& edit_id);
-MapEditReport build_edit_report(MapContext& ctx,
-                                const std::vector<MapEditChange>& changes,
-                                bool write_files);
 MapEditReport plan_staged_edit_batch(MapContext& ctx,
                                      const std::vector<MapEditChange>& changes);
 void finalize_direct_disk_apply(MapContext& ctx, MapEditReport& report);
-const KvEditReportSnapshot& build_edit_report_snapshot(MapContext& ctx,
-                                                       const MapEditReport& report);
+const KvEditReportSnapshot& build_edit_report_snapshot(
+    std::unique_ptr<EditReportSnapshotStorage>& owner, std::uint64_t& revision,
+    const MapEditReport& report);
 void apply_patched_files_to_overrides(SourceTextOverrides& overrides,
                                       const MapEditReport& report);
 void reparse_context_with_overrides(MapContext& ctx,

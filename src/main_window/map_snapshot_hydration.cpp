@@ -73,18 +73,35 @@
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
-template <typename Snapshot>
-std::string typed_snapshot_string(const Snapshot& snapshot, KvStringRef ref) {
-    if (!snapshot.string_data || ref.offset > snapshot.string_size ||
-        ref.length > snapshot.string_size - ref.offset) {
-        return {};
+template <typename T>
+const T* snapshot_span(const T* storage, std::uint64_t size, KvSpan span,
+                       const char* error) {
+    constexpr auto max_elements = static_cast<std::uint64_t>(
+        std::numeric_limits<std::ptrdiff_t>::max()) / sizeof(T);
+    if (size > max_elements || span.offset > size ||
+        span.count > size - span.offset || (span.count != 0 && !storage)) {
+        throw std::runtime_error(error);
     }
-    return std::string(snapshot.string_data + static_cast<size_t>(ref.offset),
-                       static_cast<size_t>(ref.length));
+    return span.count ? storage + span.offset : nullptr;
 }
 
-bool typed_snapshot_span_valid(KvSpan span, std::uint64_t size) {
-    return span.offset <= size && span.count <= size - span.offset;
+std::optional<std::string_view> snapshot_string_view(
+    const char* data, std::uint64_t size, KvStringRef reference) {
+    constexpr auto max_size = static_cast<std::uint64_t>(
+        std::numeric_limits<std::ptrdiff_t>::max());
+    if (size > max_size || reference.offset > size ||
+        reference.length > size - reference.offset || (reference.length && !data)) {
+        return std::nullopt;
+    }
+    if (!reference.length) return std::string_view("");
+    return std::string_view(data + reference.offset, static_cast<size_t>(reference.length));
+}
+
+template <typename Snapshot>
+std::string typed_snapshot_string(const Snapshot& snapshot, KvStringRef ref) {
+    const auto text = snapshot_string_view(snapshot.string_data, snapshot.string_size, ref);
+    if (!text) throw std::runtime_error("typed snapshot has an invalid string reference");
+    return std::string(*text);
 }
 
 std::optional<InspectorTargetMetadata> resolve_inspector_target_metadata(
@@ -147,7 +164,10 @@ Matrix copy_buffer(KvDoubleBuffer buffer) {
     Matrix m;
     m.rows = buffer.rows;
     m.cols = buffer.cols;
-    if (buffer.data && buffer.rows > 0 && buffer.cols > 0) {
+    if (buffer.rows != 0 && buffer.cols != 0) {
+        if (!buffer.data || buffer.rows > m.data.max_size() / buffer.cols) {
+            throw std::runtime_error("typed snapshot has an invalid matrix buffer");
+        }
         m.data.assign(buffer.data, buffer.data + buffer.rows * buffer.cols);
     }
     return m;
@@ -166,10 +186,6 @@ ImVec4 other_track_palette_color(size_t index) {
 
 std::string map_snapshot_string(const KvMapSnapshot& snapshot, KvStringRef ref) {
     return typed_snapshot_string(snapshot, ref);
-}
-
-bool map_snapshot_span_valid(KvSpan span, std::uint64_t size) {
-    return typed_snapshot_span_valid(span, size);
 }
 
 std::string map_snapshot_value_text(const KvMapSnapshot& snapshot, const KvValue& value) {
@@ -204,17 +220,14 @@ std::string map_snapshot_track_key_text(const KvMapSnapshot& snapshot, const KvV
     return map_snapshot_value_text(snapshot, value);
 }
 
-std::string map_snapshot_value_span_text(const KvMapSnapshot& snapshot, KvSpan span) {
-    if (!map_snapshot_span_valid(span, snapshot.value_count) ||
-        (span.count != 0 && !snapshot.values)) {
-        return {};
+std::string map_snapshot_train_key_text(const KvMapSnapshot& snapshot, const KvValue& key) {
+    if (key.kind == KV_VALUE_NUMBER) {
+        if (key.number_value >= -0x1p63 && key.number_value < 0x1p63) {
+            return std::to_string(static_cast<std::int64_t>(key.number_value));
+        }
+        return map_snapshot_track_key_text(snapshot, key);
     }
-    std::string output;
-    for (std::uint64_t i = 0; i < span.count; ++i) {
-        if (i) output += ", ";
-        output += map_snapshot_value_text(snapshot, snapshot.values[span.offset + i]);
-    }
-    return output;
+    return map_snapshot_value_text(snapshot, key);
 }
 
 void apply_map_row_metadata(TableRow& output, const KvMapSnapshot& snapshot,
@@ -379,6 +392,43 @@ void normalize_cab_illuminance_preview_rows(MapModel& model) {
     }
 }
 
+static void hydrate_resource_list_comment(TableRow& row, const KvMapSnapshot& snapshot,
+                                         KvStringRef value) {
+    std::string comment = map_snapshot_string(snapshot, value);
+    if (!comment.empty()) row.resource_comments.push_back(std::move(comment));
+}
+
+std::vector<TableRow> hydrate_repeater_rows(const KvMapSnapshot& snapshot) {
+    std::vector<TableRow> rows;
+    rows.reserve(static_cast<size_t>(snapshot.repeater_count));
+    for (std::uint64_t i = 0; i < snapshot.repeater_count; ++i) {
+        const KvRepeaterRow& input = snapshot.repeaters[i];
+        TableRow row;
+        put_map_common_event_cells(row, snapshot, input);
+        row.cells["method"] = map_snapshot_string(snapshot, input.method);
+        row.cells["repeaterKey"] = map_snapshot_value_text(snapshot, input.repeater_key);
+        row.cells["trackKey"] = map_snapshot_track_key_text(snapshot, input.track_key);
+        row.cells["x"] = format_double(input.x, 6); row.cells["y"] = format_double(input.y, 6);
+        row.cells["z"] = format_double(input.z, 6); row.cells["rx"] = format_double(input.rx, 6);
+        row.cells["ry"] = format_double(input.ry, 6); row.cells["rz"] = format_double(input.rz, 6);
+        row.cells["tilt"] = format_double(input.tilt, 6);
+        row.cells["span"] = format_double(input.span, 6);
+        row.cells["interval"] = format_double(input.interval, 6);
+        const auto* keys = snapshot_span(snapshot.values, snapshot.value_count,
+            input.structure_keys, "invalid Repeater structure key span");
+        std::vector<std::string> structure_keys;
+        structure_keys.reserve(static_cast<size_t>(input.structure_keys.count));
+        for (std::uint64_t key_index = 0; key_index < input.structure_keys.count; ++key_index) {
+            structure_keys.push_back(map_snapshot_value_text(
+                snapshot, keys[key_index]));
+        }
+        set_repeater_structure_keys(row, std::move(structure_keys));
+        apply_map_row_metadata(row, snapshot, input.metadata);
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
 std::vector<TableRow> hydrate_signal_aspect_rows(
     const KvMapSnapshot& snapshot) {
     std::vector<TableRow> rows;
@@ -392,21 +442,11 @@ std::vector<TableRow> hydrate_signal_aspect_rows(
         row.cells["signalAspectKey"] =
             map_snapshot_string(
                 snapshot, input.signal_aspect_key);
-        if (map_snapshot_span_valid(
-                input.structure_keys,
-                snapshot.string_ref_count) &&
-            (input.structure_keys.count == 0 ||
-             snapshot.string_refs)) {
-            for (std::uint64_t j = 0;
-                 j < input.structure_keys.count; ++j) {
-                row.cells[
-                    "structureKey" +
-                    std::to_string(j + 1)] =
-                    map_snapshot_string(
-                        snapshot,
-                        snapshot.string_refs[
-                            input.structure_keys.offset + j]);
-            }
+        const auto* keys = snapshot_span(snapshot.string_refs, snapshot.string_ref_count,
+            input.structure_keys, "signal aspects snapshot has an invalid key span");
+        for (std::uint64_t j = 0; j < input.structure_keys.count; ++j) {
+            row.cells["structureKey" + std::to_string(j + 1)] =
+                map_snapshot_string(snapshot, keys[j]);
         }
         row.cells["_structureKeyCount"] =
             std::to_string(input.structure_keys.count);
@@ -427,6 +467,19 @@ std::vector<TableRow> hydrate_signal_aspect_rows(
             std::to_string(main_structure_key_count);
         row.cells["_signalGlareStructureKeyCount"] =
             std::to_string(glare_structure_key_count);
+        hydrate_resource_list_comment(row, snapshot, input.comment);
+        const KvSpan comments = input.glare_comments;
+        const auto* glare_comments = snapshot_span(
+            snapshot.string_refs, snapshot.string_ref_count, comments,
+            "Signal aspect snapshot has an invalid glare comment span");
+        if (comments.count != 0) {
+            if (row.resource_comments.empty()) row.resource_comments.emplace_back();
+            row.resource_comments.reserve(1 + static_cast<size_t>(comments.count));
+            for (std::uint64_t index = 0; index < comments.count; ++index) {
+                row.resource_comments.push_back(map_snapshot_string(
+                    snapshot, glare_comments[index]));
+            }
+        }
         apply_map_row_metadata(
             row, snapshot, input.metadata);
         rows.push_back(std::move(row));
@@ -541,6 +594,7 @@ void annotate_own_track_transition_links(MapModel& model) {
         row.cells["_primaryEditId"].clear();
         row.cells["_transitionStatus"] = "none";
         const std::string method = ascii_lower(table_cell(row, "method"));
+        if (method == "gradient.interpolate") continue;
         const EventKind kind = method == "gradient.begintransition"
             ? EventKind::GradientBeginTransition
             : method == "gradient.end" ? EventKind::GradientEnd
@@ -574,19 +628,11 @@ ScenarioPreview hydrate_scenario_snapshot(const KvScenarioSnapshot& snapshot) {
         throw std::runtime_error("scenario snapshot version or size is invalid");
     }
     const auto string = [&](KvStringRef reference) {
-        if (reference.offset > snapshot.string_size ||
-            reference.length > snapshot.string_size - reference.offset ||
-            (reference.length != 0 && !snapshot.string_data)) {
-            throw std::runtime_error("scenario snapshot contains an invalid string reference");
-        }
-        return std::string(snapshot.string_data ? snapshot.string_data + reference.offset : "",
-                           static_cast<size_t>(reference.length));
+        return typed_snapshot_string(snapshot, reference);
     };
     const auto paths = [&](const KvScenarioPathWeightRow* rows, uint64_t count) {
-        if (count > static_cast<uint64_t>(std::numeric_limits<size_t>::max()) ||
-            (count != 0 && !rows)) {
-            throw std::runtime_error("scenario snapshot contains an invalid path row array");
-        }
+        rows = snapshot_span(rows, count, {0, count},
+                             "scenario snapshot has an invalid path row array");
         std::vector<ScenarioPreviewPath> result;
         result.reserve(static_cast<size_t>(count));
         for (uint64_t i = 0; i < count; ++i) {
@@ -629,10 +675,107 @@ std::vector<TableRow> hydrate_creator_message_rows(const KvMapSnapshot& snapshot
     return rows;
 }
 
+static void sort_station_rows(MapModel& model) {
+    std::stable_sort(model.station_list_rows.begin(), model.station_list_rows.end(),
+                     [](const TableRow& a, const TableRow& b) {
+                         double da = table_cell_number(a, "_distance");
+                         double db = table_cell_number(b, "_distance");
+                         if (da != db) return da < db;
+                         return table_cell_number(a, "_order") < table_cell_number(b, "_order");
+                     });
+
+    for (size_t i = 0; i < model.station_list_rows.size(); ++i) {
+        model.station_list_rows[i].cells["rowNumber"] = std::to_string(i + 1);
+    }
+}
+
+static const std::string& append_station_position(MapModel& model, std::string key,
+                                                  double distance, size_t& own_index,
+                                                  std::set<std::string>& seen) {
+    Station station;
+    station.key = std::move(key);
+    const auto name = model.station_names.find(ascii_lower(station.key));
+    station.name = name == model.station_names.end() || name->second.empty()
+        ? station.key : name->second;
+    station.distance = distance;
+    station.mileage = distance - model.distance_origin;
+    if (!model.own.empty()) {
+        while (own_index + 1 < model.own.rows && model.own.at(own_index, 0) < distance) {
+            ++own_index;
+        }
+        station.x = model.own.at(own_index, 1);
+        station.y = model.own.at(own_index, 2);
+        station.z = model.own.at(own_index, 3);
+    }
+    model.station_positions.push_back(station);
+    if (seen.insert(station.key).second) model.stations.push_back(std::move(station));
+    return model.station_positions.back().name;
+}
+
+void normalize_station_preview_rows(MapModel& model) {
+    sort_station_rows(model);
+
+    model.station_names.clear();
+    for (const TableRow& definition : model.station_definition_rows) {
+        const std::string key = ascii_lower(table_cell(definition, "stationKey"));
+        if (!key.empty()) {
+            model.station_names[key] = table_cell(definition, "stationName");
+        }
+    }
+    model.station_positions.clear();
+    model.stations.clear();
+    std::set<std::string> seen;
+    size_t own_row = 0;
+    for (size_t i = 0; i < model.station_list_rows.size(); ++i) {
+        TableRow& row = model.station_list_rows[i];
+        double distance = table_cell_number(row, "_distance");
+        row.cells["dist"] = format_double(distance - model.distance_origin, 0);
+
+        std::string key = table_cell(row, "posKey");
+        if (key.empty()) continue;
+        row.cells["stationName"] = append_station_position(
+            model, std::move(key), distance, own_row, seen);
+    }
+    bind_station_position_edit_ids(model);
+}
+
+std::vector<TableRow> hydrate_other_train_enable_rows(const KvMapSnapshot& snapshot) {
+    std::vector<TableRow> rows;
+    rows.reserve(static_cast<size_t>(snapshot.other_train_enable_count));
+    for (std::uint64_t i = 0; i < snapshot.other_train_enable_count; ++i) {
+        const KvOtherTrainEnableRow& input = snapshot.other_train_enables[i];
+        TableRow row;
+        put_map_common_event_cells(row, snapshot, input);
+        row.cells["trainKey"] = map_snapshot_train_key_text(snapshot, input.train_key);
+        row.cells["time"] = map_snapshot_value_text(snapshot, input.time);
+        apply_map_row_metadata(row, snapshot, input.metadata);
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
+std::vector<TableRow> hydrate_other_train_stop_rows(const KvMapSnapshot& snapshot) {
+    std::vector<TableRow> rows;
+    rows.reserve(static_cast<size_t>(snapshot.other_train_stop_count));
+    for (std::uint64_t i = 0; i < snapshot.other_train_stop_count; ++i) {
+        const KvOtherTrainStopRow& input = snapshot.other_train_stops[i];
+        TableRow row;
+        put_map_common_event_cells(row, snapshot, input);
+        row.cells["trainKey"] = map_snapshot_train_key_text(snapshot, input.train_key);
+        row.cells["decelerate"] = map_snapshot_value_text(snapshot, input.decelerate);
+        row.cells["stopTime"] = map_snapshot_value_text(snapshot, input.stop_time);
+        row.cells["accelerate"] = map_snapshot_value_text(snapshot, input.accelerate);
+        row.cells["speed"] = map_snapshot_value_text(snapshot, input.speed);
+        apply_map_row_metadata(row, snapshot, input.metadata);
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
 MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
                               const std::string& path,
                               double snapshot_call_seconds) {
-    kme::timing::GuiTiming::Stage edit_timing("snapshot.hydrate");
+    kme::timing::GuiTiming::Stage edit_timing(kme::timing::GuiStage::SnapshotHydrate);
     const auto hydrate_started_at = std::chrono::steady_clock::now();
     MapModel model;
     model.path = path;
@@ -702,13 +845,9 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
         row.distance_expression = map_snapshot_string(snapshot, input.distance_expression);
         row.distance_value = input.distance_value;
         row.global_order = input.global_order;
-        if (snapshot.values && input.evaluated_values.count != 0 &&
-            input.evaluated_values.offset < snapshot.value_count &&
-            snapshot.value_count - input.evaluated_values.offset >=
-                input.evaluated_values.count) {
-            row.first_evaluated_value = map_snapshot_value_text(
-                snapshot, snapshot.values[input.evaluated_values.offset]);
-        }
+        const auto* values = snapshot_span(snapshot.values, snapshot.value_count,
+            input.evaluated_values, "typed snapshot has an invalid statement value span");
+        if (values) row.first_evaluated_value = map_snapshot_value_text(snapshot, values[0]);
         model.edit_statements.push_back(std::move(row));
     }
     model.edit_elements.reserve(static_cast<size_t>(snapshot.element_count));
@@ -748,6 +887,8 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
     }
 
     model.other_tracks.reserve(static_cast<size_t>(snapshot.other_track_count));
+    std::unordered_map<std::string, size_t> other_track_indices;
+    other_track_indices.reserve(model.other_tracks.capacity());
     for (std::uint64_t i = 0; i < snapshot.other_track_count; ++i) {
         const KvOtherTrackRow& input = snapshot.other_tracks[i];
         OtherTrack track;
@@ -760,42 +901,35 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
             track.range_min = track.points.at(0, 0);
             track.range_max = track.points.at(track.points.rows - 1, 0);
         }
+        track.source_min = track.range_min;
+        track.source_max = track.range_max;
+        other_track_indices.emplace(track.key, model.other_tracks.size());
         model.other_tracks.push_back(std::move(track));
     }
-    // Track events are distance-sorted, while curve rows retain parse order.
-    // The typed element registry preserves the statement's global order for
-    // both rows, including repeated Includes at equal or decreasing distances.
-    // Preview-only snapshots have no registry and must not invent provenance.
-    std::unordered_map<std::int32_t, size_t> interpolate_rows_by_statement;
-    interpolate_rows_by_statement.reserve(static_cast<size_t>(snapshot.curve_count));
+    // Derived events and typed rows share a statement order within each Include execution.
+    std::unordered_map<int, size_t> alignment_rows_by_statement;
+    alignment_rows_by_statement.reserve(
+        static_cast<size_t>(snapshot.curve_count + snapshot.gradient_count));
+    struct EventSource {
+        size_t row_index = std::numeric_limits<size_t>::max();
+        int order = 0;
+    };
+    std::vector<EventSource> event_sources(static_cast<size_t>(snapshot.own_track_event_count));
     for (std::uint64_t i = 0; i < snapshot.element_count; ++i) {
         const KvElementRow& element = snapshot.elements[i];
-        if (map_snapshot_string(snapshot, element.row_kind) == "curve" &&
-            element.row_index < snapshot.curve_count &&
-            map_snapshot_string(snapshot, snapshot.curves[element.row_index].method) ==
-                "Curve.Interpolate") {
-            interpolate_rows_by_statement.emplace(
+        const std::string kind = map_snapshot_string(snapshot, element.row_kind);
+        if (kind == "curve" || kind == "gradient") {
+            alignment_rows_by_statement.emplace(
                 element.global_order, static_cast<size_t>(element.row_index));
         }
     }
-    std::vector<size_t> interpolate_event_sources(
-        static_cast<size_t>(snapshot.own_track_event_count),
-        std::numeric_limits<size_t>::max());
     for (std::uint64_t i = 0; i < snapshot.element_count; ++i) {
         const KvElementRow& element = snapshot.elements[i];
-        if (map_snapshot_string(snapshot, element.row_kind) != "own_track" ||
-            element.row_index >= snapshot.own_track_event_count) continue;
-        const auto source = interpolate_rows_by_statement.find(element.global_order);
-        if (source == interpolate_rows_by_statement.end()) continue;
-        const KvTrackEventRow& event = snapshot.own_track_events[element.row_index];
-        const KvRowMetadata& row_source = snapshot.curves[source->second].metadata;
-        if (map_snapshot_string(snapshot, event.key) == "radius" &&
-            map_snapshot_string(snapshot, event.flag) == "i" &&
-            event.metadata.source_file_index == row_source.source_file_index &&
-            event.metadata.line == row_source.line &&
-            event.metadata.column == row_source.column) {
-            interpolate_event_sources[element.row_index] = source->second;
-        }
+        if (map_snapshot_string(snapshot, element.row_kind) != "own_track") continue;
+        EventSource& event = event_sources.at(static_cast<size_t>(element.row_index));
+        event.order = element.global_order;
+        const auto source = alignment_rows_by_statement.find(element.global_order);
+        if (source != alignment_rows_by_statement.end()) event.row_index = source->second;
     }
 
     model.own_events.reserve(static_cast<size_t>(snapshot.own_track_event_count));
@@ -811,7 +945,10 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
         } else {
             event.text = map_snapshot_value_text(snapshot, input.value);
         }
-        event.source_row_index = interpolate_event_sources[static_cast<size_t>(i)];
+        const EventSource& source = event_sources[static_cast<size_t>(i)];
+        event.source_row_index = source.row_index;
+        event.source_order = source.order;
+        event.continues = input.value.kind == KV_VALUE_CONTINUE;
         model.own_events.push_back(std::move(event));
     }
     model.curve_rows.reserve(static_cast<size_t>(snapshot.curve_count));
@@ -843,6 +980,7 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
     }
     model.other_track_changes.reserve(
         static_cast<size_t>(snapshot.other_track_change_count));
+    model.other_track_controls.reserve(model.other_track_changes.capacity());
     for (std::uint64_t i = 0; i < snapshot.other_track_change_count; ++i) {
         const KvOtherTrackChangeRow& input = snapshot.other_track_changes[i];
         TableRow row;
@@ -850,20 +988,29 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
         row.cells["trackKey"] = map_snapshot_track_key_text(snapshot, input.track_key);
         row.cells["method"] = map_snapshot_string(snapshot, input.method);
         row.cells["parameterCount"] = std::to_string(input.parameters.count);
-        row.cells["parameters"] = map_snapshot_value_span_text(snapshot, input.parameters);
-        if (map_snapshot_span_valid(input.parameters, snapshot.value_count) &&
-            (input.parameters.count == 0 || snapshot.values)) {
-            for (std::uint64_t parameter = 0;
-                 parameter < input.parameters.count; ++parameter) {
-                row.cells["parameter" + std::to_string(parameter)] =
-                    map_snapshot_value_text(
-                        snapshot,
-                        snapshot.values[input.parameters.offset + parameter]);
+        OtherTrackControl control;
+        control.distance = input.distance;
+        control.track_index = other_track_indices.at(ascii_lower(row.cells.at("trackKey")));
+        control.parameter_count = static_cast<size_t>(input.parameters.count);
+        control.position = other_track_geometry::position_fields(row.cells.at("method"), control.parameter_count);
+        std::string parameters;
+        const auto* values = snapshot_span(snapshot.values, snapshot.value_count,
+            input.parameters, "typed snapshot has an invalid track parameter span");
+        for (std::uint64_t parameter = 0; parameter < input.parameters.count; ++parameter) {
+            if (values[parameter].kind == KV_VALUE_NUMBER) {
+                control.arguments[parameter] = values[parameter].number_value;
             }
+            auto value = map_snapshot_value_text(snapshot, values[parameter]);
+            if (parameter != 0) parameters += ", ";
+            parameters += value;
+            row.cells["parameter" + std::to_string(parameter)] = std::move(value);
         }
+        row.cells["parameters"] = std::move(parameters);
         row.cells["filePath"] = map_snapshot_string(snapshot, input.file_path);
         row.cells["order"] = std::to_string(input.order);
         apply_map_row_metadata(row, snapshot, input.metadata);
+        model.other_tracks[control.track_index].change_rows.push_back(model.other_track_changes.size());
+        model.other_track_controls.push_back(control);
         model.other_track_changes.push_back(std::move(row));
     }
     annotate_own_track_transition_links(model);
@@ -895,23 +1042,8 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
     model.stations.reserve(static_cast<size_t>(snapshot.station_position_count));
     for (std::uint64_t i = 0; i < snapshot.station_position_count; ++i) {
         const KvStationPositionRow& input = snapshot.station_positions[i];
-        Station station;
-        station.distance = input.distance;
-        station.key = map_snapshot_string(snapshot, input.key);
-        auto name = model.station_names.find(station.key);
-        if (name != model.station_names.end()) station.name = name->second;
-        if (station.name.empty()) station.name = station.key;
-        station.mileage = station.distance - model.distance_origin;
-        if (!model.own.empty()) {
-            while (own_index + 1 < model.own.rows && model.own.at(own_index, 0) < station.distance) {
-                ++own_index;
-            }
-            station.x = model.own.at(own_index, 1);
-            station.y = model.own.at(own_index, 2);
-            station.z = model.own.at(own_index, 3);
-        }
-        model.station_positions.push_back(station);
-        if (seen_stations.insert(station.key).second) model.stations.push_back(std::move(station));
+        append_station_position(model, map_snapshot_string(snapshot, input.key),
+                                input.distance, own_index, seen_stations);
     }
 
     auto add_structure_put = [&](const KvStructurePutRow& input) {
@@ -953,6 +1085,7 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
         row.cells["filePath"] = map_snapshot_string(snapshot, input.file_path);
         row.cells["resolvedFilePath"] = resolve_list_asset_path(
             snapshot, input.metadata, row.cells["filePath"]);
+        hydrate_resource_list_comment(row, snapshot, input.comment);
         apply_map_row_metadata(row, snapshot, input.metadata);
         model.structure_models.push_back(std::move(row));
     }
@@ -962,7 +1095,7 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
         TableRow row;
         row.cells["distance"] = format_double(input.distance, 6);
         row.cells["method"] = map_snapshot_string(snapshot, input.method);
-        row.cells["trainKey"] = map_snapshot_value_text(snapshot, input.train_key);
+        row.cells["trainKey"] = map_snapshot_train_key_text(snapshot, input.train_key);
         row.cells["filePath"] = map_snapshot_value_text(snapshot, input.load_file_path);
         row.cells["resolvedFilePath"] = map_snapshot_string(snapshot, input.resolved_file_path);
         row.cells["trackKey"] = map_snapshot_track_key_text(snapshot, input.track_key);
@@ -972,30 +1105,8 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
         apply_map_row_metadata(row, snapshot, input.metadata);
         model.other_trains.push_back(std::move(row));
     }
-    model.other_train_enables.reserve(
-        static_cast<size_t>(snapshot.other_train_enable_count));
-    for (std::uint64_t i = 0; i < snapshot.other_train_enable_count; ++i) {
-        const KvOtherTrainEnableRow& input = snapshot.other_train_enables[i];
-        TableRow row;
-        put_map_common_event_cells(row, snapshot, input);
-        row.cells["trainKey"] = map_snapshot_value_text(snapshot, input.train_key);
-        row.cells["time"] = map_snapshot_value_text(snapshot, input.time);
-        apply_map_row_metadata(row, snapshot, input.metadata);
-        model.other_train_enables.push_back(std::move(row));
-    }
-    model.other_train_stops.reserve(static_cast<size_t>(snapshot.other_train_stop_count));
-    for (std::uint64_t i = 0; i < snapshot.other_train_stop_count; ++i) {
-        const KvOtherTrainStopRow& input = snapshot.other_train_stops[i];
-        TableRow row;
-        put_map_common_event_cells(row, snapshot, input);
-        row.cells["trainKey"] = map_snapshot_value_text(snapshot, input.train_key);
-        row.cells["decelerate"] = map_snapshot_value_text(snapshot, input.decelerate);
-        row.cells["stopTime"] = map_snapshot_value_text(snapshot, input.stop_time);
-        row.cells["accelerate"] = map_snapshot_value_text(snapshot, input.accelerate);
-        row.cells["speed"] = map_snapshot_value_text(snapshot, input.speed);
-        apply_map_row_metadata(row, snapshot, input.metadata);
-        model.other_train_stops.push_back(std::move(row));
-    }
+    model.other_train_enables = hydrate_other_train_enable_rows(snapshot);
+    model.other_train_stops = hydrate_other_train_stop_rows(snapshot);
     auto add_referenced_keys = [&](const KvReferencedKeyRow* inputs, std::uint64_t count,
                                    std::vector<TableRow>& output) {
         output.reserve(static_cast<size_t>(count));
@@ -1015,6 +1126,8 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
                         model.other_train_sound_3d_keys);
     auto add_sections = [&](const KvSectionRow* inputs, std::uint64_t count,
                             std::vector<TableRow>& output) {
+        inputs = snapshot_span(inputs, count, {0, count},
+                               "typed snapshot has an invalid Section row array");
         output.reserve(static_cast<size_t>(count));
         for (std::uint64_t i = 0; i < count; ++i) {
             const KvSectionRow& input = inputs[i];
@@ -1023,15 +1136,11 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
             row.cells["method"] = map_snapshot_string(snapshot, input.method);
             row.cells["filePath"] = map_snapshot_string(snapshot, input.file_path);
             row.cells["order"] = std::to_string(input.order);
-            if (map_snapshot_span_valid(input.values, snapshot.value_count) &&
-                (input.values.count == 0 || snapshot.values)) {
-                for (std::uint64_t value_index = 0;
-                     value_index < input.values.count; ++value_index) {
-                    row.cells["value" + std::to_string(value_index)] =
-                        map_snapshot_preview_value_text(
-                            snapshot,
-                            snapshot.values[input.values.offset + value_index]);
-                }
+            const auto* values = snapshot_span(snapshot.values, snapshot.value_count,
+                input.values, "typed snapshot has an invalid Section value span");
+            for (std::uint64_t index = 0; index < input.values.count; ++index) {
+                row.cells["value" + std::to_string(index)] =
+                    map_snapshot_preview_value_text(snapshot, values[index]);
             }
             row.cells["valueCount"] = std::to_string(input.values.count);
             apply_map_row_metadata(row, snapshot, input.metadata);
@@ -1043,6 +1152,20 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
     add_sections(snapshot.section_speed_limits,
                  snapshot.section_speed_limit_count,
                  model.section_speed_limits);
+    std::map<std::pair<std::uint64_t, int32_t>, KvStringRef> sound_source_counts;
+    for (std::uint64_t i = 0; i < snapshot.statement_count; ++i) {
+        const auto& statement = snapshot.statements[i];
+        if (statement.evaluated_values.count < 3) continue;
+        const auto kind = map_snapshot_string(snapshot, statement.statement_kind);
+        if (kind != "SoundList.Row" && kind != "Sound3DList.Row") continue;
+        const auto* values = snapshot_span(snapshot.values, snapshot.value_count,
+            statement.evaluated_values, "typed snapshot has an invalid Sound List value span");
+        const auto& value = values[2];
+        if (value.kind != KV_VALUE_STRING || value.string_value.length == 0) continue;
+        sound_source_counts.emplace(
+            std::make_pair(statement.source.source_file_index, statement.source.line),
+            value.string_value);
+    }
     model.sound_list.reserve(static_cast<size_t>(snapshot.sound_list_count));
     model.sound_3d_list.reserve(static_cast<size_t>(snapshot.sound_list_count));
     for (std::uint64_t i = 0; i < snapshot.sound_list_count; ++i) {
@@ -1052,40 +1175,17 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
         row.cells["filePath"] = map_snapshot_string(snapshot, input.file_path);
         row.cells["resolvedFilePath"] = resolve_list_asset_path(
             snapshot, input.metadata, row.cells["filePath"]);
-        row.cells["bufferCount"] = std::to_string(input.buffer_count);
+        const auto raw_count = sound_source_counts.find(
+            {input.metadata.source_file_index, input.metadata.line});
+        row.cells["bufferCount"] = raw_count == sound_source_counts.end()
+            ? std::to_string(input.buffer_count) : map_snapshot_string(snapshot, raw_count->second);
         row.cells["is3D"] = input.is_3d ? "true" : "false";
+        hydrate_resource_list_comment(row, snapshot, input.comment);
         apply_map_row_metadata(row, snapshot, input.metadata);
         (input.is_3d ? model.sound_3d_list : model.sound_list).push_back(
             std::move(row));
     }
-    model.repeaters.reserve(static_cast<size_t>(snapshot.repeater_count));
-    for (std::uint64_t i = 0; i < snapshot.repeater_count; ++i) {
-        const KvRepeaterRow& input = snapshot.repeaters[i];
-        TableRow row;
-        put_map_common_event_cells(row, snapshot, input);
-        row.cells["method"] = map_snapshot_string(snapshot, input.method);
-        row.cells["repeaterKey"] = map_snapshot_value_text(snapshot, input.repeater_key);
-        row.cells["trackKey"] = map_snapshot_track_key_text(snapshot, input.track_key);
-        row.cells["x"] = format_double(input.x, 6); row.cells["y"] = format_double(input.y, 6);
-        row.cells["z"] = format_double(input.z, 6); row.cells["rx"] = format_double(input.rx, 6);
-        row.cells["ry"] = format_double(input.ry, 6); row.cells["rz"] = format_double(input.rz, 6);
-        row.cells["tilt"] = format_double(input.tilt, 6);
-        row.cells["span"] = format_double(input.span, 6);
-        row.cells["interval"] = format_double(input.interval, 6);
-        if (!map_snapshot_span_valid(input.structure_keys, snapshot.value_count) ||
-            (input.structure_keys.count != 0 && !snapshot.values)) {
-            throw std::runtime_error("invalid Repeater structure key span");
-        }
-        std::vector<std::string> structure_keys;
-        structure_keys.reserve(static_cast<size_t>(input.structure_keys.count));
-        for (std::uint64_t key_index = 0; key_index < input.structure_keys.count; ++key_index) {
-            structure_keys.push_back(map_snapshot_value_text(
-                snapshot, snapshot.values[input.structure_keys.offset + key_index]));
-        }
-        set_repeater_structure_keys(row, structure_keys);
-        apply_map_row_metadata(row, snapshot, input.metadata);
-        model.repeaters.push_back(std::move(row));
-    }
+    model.repeaters = hydrate_repeater_rows(snapshot);
     model.signal_aspects =
         hydrate_signal_aspect_rows(snapshot);
     model.signals.reserve(static_cast<size_t>(snapshot.signal_put_count));
@@ -1318,6 +1418,7 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
             row.cells[k_station_list_field_names[field]] =
                 map_snapshot_string(snapshot, input.fields[field]);
         }
+        hydrate_resource_list_comment(row, snapshot, input.comment);
         apply_map_row_metadata(row, snapshot, input.metadata);
         const std::string object_key = map_snapshot_string(snapshot, input.object_key);
         if (table_cell(row, "stationKey").empty()) row.cells["stationKey"] = object_key;
@@ -1348,16 +1449,7 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
         }
         model.station_list_rows.push_back(std::move(row));
     }
-    std::stable_sort(model.station_list_rows.begin(), model.station_list_rows.end(),
-                     [](const TableRow& a, const TableRow& b) {
-        const double da = table_cell_number(a, "_distance");
-        const double db = table_cell_number(b, "_distance");
-        if (da != db) return da < db;
-        return table_cell_number(a, "_order") < table_cell_number(b, "_order");
-    });
-    for (size_t i = 0; i < model.station_list_rows.size(); ++i) {
-        model.station_list_rows[i].cells["rowNumber"] = std::to_string(i + 1);
-    }
+    sort_station_rows(model);
     bind_station_position_edit_ids(model);
 
     if (!model.stations.empty()) {
@@ -1380,6 +1472,7 @@ MapModel hydrate_map_snapshot(const KvMapSnapshot& snapshot,
     model.buffer_copy_seconds = buffer_copy_seconds;
     model.snapshot_hydrate_seconds = std::chrono::duration<double>(
         std::chrono::steady_clock::now() - hydrate_started_at).count();
+    model.repeater_links = link_repeater_rows(model.repeaters);
     annotate_scene_track_key_warnings(model);
     return model;
 }

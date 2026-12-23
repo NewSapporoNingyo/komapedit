@@ -12,6 +12,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <exception>
 #include <limits>
 #include <map>
 #include <memory>
@@ -28,7 +29,6 @@ inline constexpr float k_scene_camera_fov_y = 0.6108652382f;
 inline constexpr float k_scene_near_z = 0.2f;
 inline constexpr float k_material_opaque_alpha_threshold = 0.98f;
 inline constexpr double k_scene_mileage_pick_half_width = 100.0;
-inline constexpr double k_scene_route_display_zero_epsilon = 0.0000005;
 // Optional CPU reuse only. Exceeding this budget keeps the exact uncached
 // placement path, without changing the draw window or instance limits.
 inline constexpr size_t k_scene_repeater_cache_instance_limit = 65536;
@@ -117,6 +117,12 @@ struct SceneMarkerGpuLocation {
     size_t vertex_count = 0;
     size_t range_count = 0;
     bool valid = false;
+    float lateral_offset = 0.0f;
+};
+
+struct SceneDraftMarkerBaseline {
+    Canvas3DTrackPoint point;
+    std::string label;
 };
 
 struct SceneMarkerChunkGpu {
@@ -125,6 +131,7 @@ struct SceneMarkerChunkGpu {
     ID3D11Buffer* pick_index_buffer = nullptr;
     std::vector<unsigned int> source_indices;
     std::vector<SceneMarkerIndexRange> ranges;
+    std::vector<size_t> marker_indices;
     DVec3 origin;
     double d_min = 0.0;
     double d_max = 0.0;
@@ -223,19 +230,28 @@ struct SceneModelLoadRequest {
     ScenePutBetweenDeformation put_between;
 };
 
+struct SceneModelLoadGroup {
+    std::vector<SceneModelLoadRequest> requests;
+    std::vector<CpuModelData> outputs;
+    std::string error;
+    std::exception_ptr exception;
+};
+
 struct ScenePutBetweenPreviewJob {
     std::uint64_t sequence = 0;
     size_t geometry_generation = 0;
-    Canvas3DPlacementEditTarget target;
     SceneModelLoadRequest request;
 };
 
 struct ScenePutBetweenPreviewResult {
+    enum class Failure { None, Allocation, Exception, WorkerExited };
+
     std::uint64_t sequence = 0;
     size_t geometry_generation = 0;
-    Canvas3DPlacementEditTarget target;
     std::shared_ptr<const CpuModelData> source;
     CpuModelData derived;
+    Failure failure = Failure::None;
+    std::exception_ptr exception;
 };
 
 struct ScenePutBetweenPreparedSource {
@@ -247,6 +263,7 @@ struct SceneModelGpu {
     enum class State { Pending, Ready, Failed };
 
     State state = State::Pending;
+    bool preview_only = false;
     ID3D11Buffer* vertex_buffer = nullptr;
     UINT vertex_capacity = 0;
     bool dynamic_vertices = false;
@@ -283,6 +300,8 @@ struct SceneTrackChunkGpu {
     UINT index_count = 0;
     std::vector<MeshPart> parts;
     std::vector<GpuMaterial> materials;
+    std::vector<size_t> path_indices;
+    std::vector<MeshPart> parts_with_draft;
 };
 
 struct SceneMileagePickPoint {
@@ -346,10 +365,53 @@ struct SceneGizmoHandle {
     std::array<SceneGizmoAxisProjection, 3> projection{};
 };
 
+struct SceneViewProjection {
+    int width;
+    int height;
+    DVec3 camera_origin;
+    Vec3 forward;
+    Mat4 view;
+    Mat4 view_projection;
+    float aspect;
+    float vertical_fov;
+    double window_forward_m;
+};
+
+struct SceneRotationRing {
+    struct Point {
+        ImVec2 screen;
+        double inverse_depth = 0.0;
+    };
+
+    std::array<Point, 65> points{};
+    size_t point_count = 0;
+    bool closed = false;
+    bool edge_on = false;
+};
+
+struct SceneRotationGizmo {
+    DVec3 origin;
+    std::array<DVec3, 3> axes{};
+    std::array<SceneRotationRing, 3> rings{};
+    float radius_px = 0.0f;
+};
+
+struct SceneRotationDrag {
+    DVec3 previous_radial;
+    double radians = 0.0;
+    ImVec2 screen_tangent;
+    double screen_radius_px = 0.0;
+    bool radial_valid = false;
+
+    void sample_radial(DVec3 normal, std::optional<DVec3> radial);
+    double angle_degrees(double start_degrees, bool snap) const;
+};
+
 enum class SceneGizmoTarget {
     None,
     Placement,
     RepeaterEndDistance,
+    Rotation,
 };
 
 struct SceneStructureEditState {
@@ -363,8 +425,13 @@ struct SceneStructureEditState {
     Canvas3DPlacementEditTarget completed;
     std::string preview_model_key;
     std::uint64_t preview_sequence = 0;
+    bool resume_preview_after_model_reload = false;
     SceneGizmoHandle placement_gizmo;
     SceneGizmoHandle repeater_end_gizmo;
+    SceneRotationGizmo rotation_gizmo;
+    SceneRotationDrag rotation_drag;
+    bool rotation_mode = false;
+    bool rotation_waiting_for_release = false;
     SceneGizmoTarget hovered_gizmo = SceneGizmoTarget::None;
     SceneGizmoTarget dragging_gizmo = SceneGizmoTarget::None;
     Canvas3DSceneDragAxis hovered_axis = Canvas3DSceneDragAxis::None;
@@ -373,6 +440,8 @@ struct SceneStructureEditState {
     DVec3 drag_axis_direction;
     ImVec2 drag_start_mouse;
     ImVec2 drag_screen_direction;
+    double Canvas3DPlacementEditTarget::*drag_value_field = nullptr;
+    Canvas3DSceneDragTarget drag_result_target = Canvas3DSceneDragTarget::Placement;
     double drag_start_value = 0.0;
     double drag_start_axis_parameter = 0.0;
     double drag_parameter_units_per_pixel = 0.0;

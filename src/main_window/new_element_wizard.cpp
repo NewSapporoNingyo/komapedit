@@ -81,7 +81,7 @@ struct NewElementTemplateCategoryInfo {
     const char* label_key;
 };
 
-constexpr std::array<NewElementTemplateCategoryInfo, 8>
+constexpr std::array<NewElementTemplateCategoryInfo, 9>
     k_new_element_template_categories = {{
         {"scenery", NewElementTemplateCategory::Scenery, "aux.scenery"},
         {"station", NewElementTemplateCategory::Station, "aux.station"},
@@ -90,6 +90,7 @@ constexpr std::array<NewElementTemplateCategoryInfo, 8>
         {"other_track", NewElementTemplateCategory::OtherTrack,
          "frame.othertracks"},
         {"signal", NewElementTemplateCategory::Signal, "aux.signal"},
+        {"other_train", NewElementTemplateCategory::OtherTrain, "menu.map_info.other_trains"},
         {"sound", NewElementTemplateCategory::Sound, "aux.sound"},
         {"effects", NewElementTemplateCategory::Effects, "aux.effects"},
         {"other", NewElementTemplateCategory::Other, "aux.other"},
@@ -115,7 +116,7 @@ constexpr std::array<NewFileTemplateCategoryInfo, 4>
         {"resource_lists", "new_file.category.resource_lists"},
     }};
 
-constexpr std::array<NewFileTemplate, 7> k_new_file_templates = {{
+constexpr std::array<NewFileTemplate, 8> k_new_file_templates = {{
     {NewFileKind::Map, "map", "BveTs Map 2.02", "new_file.usage.map"},
     {NewFileKind::Scenario, "scenario", "BveTs Scenario 2.00", "new_file.usage.scenario"},
     {NewFileKind::Structure, "resource_lists", "Structure List", "new_file.usage.structure"},
@@ -123,6 +124,7 @@ constexpr std::array<NewFileTemplate, 7> k_new_file_templates = {{
     {NewFileKind::Sound, "resource_lists", "Sound List", "new_file.usage.sound"},
     {NewFileKind::Sound3D, "resource_lists", "Sound3D List", "new_file.usage.sound3d"},
     {NewFileKind::Station, "resource_lists", "Station List", "new_file.usage.station"},
+    {NewFileKind::Project, "presets", "BVETs Project", "new_file.usage.project"},
 }};
 
 const std::vector<NewElementTemplate>& new_element_templates_internal() {
@@ -524,6 +526,31 @@ const std::vector<NewElementTemplate>& new_element_templates_internal() {
             },
         },
         {
+            "other_train.enable", NewElementTemplateCategory::OtherTrain, 0,
+            "otherTrain.enable", "",
+            "Train[trainKey].Enable(time);",
+            "new_element.usage.other_train_enable", false,
+            {
+                {"trainKey", "trainKey", MapElementNumericConstraint::None, true, ""},
+                {"distance", "distance", MapElementNumericConstraint::Finite, true, "0"},
+                {"time", "time", MapElementNumericConstraint::None, true, "00:00:00"},
+            },
+        },
+        {
+            "other_train.stop", NewElementTemplateCategory::OtherTrain, 1,
+            "otherTrain.stop", "",
+            "Train[trainKey].Stop(decelerate, stopTime, accelerate, speed);",
+            "new_element.usage.other_train_stop", false,
+            {
+                {"trainKey", "trainKey", MapElementNumericConstraint::None, true, ""},
+                {"distance", "distance", MapElementNumericConstraint::Finite, true, "0"},
+                {"decelerate", "decelerate", MapElementNumericConstraint::Finite, true, ""},
+                {"stopTime", "stopTime", MapElementNumericConstraint::Finite, true, ""},
+                {"accelerate", "accelerate", MapElementNumericConstraint::Finite, true, ""},
+                {"speed", "speed", MapElementNumericConstraint::Finite, true, ""},
+            },
+        },
+        {
             "map_sound.play", NewElementTemplateCategory::Sound, 0,
             "mapSound.play", "",
             "Sound[soundKey].Play();",
@@ -755,18 +782,19 @@ const std::vector<size_t>& new_element_template_display_order() {
     return display_order;
 }
 
-void render_new_element_usage_text(std::string_view text) {
+std::vector<std::string> layout_new_element_usage(std::string_view text, float wrap_width) {
     // ImGui's normal word wrapping treats an uninterrupted CJK run as one
     // word. Split non-ASCII code points into individually breakable tokens so
     // localized descriptions can use the available list width naturally.
     // The child window's built-in padding remains the narrow safe gap at both
     // edges, so descriptions can otherwise use the full available width.
-    const float wrap_width = std::max(1.0f, ImGui::GetContentRegionAvail().x);
     const char* const text_end = text.data() + text.size();
-    const auto flush_line = [](std::string& line) {
-        if (line.empty()) return;
-        ImGui::TextUnformatted(line.c_str());
-        line.clear();
+    std::vector<std::string> lines;
+    const auto flush_line = [&](std::string& line) {
+        if (!line.empty()) {
+            lines.push_back(std::move(line));
+            line.clear();
+        }
     };
 
     std::string line;
@@ -832,6 +860,21 @@ void render_new_element_usage_text(std::string_view text) {
         cursor = token_end;
     }
     flush_line(line);
+    return lines;
+}
+
+void render_new_element_usage_text(WizardUsageLayout& cache, const std::string& text) {
+    auto* font = ImGui::GetFont();
+    const float font_size = ImGui::GetFontSize();
+    const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+    const float dpi = ImGui::GetWindowDpiScale();
+    if (cache.font != font || cache.font_size != font_size ||
+        cache.width != width || cache.dpi != dpi) {
+        cache = {font, font_size, width, dpi, {}};
+    }
+    const auto [entry, inserted] = cache.lines.try_emplace(text);
+    if (inserted) entry->second = layout_new_element_usage(text, width);
+    for (const auto& line : entry->second) ImGui::TextUnformatted(line.c_str());
 }
 
 bool new_element_target_is_resource_list(
@@ -1043,6 +1086,7 @@ bool App::use_resource_key_in_new_element_wizard(
 }
 
 void App::open_new_element_wizard(std::optional<double> distance_prefill) {
+    if (new_element_wizard_.awaiting_validation) return;
     if (distance_prefill && !std::isfinite(*distance_prefill)) {
         distance_prefill.reset();
     }
@@ -1069,13 +1113,15 @@ void App::open_new_element_wizard(std::optional<double> distance_prefill) {
     }
 }
 
-bool App::open_new_element_wizard_for_template(std::string_view template_id) {
+bool App::open_new_element_wizard_for_template(std::string_view template_id,
+                                              std::string_view train_key) {
+    if (new_element_wizard_.awaiting_validation) return false;
     const std::vector<NewElementTemplate>& templates = new_element_templates();
     const auto selected = std::find_if(
         templates.begin(), templates.end(),
         [template_id](const NewElementTemplate& tpl) { return tpl.id == template_id; });
     if (selected == templates.end()) {
-        KME_ADD_LOG("[error]new-element template is unavailable: " +
+        KME_ADD_LOG(LogSeverity::Error, "new-element template is unavailable: " +
                     std::string(template_id));
         return false;
     }
@@ -1087,6 +1133,10 @@ bool App::open_new_element_wizard_for_template(std::string_view template_id) {
     wizard.built_template = -1;
     wizard.built_target_file.clear();
     rebuild_new_element_wizard_form();
+    if (!train_key.empty()) {
+        set_edit_field_buffer(*find_inspector_field(wizard.form, "trainKey"),
+                              std::string(train_key));
+    }
     return true;
 }
 
@@ -1097,7 +1147,7 @@ bool App::prepare_repeater_wizard_from_inspector(std::string& repeater_key) {
 
     size_t row_index = 0;
     if (!find_row_index_by_edit_id(model_.repeaters, inspector_.edit_id, row_index)) {
-        KME_ADD_LOG("[warn]Repeater wizard lost its source row: " +
+        KME_ADD_LOG(LogSeverity::Warning, "Repeater wizard lost its source row: " +
                 inspector_.edit_id);
         return false;
     }
@@ -1107,7 +1157,7 @@ bool App::prepare_repeater_wizard_from_inspector(std::string& repeater_key) {
         : inspector_.source_file;
     repeater_key = table_cell(repeater_row, "repeaterKey");
     if (source_file.empty() || repeater_key.empty()) {
-        KME_ADD_LOG("[warn]Repeater wizard is missing source metadata");
+        KME_ADD_LOG(LogSeverity::Warning, "Repeater wizard is missing source metadata");
         return false;
     }
 
@@ -1119,7 +1169,7 @@ bool App::prepare_repeater_wizard_from_inspector(std::string& repeater_key) {
         templates.begin(), templates.end(),
         [&](const NewElementTemplate& tpl) { return tpl.id == std::string_view(template_id); });
     if (selected == templates.end()) {
-        KME_ADD_LOG("[error]Repeater wizard template is unavailable");
+        KME_ADD_LOG(LogSeverity::Error, "Repeater wizard template is unavailable");
         return false;
     }
 
@@ -1147,7 +1197,7 @@ bool App::prepare_repeater_wizard_from_inspector(std::string& repeater_key) {
     if (!find_inspector_field(wizard.form, "distance") ||
         !find_inspector_field(wizard.form, "endDistance") ||
         !find_inspector_field(wizard.form, "repeaterKey")) {
-        KME_ADD_LOG("[error]Repeater wizard fields are unavailable");
+        KME_ADD_LOG(LogSeverity::Error, "Repeater wizard fields are unavailable");
         wizard.open = false;
         wizard.return_inspector_request.reset();
         wizard.close_after_successful_apply = false;
@@ -1198,7 +1248,7 @@ void App::open_repeater_change_point_wizard_from_inspector() {
     MapElementEditFieldState* end_distance =
         find_inspector_field(wizard.form, "endDistance");
     if (!source_distance) {
-        KME_ADD_LOG("[error]Repeater change-point wizard distance field is unavailable");
+        KME_ADD_LOG(LogSeverity::Error, "Repeater change-point wizard distance field is unavailable");
         wizard.open = false;
         wizard.return_inspector_request.reset();
         wizard.close_after_successful_apply = false;
@@ -1369,7 +1419,7 @@ void App::rebuild_new_element_wizard_form() {
 
 bool App::apply_new_element_insert() {
     EditTimingScope operation(*this, "apply");
-    GuiTiming::Stage timing("insert.prepare_apply");
+    GuiTiming::Stage timing(kme::timing::GuiStage::InsertPrepareApply);
     if (!edit_actions_available()) return false;
     const std::vector<NewElementTemplate>& templates = new_element_templates();
     NewElementWizardState& wizard = new_element_wizard_;
@@ -1427,20 +1477,7 @@ bool App::apply_new_element_insert() {
             ++section_value_count;
             continue;
         }
-        const std::string value = trim_gui_ascii_copy(edit_field_buffer_text(field));
-        if (field.required && value.empty()) {
-            set_program_status("status.edit.required_field");
-            return false;
-        }
-        if (!validate_and_canonicalize_edit_field(field, true)) {
-            if (tpl.row_kind == "station.put" &&
-                (field.key == "margin1" || field.key == "margin2")) {
-                set_program_status("status.edit.station_margin_invalid");
-            } else {
-                set_program_status("status.edit.invalid_number");
-            }
-            return false;
-        }
+        if (!validated_edit_form_value(field, tpl.row_kind, true)) return false;
         if (is_repeater_structure_key_field(field)) {
             ++repeater_structure_key_count;
         }
@@ -1454,32 +1491,9 @@ bool App::apply_new_element_insert() {
         set_program_status("status.edit.required_field");
         return false;
     }
-    auto field_blank = [&](const char* key) {
-        const MapElementEditFieldState* field = find_inspector_field(form, key);
-        return !field || trim_gui_ascii_copy(edit_field_buffer_text(*field)).empty();
-    };
-    if (tpl.row_kind == "adhesion.change" &&
-        field_blank("b") != field_blank("c")) {
+    if (!environment_edit_fields_complete(form, tpl.row_kind, tpl.method == "Set")) {
         set_program_status("status.edit.required_field");
         return false;
-    }
-    if (tpl.row_kind == "fog.change") {
-        const bool density = !field_blank("density");
-        const bool red = !field_blank("red");
-        const bool green = !field_blank("green");
-        const bool blue = !field_blank("blue");
-        const bool all_colors = red && green && blue;
-        const bool any_color = red || green || blue;
-        const std::string method(tpl.method);
-        if (method == "Set") {
-            if (!density || !all_colors) {
-                set_program_status("status.edit.required_field");
-                return false;
-            }
-        } else if (any_color != all_colors || (all_colors && !density)) {
-            set_program_status("status.edit.required_field");
-            return false;
-        }
     }
     if (own_track_wizard) {
         const auto transition_after_statement = [&](const char* transition_key,
@@ -1545,8 +1559,7 @@ bool App::apply_new_element_insert() {
             return false;
         }
 
-        const repeater_linkage::Linkage linkage =
-            repeater_linkage::pair_linkage(table_repeater_events(model_.repeaters));
+        const auto& linkage = model_.repeater_links;
         if (wizard.repeater_add_end && repeater_linkage::chain_at_distance(
                 linkage, repeater_key, repeater_end_distance, true)) {
             wizard.repeater_extra_end_prompt_requested = true;
@@ -1562,7 +1575,7 @@ bool App::apply_new_element_insert() {
     }
 
     if (!find_model_source_file(model_, wizard.target_file_path)) {
-        KME_ADD_LOG("[warn]insert target file is not part of the loaded map: " +
+        KME_ADD_LOG(LogSeverity::Warning, "insert target file is not part of the loaded map: " +
                 wizard.target_file_path);
         return false;
     }
@@ -1576,7 +1589,6 @@ bool App::apply_new_element_insert() {
                 message_insert_order = std::max(message_insert_order, entry.second.source_insert_order);
             }
         }
-        if (message_insert_order == std::numeric_limits<std::uint64_t>::max()) return false;
         ++message_insert_order;
     }
     std::string insert_base;
@@ -1589,7 +1601,7 @@ bool App::apply_new_element_insert() {
         });
     };
     do {
-        insert_base = "insert-" + std::to_string(++wizard.insert_sequence);
+        insert_base = "insert-" + std::to_string(++map_insert_sequence_);
     } while (insert_id_exists(insert_base));
     auto make_insert_change = [&](const std::string& edit_id) {
         MapElementPendingChange change;
@@ -1609,7 +1621,7 @@ bool App::apply_new_element_insert() {
     // otherwise become stale across an Apply -> Save -> Apply cycle.
     if (tpl.row_kind == "repeater") {
         const std::string pair_id = wizard.repeater_add_begin && wizard.repeater_add_end
-            ? "repeater-pair-" + std::to_string(wizard.insert_sequence)
+            ? "repeater-pair-" + std::to_string(map_insert_sequence_)
             : std::string{};
         if (wizard.repeater_add_begin) {
             MapElementPendingChange begin = make_insert_change(insert_base + "-begin");
@@ -1730,27 +1742,25 @@ bool App::apply_new_element_insert() {
         created_element_request
         ? created_element_request
         : wizard.return_inspector_request;
-    timing.next("insert.apply");
-    if (!apply_edit_ledger_to_preview(candidate, reload_request, false)) {
-        if (distance_resolution_workflow_.phase == DistanceResolutionPhase::None &&
-            !distance_resolution_workflow_.retry_requested &&
-            std::string_view(program_status_key_) !=
-                "status.edit.distance_resolution_blocked") {
-            set_program_status("status.edit.pending");
+    timing.next(kme::timing::GuiStage::InsertApply);
+    wizard.awaiting_validation = live_map_edits_;
+    return apply_edit_ledger_to_preview(candidate, reload_request, false, {}, false,
+        [this, open_messages = wizard.apply_then_open_created_element &&
+                               tpl.row_kind == "creator.message"](bool applied) {
+        new_element_wizard_.awaiting_validation = false;
+        if (!applied) return;
+        if (open_messages) {
+            window_visibility_.show_creator_messages_window = true;
+            new_element_wizard_.close_after_successful_apply = true;
         }
-        return false;
-    }
-    if (wizard.apply_then_open_created_element && tpl.row_kind == "creator.message") {
-        show_creator_messages_window_ = true;
-        wizard.close_after_successful_apply = true;
-    }
-    finish_new_element_wizard_after_successful_apply();
-    set_program_status("status.edit.applied_to_preview");
-    return true;
+        finish_new_element_wizard_after_successful_apply();
+        set_program_status("status.edit.applied_to_preview");
+    });
 }
 
 void App::render_new_element_wizard() {
     if (!new_element_wizard_.open) return;
+    if (map_commit_running_) return;
     if (!edit_actions_available()) {
         new_element_wizard_.open = false;
         return;
@@ -1824,11 +1834,8 @@ void App::render_new_element_wizard() {
             if (wizard.selected_template != template_index) wizard.target_candidates_built = false;
             wizard.selected_template = template_index;
         }
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("%s\n\n%s", tpl.syntax, usage.c_str());
-        }
         ImGui::PushStyleColor(ImGuiCol_Text, dim_text);
-        render_new_element_usage_text(usage);
+        render_new_element_usage_text(wizard.usage_layout, usage);
         ImGui::PopStyleColor();
         ImGui::Separator();
     };
@@ -2049,7 +2056,9 @@ void App::render_new_element_wizard() {
             render_map_element_field_inputs(wizard.form, true);
         }
         ImGui::Separator();
-        if (ImGui::Button(tr("button.apply").c_str())) {
+        ImGui::BeginDisabled(wizard.awaiting_validation);
+        if (toolbar_icons_.button(toolbar_icons::Icon::Apply, tr("button.ok").c_str(),
+                                  false, toolbar_icons::ButtonWidth::Combined)) {
             if (wizard.apply_then_open_created_element) {
                 wizard.apply_then_open_created_element = false;
                 wizard.close_after_successful_apply = false;
@@ -2062,14 +2071,16 @@ void App::render_new_element_wizard() {
             !wizard.return_inspector_request.has_value() ||
             wizard.apply_then_open_created_element;
         ImGui::BeginDisabled(!jump_to_created_element_available);
-        if (ImGui::Button(tr("button.apply_jump_to_edit").c_str())) {
+        if (toolbar_icons_.combined_button(toolbar_icons::Icon::Apply, toolbar_icons::Icon::Edit,
+                                           tr("button.ok_and_edit").c_str())) {
             wizard.apply_then_open_created_element = true;
             request_edit_ui_operation(PendingEditUiOperation::ApplyNewElement);
         }
         ImGui::EndDisabled();
+        ImGui::EndDisabled();
     }
     ImGui::SameLine();
-    if (ImGui::Button(tr("button.close").c_str())) {
+    if (toolbar_icons_.button(toolbar_icons::Icon::Close, tr("button.close").c_str())) {
         if (wizard.apply_then_open_created_element) {
             wizard.apply_then_open_created_element = false;
             wizard.close_after_successful_apply = false;
@@ -2157,7 +2168,7 @@ void App::render_new_file_wizard() {
             const std::string& usage = tr(tpl.usage_key);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", usage.c_str());
             ImGui::PushStyleColor(ImGuiCol_Text, dim_text);
-            render_new_element_usage_text(usage);
+            render_new_element_usage_text(wizard.usage_layout, usage);
             ImGui::PopStyleColor();
             ImGui::Separator();
         }
@@ -2169,6 +2180,9 @@ void App::render_new_file_wizard() {
                       ImVec2(0.0f, -ImGui::GetFrameHeightWithSpacing()), true);
     const NewFileTemplate& tpl =
         k_new_file_templates[static_cast<size_t>(wizard.selected_template)];
+    const bool project_template = tpl.kind == NewFileKind::Project;
+    const bool scenario_template = tpl.kind == NewFileKind::Scenario;
+    const bool accepts_reference = !project_template && !scenario_template;
     const ImGuiStyle& style = ImGui::GetStyle();
     const std::optional<ResourceListKind> resource_list_kind =
         resource_list_kind_for_new_file(tpl.kind);
@@ -2198,23 +2212,30 @@ void App::render_new_file_wizard() {
             }
         }
     }
-    ImGui::TextUnformatted(tr("label.new_file_name").c_str());
-    const float extension_control_width = ImGui::GetFrameHeight() * 2.0f +
-        ImGui::CalcTextSize(".txt").x + ImGui::CalcTextSize(".csv").x +
-        style.ItemSpacing.x * 2.0f + style.ItemInnerSpacing.x * 2.0f;
-    ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x -
-                                     extension_control_width));
-    ImGui::InputText("##NewFileName", &wizard.file_name);
-    ImGui::SameLine();
-    if (ImGui::RadioButton(".txt##NewFileTextExtension", !wizard.use_csv_extension)) {
-        wizard.use_csv_extension = false;
-    }
-    ImGui::SameLine();
-    if (ImGui::RadioButton(".csv##NewFileCsvExtension", wizard.use_csv_extension)) {
-        wizard.use_csv_extension = true;
+    if (project_template) {
+        ImGui::TextUnformatted(tr("label.new_project_name").c_str());
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::InputText("##NewProjectName", &wizard.project_name);
+    } else {
+        ImGui::TextUnformatted(tr("label.new_file_name").c_str());
+        const float extension_control_width = ImGui::GetFrameHeight() * 2.0f +
+            ImGui::CalcTextSize(".txt").x + ImGui::CalcTextSize(".csv").x +
+            style.ItemSpacing.x * 2.0f + style.ItemInnerSpacing.x * 2.0f;
+        ImGui::SetNextItemWidth(std::max(1.0f, ImGui::GetContentRegionAvail().x -
+                                         extension_control_width));
+        ImGui::InputText("##NewFileName", &wizard.file_name);
+        ImGui::SameLine();
+        if (ImGui::RadioButton(".txt##NewFileTextExtension", !wizard.use_csv_extension)) {
+            wizard.use_csv_extension = false;
+        }
+        ImGui::SameLine();
+        if (ImGui::RadioButton(".csv##NewFileCsvExtension", wizard.use_csv_extension)) {
+            wizard.use_csv_extension = true;
+        }
     }
 
-    ImGui::TextUnformatted(tr("label.new_file_directory").c_str());
+    ImGui::TextUnformatted(tr(project_template ? "label.new_project_directory"
+                                              : "label.new_file_directory").c_str());
     const std::string select_directory = tr("button.select_directory");
     const float select_directory_width = ImGui::CalcTextSize(select_directory.c_str()).x +
         style.FramePadding.x * 2.0f;
@@ -2227,7 +2248,6 @@ void App::render_new_file_wizard() {
         if (!selected.empty()) wizard.directory = selected;
     }
 
-    const bool scenario_template = tpl.kind == NewFileKind::Scenario;
     if (scenario_template) {
         // The Scenario form mirrors the Scenario File tab's eight official
         // fields. Route/Vehicle use one candidate with default weight 1; Image
@@ -2290,7 +2310,7 @@ void App::render_new_file_wizard() {
         scenario_field_row("Comment", draft.comment, false);
     }
 
-    if (!scenario_template) {
+    if (accepts_reference) {
         ImGui::TextUnformatted(tr("label.new_file_reference").c_str());
         const std::string target_preview = wizard.target_file_path.empty()
             ? tr("status.new_file.no_reference_target")
@@ -2317,30 +2337,34 @@ void App::render_new_file_wizard() {
     }
     ImGui::Separator();
     const bool create_disabled =
-        (!scenario_template && !wizard.target_file_path.empty() &&
+        (accepts_reference && !wizard.target_file_path.empty() &&
          !edit_actions_available()) ||
         resource_list_already_referenced;
     const auto request_create = [&](bool load_after_create) {
         request_new_file_create(NewFileCreateRequest{
-            tpl.kind, wizard.file_name, wizard.directory, wizard.target_file_path,
-            wizard.use_csv_extension, load_after_create,
+            tpl.kind, project_template ? wizard.project_name : wizard.file_name,
+            wizard.directory, wizard.target_file_path, wizard.use_csv_extension, load_after_create,
             scenario_template ? wizard.scenario_draft : NewFileScenarioDraft{}});
     };
     ImGui::BeginDisabled(create_disabled);
-    if (ImGui::Button(tr("button.confirm").c_str())) {
+    if (toolbar_icons_.button(toolbar_icons::Icon::Apply, tr("button.confirm").c_str(),
+                              false, toolbar_icons::ButtonWidth::Combined)) {
         request_create(false);
     }
     ImGui::EndDisabled();
-    if (tpl.kind == NewFileKind::Map || scenario_template) {
+    if (tpl.kind == NewFileKind::Map || scenario_template || project_template) {
         ImGui::SameLine();
         ImGui::BeginDisabled(create_disabled || load_state_.running);
-        if (ImGui::Button(tr("button.confirm_and_load").c_str())) {
+        if (toolbar_icons_.combined_button(toolbar_icons::Icon::Apply, toolbar_icons::Icon::Open,
+                                           tr("button.confirm_and_load").c_str())) {
             request_create(true);
         }
         ImGui::EndDisabled();
     }
     ImGui::SameLine();
-    if (ImGui::Button(tr("button.close").c_str())) wizard.open = false;
+    if (toolbar_icons_.button(toolbar_icons::Icon::Close, tr("button.close").c_str())) {
+        wizard.open = false;
+    }
     if (resource_list_already_referenced) {
         std::string message = tr("status.new_file.resource_list_already_present");
         constexpr std::string_view placeholder = "{resource_list}";

@@ -10,7 +10,7 @@
 
 #include "maploader_internal.h"
 
-#include <atomic>
+#include <charconv>
 
 namespace kme::maploader::detail {
 
@@ -27,25 +27,8 @@ using kme::maploader::read_binary_file;
 namespace {
 
 thread_local LoadTiming* g_active_timing = nullptr;
-std::atomic<size_t> g_active_maploader_tasks{0};
 
 } // namespace
-
-bool try_acquire_maploader_task_slot() noexcept {
-    size_t active = g_active_maploader_tasks.load(std::memory_order_relaxed);
-    while (active < k_max_parallel_maploader_tasks) {
-        if (g_active_maploader_tasks.compare_exchange_weak(
-                active, active + 1, std::memory_order_acq_rel,
-                std::memory_order_relaxed)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-void release_maploader_task_slot() noexcept {
-    g_active_maploader_tasks.fetch_sub(1, std::memory_order_acq_rel);
-}
 
 double elapsed_seconds_since(SteadyClock::time_point started_at) {
     return std::chrono::duration<double>(SteadyClock::now() - started_at).count();
@@ -67,7 +50,7 @@ std::string ascii_lower(std::string s) {
     return s;
 }
 
-std::string trim_field_copy(const std::string& s) {
+std::string_view trim_field_view(std::string_view s) {
     size_t begin = 0;
     size_t end = s.size();
     while (begin < end) {
@@ -95,15 +78,44 @@ std::string trim_field_copy(const std::string& s) {
     return s.substr(begin, end - begin);
 }
 
-bool parse_finite_number(const std::string& text, double& value) {
-    const std::string trimmed = trim_field_copy(text);
+std::string trim_field_copy(const std::string& s) {
+    return std::string(trim_field_view(s));
+}
+
+static bool parse_trimmed_finite_number(const std::string& trimmed, double& value) {
     if (trimmed.empty()) return false;
     const char* begin = trimmed.c_str();
-    char* end = nullptr;
+    char* end;
     errno = 0;
     value = std::strtod(begin, &end);
-    return end != begin && end && *end == '\0' && errno != ERANGE &&
+    return end != begin && *end == '\0' && errno != ERANGE &&
         std::isfinite(value);
+}
+
+bool parse_finite_number(const std::string& text, double& value) {
+    return parse_trimmed_finite_number(trim_field_copy(text), value);
+}
+
+std::string_view other_track_parameter_digits(std::string_view field) {
+    constexpr std::string_view prefix = "parameter";
+    if (field.substr(0, prefix.size()) != prefix) return {};
+    const auto digits = field.substr(prefix.size());
+    return digits.find_first_not_of("0123456789") == std::string_view::npos ? digits : std::string_view{};
+}
+
+std::string format_c_decimal(double value, int significant_digits) {
+    std::array<char, 64> buffer{};
+    const int written = std::snprintf(buffer.data(), buffer.size(), "%.*g", significant_digits, value);
+    if (written <= 0 || static_cast<size_t>(written) >= buffer.size()) {
+        throw std::runtime_error("decimal formatting failed");
+    }
+    return std::string(buffer.data(), static_cast<size_t>(written));
+}
+
+std::string format_stream_decimal(double value, int significant_digits) {
+    std::ostringstream out;
+    out << std::setprecision(significant_digits) << value;
+    return out.str();
 }
 
 std::string canonical_number(double value) {
@@ -113,14 +125,7 @@ std::string canonical_number(double value) {
     if (std::isinf(value)) {
         return value > 0 ? "1e999" : "-1e999";
     }
-    std::array<char, 64> buffer{};
-    int written = std::snprintf(buffer.data(), buffer.size(), "%.17g", value);
-    if (written > 0 && static_cast<size_t>(written) < buffer.size()) {
-        return std::string(buffer.data(), static_cast<size_t>(written));
-    }
-    std::ostringstream out;
-    out << std::setprecision(17) << value;
-    return out.str();
+    return format_c_decimal(value, 17);
 }
 
 double parse_first_version(const std::string& header) {
@@ -210,7 +215,9 @@ bool parse_creator_message_comment(std::string_view comment, std::string& conten
     return true;
 }
 
-LoadedText make_loaded_header_text(const std::filesystem::path& path,
+static LoadedText make_loaded_header_text(const std::filesystem::path& path,
+                                   std::string normalized_path,
+                                   std::string normalized_key,
                                    std::string text,
                                    std::string encoding,
                                    std::string newline,
@@ -235,12 +242,11 @@ LoadedText make_loaded_header_text(const std::filesystem::path& path,
     }
     const size_t body_offset = has_header_terminator ? first_line.next_begin : text.size();
     std::string body = has_header_terminator ? text.substr(body_offset) : std::string();
-    std::string normalized_path = normalized_source_path(path);
-    std::string normalized_key = normalized_source_key(normalized_path);
     std::vector<size_t> line_starts;
     if (collect_source_metadata) line_starts = build_line_starts(body);
-    return {std::move(body), path, std::filesystem::absolute(path).parent_path(), normalized_path,
-            normalized_key, std::move(encoding), std::move(newline), std::move(source_hash),
+    return {std::move(body), path, std::filesystem::absolute(path).parent_path(),
+            std::move(normalized_path), std::move(normalized_key),
+            std::move(encoding), std::move(newline), std::move(source_hash),
             std::move(line_starts),
             byte_length, body_offset, has_header_terminator ? 2 : 1};
 }
@@ -260,8 +266,9 @@ LoadedText load_header_text(const std::filesystem::path& path,
             const SourceTextOverride& source = override_it->second;
             if (full_text) *full_text = source.text;
             if (utf8_bom) *utf8_bom = source.utf8_bom;
-            return make_loaded_header_text(path, source.text, source.encoding, source.newline,
-                                           collect_source_metadata ? source.current_hash : std::string{},
+            return make_loaded_header_text(path, std::move(normalized_path), std::move(normalized_key),
+                                           source.text, source.encoding, source.newline,
+                                           source.current_hash,
                                            source.byte_length,
                                            head_str, min_version,
                                            collect_source_metadata);
@@ -269,7 +276,7 @@ LoadedText load_header_text(const std::filesystem::path& path,
     }
 
     ScopedTimer timer(g_active_timing ? &g_active_timing->read_decode_seconds : nullptr);
-    kme::timing::MapTiming::Stage edit_timing("source.read_decode_hash");
+    kme::timing::MapTiming::Stage edit_timing(kme::timing::MapStage::SourceReadDecodeHash);
     std::string bytes = read_binary_file(path);
     std::string text;
     std::string encoding;
@@ -295,7 +302,7 @@ LoadedText load_header_text(const std::filesystem::path& path,
             } else {
                 text = decode_codepage(bytes, CP_UTF8, true);
             }
-        } catch (...) {
+        } catch (const std::runtime_error&) {
             std::string retry = ascii_lower(encoding) == "utf-8" ? "cp932" : "utf-8";
             KME_MAPLOADER_LOG_WARN(path_to_utf8(path.filename()) + " cannot be decoded with " + encoding +
                                     ". Komapedit tries to decode with " + retry + ".");
@@ -309,23 +316,19 @@ LoadedText load_header_text(const std::filesystem::path& path,
     }
 
     std::string newline = detect_newline(text);
-    std::string source_hash;
-    if (collect_source_metadata) source_hash = hex64(stable_hash64(bytes));
+    std::string source_hash = hex64(stable_hash64(bytes));
     if (full_text) *full_text = text;
     if (utf8_bom) *utf8_bom = has_utf8_bom(bytes);
-    return make_loaded_header_text(path, std::move(text), std::move(encoding), std::move(newline),
+    return make_loaded_header_text(path, std::move(normalized_path), std::move(normalized_key),
+                                   std::move(text), std::move(encoding), std::move(newline),
                                    std::move(source_hash), bytes.size(),
                                    head_str, min_version,
                                    collect_source_metadata);
 }
 
-std::filesystem::path join_path(const std::filesystem::path& root, const std::string& file) {
-    return join_utf8_path(root, file);
-}
-
-double as_number(const Value& value, double fallback) {
+double as_number(const Value& value) {
     if (value.kind == ValueKind::Number) return value.number;
-    if (value.kind == ValueKind::Null || value.kind == ValueKind::ContinueValue) return fallback;
+    if (value.kind == ValueKind::Null || value.kind == ValueKind::ContinueValue) return 0.0;
     char* end = nullptr;
     errno = 0;
     double result = std::strtod(value.text.c_str(), &end);
@@ -336,9 +339,7 @@ double as_number(const Value& value, double fallback) {
 std::string as_text(const Value& value) {
     if (value.kind == ValueKind::String) return value.text;
     if (value.kind == ValueKind::Number) {
-        std::ostringstream out;
-        out << std::setprecision(17) << value.number;
-        return out.str();
+        return format_stream_decimal(value.number, 17);
     }
     if (value.kind == ValueKind::ContinueValue) return "c";
     return "";
@@ -384,22 +385,21 @@ Value track_key_from_display_text(const std::string& text) {
     }
     if (trimmed == "c") return Value::cont();
 
-    const char* begin = trimmed.c_str();
-    char* end = nullptr;
-    errno = 0;
-    const double number = std::strtod(begin, &end);
-    if (end != begin && end && *end == '\0' && errno != ERANGE && std::isfinite(number)) {
+    double number = 0.0;
+    if (parse_trimmed_finite_number(trimmed, number)) {
         return Value::num(number);
     }
     return Value::str(trimmed);
 }
 
-Value pretrain_time_from_edit_text(const std::string& text) {
-    const std::string input = trim_field_copy(text);
+Value time_from_edit_text(const std::string& text, const char* field_name,
+                         bool pad_single_digit_hour) {
+    std::string input = trim_field_copy(text);
     double seconds = 0.0;
-    if (!input.empty() && parse_finite_number(input, seconds)) {
+    if (parse_trimmed_finite_number(input, seconds)) {
         return Value::num(seconds);
     }
+    if (pad_single_digit_hour && input.find(':') == 1) input.insert(input.begin(), '0');
     const size_t colon = input.find(':');
     // Hours may exceed one day. Keep the clock form as a string instead of
     // normalizing it to seconds or imposing an undocumented 24-hour limit.
@@ -412,8 +412,8 @@ Value pretrain_time_from_edit_text(const std::string& text) {
     if (clock && input[colon + 1] <= '5' && input[colon + 4] <= '5') {
         return Value::str(input);
     }
-    throw std::runtime_error(
-        "PreTrain.Pass passTime requires hh:mm:ss (without quotes) or finite seconds");
+    throw std::runtime_error(std::string(field_name) +
+        " requires hh:mm:ss (without quotes) or finite seconds");
 }
 
 const Value& arg_or_null(const std::vector<Value>& values, size_t index) {
@@ -421,35 +421,118 @@ const Value& arg_or_null(const std::vector<Value>& values, size_t index) {
     return index < values.size() ? values[index] : null_value;
 }
 
-std::vector<std::string> parse_comma_separated_fields(
-    const std::string& line, bool stop_on_inline_comment) {
-    std::vector<std::string> fields;
-    std::string field;
-    bool quoted = false;
-    for (size_t i = 0; i < line.size(); ++i) {
-        char ch = line[i];
-        if (ch == '"') {
-            if (quoted && i + 1 < line.size() && line[i + 1] == '"') {
-                field.push_back('"');
-                ++i;
-            } else {
-                quoted = !quoted;
+namespace {
+
+constexpr std::string_view k_resource_comment_prefix = "#--kme--comment:\"";
+constexpr std::string_view k_line_break_or_nul("\r\n\0", 3);
+
+struct ResourceCommentSuffix {
+    size_t begin = std::string_view::npos;
+    size_t end = 0;
+    std::string content;
+};
+
+std::optional<std::string> decode_resource_comment(std::string_view encoded) {
+    std::string decoded;
+    decoded.reserve(encoded.size());
+    for (size_t i = 0; i < encoded.size(); ++i) {
+        char ch = encoded[i];
+        if (ch == '\\') {
+            ++i;
+            if (i == encoded.size() || (encoded[i] != '\\' && encoded[i] != '"')) {
+                return std::nullopt;
             }
-        } else if (ch == ',' && !quoted) {
-            fields.push_back(trim_field_copy(field));
-            field.clear();
-        } else if (!quoted && stop_on_inline_comment && csv_comment_starts_at(line, i)) {
-            if (fields.empty() && trim_field_copy(field).empty()) return {};
-            break;
-        } else {
-            field.push_back(ch);
+            ch = encoded[i];
+        } else if (ch == '"' || k_line_break_or_nul.find(ch) != std::string_view::npos) {
+            return std::nullopt;
         }
+        decoded.push_back(ch);
     }
-    fields.push_back(trim_field_copy(field));
-    return fields;
+    return decoded;
 }
 
-std::string strip_ini_comment_copy(const std::string& line) {
+ResourceCommentSuffix parse_resource_comment_suffix(std::string_view tail) {
+    ResourceCommentSuffix result;
+    while (!tail.empty()) {
+        while (!tail.empty() && (tail.back() == ' ' || tail.back() == '\t')) {
+            tail.remove_suffix(1);
+        }
+        const size_t begin = tail.rfind(k_resource_comment_prefix);
+        if (begin == std::string_view::npos ||
+            tail.size() <= begin + k_resource_comment_prefix.size() || tail.back() != '"') {
+            break;
+        }
+        const size_t content_start = begin + k_resource_comment_prefix.size();
+        auto decoded = decode_resource_comment(
+            tail.substr(content_start, tail.size() - content_start - 1));
+        if (!decoded) break;
+        if (result.begin == std::string_view::npos) {
+            result.end = tail.size();
+            result.content = std::move(*decoded);
+        }
+        result.begin = begin;
+        tail = tail.substr(0, begin);
+    }
+    return result;
+}
+
+} // namespace
+
+ResourceListLine parse_resource_list_line(std::string_view line) {
+    ResourceListLine result;
+    std::string field;
+    const size_t stop = scan_csv_fields(line, true,
+        [&](char ch) { field.push_back(ch); },
+        [&](std::string_view) {
+            result.fields.push_back(trim_field_copy(field));
+            field.clear();
+        });
+    if (stop != line.size()) {
+        if (result.fields.size() == 1 && result.fields.front().empty()) {
+            result.fields.clear();
+        } else {
+            result.comment = parse_resource_comment_suffix(line.substr(stop)).content;
+        }
+    }
+    return result;
+}
+
+std::string replace_resource_list_comment(std::string_view line,
+                                          size_t comment_start,
+                                          std::string_view content) {
+    if (content.find_first_of(k_line_break_or_nul) != std::string_view::npos) {
+        throw std::runtime_error("Resource list comment must be a single line without NUL");
+    }
+    const ResourceCommentSuffix suffix = parse_resource_comment_suffix(line.substr(comment_start));
+    const bool has_marker = suffix.begin != std::string_view::npos;
+    if (content.empty()) {
+        std::string result(line);
+        if (has_marker) {
+            size_t start = comment_start + suffix.begin;
+            if (start != 0 && line[start - 1] == ' ') --start;
+            result.erase(start, comment_start + suffix.end - start);
+        }
+        return result;
+    }
+    if (content == suffix.content) return std::string(line);
+
+    std::string marker(k_resource_comment_prefix);
+    for (char ch : content) {
+        if (ch == '\\' || ch == '"') marker.push_back('\\');
+        marker.push_back(ch);
+    }
+    marker.push_back('"');
+    std::string result(line);
+    if (has_marker) {
+        result.replace(comment_start + suffix.begin, suffix.end - suffix.begin, marker);
+    } else {
+        result.push_back(' ');
+        result += marker;
+    }
+    return result;
+}
+
+size_t ini_comment_begin(std::string_view line) {
     bool single_quoted = false;
     bool double_quoted = false;
     for (size_t i = 0; i < line.size(); ++i) {
@@ -459,10 +542,14 @@ std::string strip_ini_comment_copy(const std::string& line) {
         } else if (ch == '"' && !single_quoted) {
             double_quoted = !double_quoted;
         } else if ((ch == '#' || ch == ';') && !single_quoted && !double_quoted) {
-            return line.substr(0, i);
+            return i;
         }
     }
-    return line;
+    return line.size();
+}
+
+std::string strip_ini_comment_copy(const std::string& line) {
+    return line.substr(0, ini_comment_begin(line));
 }
 
 std::string trim_matching_quotes(std::string text) {
@@ -477,18 +564,18 @@ std::string trim_matching_quotes(std::string text) {
     return text;
 }
 
-int parse_sound_buffer_count(const std::string& text) {
-    std::string trimmed = trim_field_copy(text);
-    if (trimmed.empty()) return 1;
+SoundBufferCount parse_sound_buffer_count(const std::string& text) {
+    const std::string trimmed = trim_field_copy(text);
+    if (trimmed.empty()) return {SoundBufferCountKind::Omitted, 1};
 
     char* end = nullptr;
     errno = 0;
-    long value = std::strtol(trimmed.c_str(), &end, 10);
-    while (end && *end && std::isspace(static_cast<unsigned char>(*end))) ++end;
-    if (end == trimmed.c_str() || errno == ERANGE || (end && *end != '\0') || value < 1) {
-        return 1;
+    const long value = std::strtol(trimmed.c_str(), &end, 10);
+    if (end != trimmed.c_str() + trimmed.size() || errno == ERANGE ||
+        value < 1 || value > std::numeric_limits<int>::max()) {
+        return {SoundBufferCountKind::Invalid, 1};
     }
-    return static_cast<int>(std::min<long>(value, std::numeric_limits<int>::max()));
+    return {SoundBufferCountKind::Valid, static_cast<int>(value)};
 }
 
 LoadedText load_header_text(const MapContext& ctx,
@@ -554,10 +641,6 @@ size_t register_source_file_index(MapContext& ctx, const LoadedText& loaded) {
     ctx.source_file_indices[record.source_key] = index;
     ctx.source_files.push_back(std::move(record));
     return index;
-}
-
-void register_source_file(MapContext& ctx, const LoadedText& loaded) {
-    register_source_file_index(ctx, loaded);
 }
 
 std::string include_stack_key(const std::vector<std::string>& stack) {
@@ -719,6 +802,73 @@ VariableEnvironmentSnapshot current_variable_environment_snapshot(MapContext& ct
     return ctx.variable_environment_snapshot;
 }
 
+static bool parse_include_invocation_number(std::string_view& text, size_t& value) {
+    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (parsed.ec != std::errc{}) return false;
+    text.remove_prefix(static_cast<size_t>(parsed.ptr - text.data()));
+    return true;
+}
+
+static bool consume_include_separator(std::string_view& text, char separator) {
+    if (text.empty() || text.front() != separator) return false;
+    text.remove_prefix(1);
+    return true;
+}
+
+static bool parse_include_invocation_segment(std::string_view& text, std::string_view& segment) {
+    size_t length = 0;
+    if (!parse_include_invocation_number(text, length) ||
+        !consume_include_separator(text, ':') || length > text.size()) {
+        return false;
+    }
+    segment = text.substr(0, length);
+    text.remove_prefix(length);
+    return true;
+}
+
+using IncludeCallSite = std::tuple<std::string_view, size_t, size_t>;
+
+std::vector<bool> include_subtree_mask(const MapContext& ctx,
+                                       const std::vector<size_t>& statement_indices) {
+    std::set<IncludeCallSite> sites;
+    for (size_t index : statement_indices) {
+        const auto& span = ctx.parsed_statements.at(index).source;
+        sites.emplace(source_file_key(ctx, span), span.byte_start, span.byte_end);
+    }
+
+    std::vector<bool> excluded(ctx.include_invocation_keys.size(), false);
+    for (size_t id = 0; id < ctx.include_invocation_keys.size(); ++id) {
+        std::string_view key = ctx.include_invocation_keys[id];
+        while (key != k_root_include_invocation_key) {
+            std::string_view parent;
+            std::string_view source;
+            size_t begin = 0;
+            size_t end = 0;
+            if (!parse_include_invocation_segment(key, parent) ||
+                !consume_include_separator(key, '|') ||
+                !parse_include_invocation_segment(key, source) ||
+                !consume_include_separator(key, '|') ||
+                !parse_include_invocation_number(key, begin) ||
+                !consume_include_separator(key, ':') ||
+                !parse_include_invocation_number(key, end)) {
+                throw std::runtime_error("invalid internal Include invocation key");
+            }
+            if (sites.count({source, begin, end})) {
+                excluded[id] = true;
+                break;
+            }
+            key = parent;
+        }
+    }
+    std::vector<bool> result;
+    result.reserve(ctx.parsed_statements.size());
+    for (const auto& statement : ctx.parsed_statements) {
+        const auto id = statement.source.include_invocation_index;
+        result.push_back(id != k_no_source_ref && excluded[id]);
+    }
+    return result;
+}
+
 void rebuild_variable_environment_snapshot(MapContext& ctx) {
     ctx.variable_environment_snapshot =
         std::make_shared<const VariableEnvironment>(ctx.variables);
@@ -869,8 +1019,7 @@ SignalAspectSourceValues parse_signal_aspect_source_values(
             source_text.substr(pos, content_end - pos);
         const std::string trimmed = trim_field_copy(line);
         if (!trimmed.empty() && trimmed[0] != '#') {
-            std::vector<std::string> fields =
-                parse_comma_separated_fields(line, true);
+            auto [fields, comment] = parse_resource_list_line(line);
             if (!fields.empty()) {
                 if (!has_main_row) {
                     if (fields[0].empty()) {
@@ -879,12 +1028,13 @@ SignalAspectSourceValues parse_signal_aspect_source_values(
                     }
                     result.signal_aspect_key = fields[0];
                     result.main_structure_key_count = fields.size() - 1;
+                    result.comment = std::move(comment);
                     has_main_row = true;
                 } else if (!fields[0].empty()) {
                     throw std::runtime_error(
                         "Signal aspect source block contains multiple main rows");
                 } else {
-                    ++result.glare_row_count;
+                    result.glare_comments.push_back(std::move(comment));
                 }
                 for (size_t field = 1; field < fields.size(); ++field) {
                     result.structure_keys.push_back(fields[field]);
@@ -904,27 +1054,37 @@ std::string signal_aspect_structure_key_field_name(size_t zero_based_index) {
     return "structureKey" + std::to_string(zero_based_index + 1);
 }
 
-bool parse_signal_aspect_structure_key_field_name(
-    const std::string& field_name,
+bool parse_edit_decimal_index(std::string_view text, size_t& value) {
+    const char* const end = text.data() + text.size();
+    const auto result = std::from_chars(text.data(), end, value);
+    return result.ec == std::errc{} && result.ptr == end;
+}
+
+static bool parse_numbered_resource_field(
+    std::string_view field_name, std::string_view prefix,
     size_t& zero_based_index) {
-    constexpr std::string_view prefix = "structureKey";
     if (field_name.size() <= prefix.size() ||
         field_name.compare(0, prefix.size(), prefix) != 0) {
         return false;
     }
-    size_t value = 0;
-    for (size_t index = prefix.size(); index < field_name.size(); ++index) {
-        const char ch = field_name[index];
-        if (ch < '0' || ch > '9') return false;
-        const size_t digit = static_cast<size_t>(ch - '0');
-        if (value > (std::numeric_limits<size_t>::max() - digit) / 10) {
-            return false;
-        }
-        value = value * 10 + digit;
-    }
-    if (value == 0) return false;
+    size_t value;
+    if (!parse_edit_decimal_index(field_name.substr(prefix.size()), value) || value == 0) return false;
     zero_based_index = value - 1;
     return true;
+}
+
+bool parse_signal_aspect_structure_key_field_name(
+    const std::string& field_name, size_t& zero_based_index) {
+    return parse_numbered_resource_field(field_name, "structureKey", zero_based_index);
+}
+
+std::string glare_comment_field_name(size_t zero_based_index) {
+    return "glareComment" + std::to_string(zero_based_index + 1);
+}
+
+bool parse_glare_comment_field_name(const std::string& field_name, size_t& zero_based_index) {
+    return parse_numbered_resource_field(field_name, "glareComment", zero_based_index) &&
+        field_name[sizeof("glareComment") - 1] != '0';
 }
 
 bool value_equal(const Value& a, const Value& b) {
@@ -996,11 +1156,10 @@ void put_own(MapContext& ctx, const std::string& key, const Value& value, const 
     ctx.own_track.push_back(std::move(row));
 }
 
-void ensure_othertrack(MapContext& ctx, const std::string& key) {
-    if (ctx.othertrack.find(key) == ctx.othertrack.end()) {
-        ctx.othertrack[key] = {};
-        ctx.othertrack_order.push_back(key);
-    }
+std::vector<OtherTrackEvent>& ensure_othertrack(MapContext& ctx, const std::string& key) {
+    auto [track, inserted] = ctx.othertrack.try_emplace(key);
+    if (inserted) ctx.othertrack_order.push_back(key);
+    return track->second;
 }
 
 void put_other(MapContext& ctx, const Value& track_key, const std::string& element_key,
@@ -1008,7 +1167,7 @@ void put_other(MapContext& ctx, const Value& track_key, const std::string& eleme
     // The legacy containers use text keys, so retain the BVE value kind in that text:
     // numeric 1 is "1", while string '1' remains "'1'".
     std::string key = ascii_lower(track_key_display_text(track_key));
-    ensure_othertrack(ctx, key);
+    auto& events = ensure_othertrack(ctx, key);
     Value stored = value.is_null() ? Value::cont() : value;
     OtherTrackEvent row;
     row.distance = ctx.distance;
@@ -1017,7 +1176,7 @@ void put_other(MapContext& ctx, const Value& track_key, const std::string& eleme
     row.value = stored;
     row.flag = flag;
     attach_active_noneditable_ref(ctx, row);
-    ctx.othertrack[key].push_back(std::move(row));
+    events.push_back(std::move(row));
 }
 
 

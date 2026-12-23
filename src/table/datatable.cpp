@@ -37,10 +37,50 @@
 
 #include "datatable_internal.h"
 
+ImU32 App::editable_row_bg_color(const std::string& edit_id, ImU32 highlight) const {
+    return datatable_internal::pending_row_bg_color(pending_edit_changes_, edit_id, highlight);
+}
+
+ImU32 datatable_internal::pending_row_bg_color(
+    const std::map<std::string, MapElementPendingChange>& pending_edits,
+    const std::string& edit_id, ImU32 highlight) {
+    const auto edit = pending_edits.find(edit_id);
+    if (edit == pending_edits.end()) return highlight;
+    return edit->second.operation == "delete" ? k_pending_delete_row_color : k_pending_edit_row_color;
+}
+
 namespace datatable_internal {
 
-std::string normalize_train_lookup_key(const std::string& key) {
-    return ascii_lower(trim_gui_ascii_copy(key));
+ScopedTableWindow::ScopedTableWindow(const std::string& title, bool& visible,
+                                     ImGuiID dock, bool* focus)
+    : focus_(focus) {
+    if (dock) ImGui::SetNextWindowDockID(dock, ImGuiCond_FirstUseEver);
+    if (focus_ && *focus_) ImGui::SetNextWindowFocus();
+    drawing_ = ImGui::Begin(title.c_str(), &visible);
+}
+
+ScopedTableWindow::~ScopedTableWindow() {
+    if (focus_) *focus_ = false;
+    ImGui::End();
+}
+
+bool ScopedTableWindow::show_map_rows(bool has_model) const {
+    if (!drawing_) return false;
+    if (!has_model) ImGui::TextDisabled("-");
+    return has_model;
+}
+
+const std::vector<std::string>& signal_aspect_column_headers() {
+    static const auto headers = [] {
+        std::vector<std::string> result;
+        result.reserve(k_max_signal_aspect_table_columns);
+        for (const auto& column : k_signal_aspect_fixed_columns) result.emplace_back(column.header);
+        for (size_t key = 1; key <= k_max_signal_aspect_structure_key_columns; ++key) {
+            result.push_back("structureKey" + std::to_string(key));
+        }
+        return result;
+    }();
+    return headers;
 }
 
 float scroll_x_table_height_for_rows(int row_count) {
@@ -228,19 +268,6 @@ TextCellContextAction render_text_cell_with_context_actions(const std::string& d
     return action;
 }
 
-TextCellContextAction render_marker_text_cell_with_context(
-    const std::string& display_text,
-    const std::string& locate_on_plan_label, bool locate_on_plan_enabled,
-    const std::string& locate_in_scene_label, bool locate_in_scene_enabled,
-    const std::string& properties_label, bool properties_enabled,
-    const std::string& delete_label, bool delete_enabled) {
-    return render_text_cell_with_context_actions(
-        display_text,
-        locate_on_plan_label, locate_on_plan_enabled,
-        locate_in_scene_label, locate_in_scene_enabled,
-        properties_label, properties_enabled,
-        delete_label, delete_enabled);
-}
 RepeaterTextCellContextAction render_repeater_text_cell_with_context_actions(
     const std::string& display_text,
     const std::string& locate_on_plan_label, bool locate_on_plan_enabled,
@@ -334,42 +361,6 @@ std::string render_text_cell_with_submenu(const std::string& display_text, const
 }
 
 
-bool contains_ascii_case_insensitive(const std::string& text, const std::string& query) {
-    if (query.empty() || query.size() > text.size()) return false;
-    const size_t last_start = text.size() - query.size();
-    for (size_t start = 0; start <= last_start; ++start) {
-        bool match = true;
-        for (size_t i = 0; i < query.size(); ++i) {
-            if (ascii_lower(static_cast<unsigned char>(text[start + i])) !=
-                    ascii_lower(static_cast<unsigned char>(query[i]))) {
-                match = false;
-                break;
-            }
-        }
-        if (match) return true;
-    }
-    return false;
-}
-
-bool equals_ascii_case_insensitive(const std::string& text, const std::string& query) {
-    if (query.empty() || text.size() != query.size()) return false;
-    for (size_t i = 0; i < text.size(); ++i) {
-        if (ascii_lower(static_cast<unsigned char>(text[i])) !=
-                ascii_lower(static_cast<unsigned char>(query[i]))) return false;
-    }
-    return true;
-}
-
-std::string ascii_case_key(const std::string& text) {
-    return ascii_lower(text);
-}
-
-bool matches_find_query(const std::string& text, const std::string& query, bool exact_match) {
-    return exact_match
-        ? equals_ascii_case_insensitive(text, query)
-        : contains_ascii_case_insensitive(text, query);
-}
-
 void replace_all(std::string& text, const std::string& from, const std::string& to) {
     if (from.empty()) return;
     size_t pos = 0;
@@ -385,49 +376,55 @@ std::string format_find_match_status(std::string format, size_t current, size_t 
     return format;
 }
 
-TableFindRowsView editable_table_find_rows(
-    const std::vector<CachedTableRow>& rows,
-    const EditableListEditState& edit,
-    const EditableListSpec& spec) {
-    return {&rows, &edit, &spec};
-}
-
-void reset_table_find_results(TableFindState& state) {
+void reset_ordinary_table_find_results(TableFindState& state) {
     state.committed.clear();
     state.matches.clear();
     state.row_matches.clear();
-    state.unused_row_matches.clear();
-    state.unused_count = 0;
-    state.unused_total = 0;
     state.current = -1;
     state.scroll_row = -1;
     state.has_run = false;
+}
+
+std::string format_truncated_table_status(std::string format, size_t shown, size_t total) {
+    replace_all(format, "{shown}", std::to_string(shown));
+    replace_all(format, "{total}", std::to_string(total));
+    return format;
+}
+
+void reset_table_find_results(TableFindState& state) {
+    reset_ordinary_table_find_results(state);
+    state.unused_row_matches.clear();
+    state.unused_count = 0;
+    state.unused_total = 0;
     state.unused_has_run = false;
 }
 
 void run_table_find(TableFindState& state,
                     const TableFindRowsView& rows,
                     std::initializer_list<size_t> search_columns) {
+    reset_table_find_results(state);
+    state.draft_revision = rows.revision();
     state.committed = state.query;
-    state.matches.clear();
     state.row_matches.assign(rows.size(), 0);
-    state.unused_row_matches.clear();
-    state.unused_count = 0;
-    state.unused_total = 0;
-    state.current = -1;
-    state.scroll_row = -1;
     state.has_run = true;
-    state.unused_has_run = false;
 
     if (blank_ascii(state.committed)) return;
 
+    const std::string query = ascii_lower(state.committed);
+    const auto same_character = [](unsigned char text, unsigned char folded) {
+        return ascii_lower(text) == folded;
+    };
+    const auto matches_query = [&](const std::string& cell) {
+        return state.exact
+            ? std::equal(cell.begin(), cell.end(), query.begin(), query.end(), same_character)
+            : std::search(cell.begin(), cell.end(), query.begin(), query.end(), same_character) != cell.end();
+    };
     for (size_t row_index = 0; row_index < rows.size(); ++row_index) {
         if (!rows.searchable(row_index)) continue;
         bool matched = false;
         for (size_t column : search_columns) {
             const std::string* cell = rows.cell(row_index, column);
-            if (cell &&
-                matches_find_query(*cell, state.committed, state.exact)) {
+            if (cell && matches_query(*cell)) {
                 matched = true;
                 break;
             }
@@ -444,10 +441,7 @@ void run_table_find(TableFindState& state,
 }
 
 void set_exact_table_find_query(TableFindState& state, const std::string& query) {
-    const size_t capacity = IM_ARRAYSIZE(state.query);
-    const size_t copy_size = std::min(capacity - 1, query.size());
-    std::copy_n(query.data(), copy_size, state.query);
-    state.query[copy_size] = '\0';
+    state.query = query;
     state.exact = true;
     state.panel_expanded = true;
 }
@@ -694,7 +688,9 @@ std::string wrap_table_cell_text(std::string_view text, float width) {
             unsigned int codepoint = 0;
             const int count = ImTextCharFromUtf8(&codepoint, cursor, end);
             if (count <= 0) return wrapped;
-            const float advance = font->GetCharAdvance(static_cast<ImWchar>(codepoint)) * scale;
+            const float advance = (codepoint <= IM_UNICODE_CODEPOINT_MAX
+                ? font->GetCharAdvance(static_cast<ImWchar>(codepoint))
+                : font->FallbackAdvanceX) * scale;
             if (codepoint != '\n' && line_width > 0.0f && line_width + advance > width) {
                 wrapped += '\n';
                 line_width = 0.0f;
@@ -767,37 +763,17 @@ double table_cell_number(const TableRow& row, const std::string& key) {
     return end == text.c_str() ? 0.0 : value;
 }
 
-std::vector<std::string> repeater_structure_keys(const TableRow& row) {
-    std::vector<std::string> keys;
-    const double count_value = table_cell_number(row, "_structureKeys.count");
-    if (!std::isfinite(count_value) || count_value < 0.0 ||
-        std::trunc(count_value) != count_value || count_value > row.cells.size()) return keys;
-    const size_t count = static_cast<size_t>(count_value);
-    keys.reserve(count);
-    for (size_t index = 0; index < count; ++index) {
-        const auto item = row.cells.find("_structureKeys." + std::to_string(index));
-        if (item == row.cells.end()) return {};
-        keys.push_back(item->second);
-    }
-    return keys;
-}
-
-void set_repeater_structure_keys(TableRow& row, const std::vector<std::string>& keys) {
-    for (auto it = row.cells.begin(); it != row.cells.end();) {
-        if (it->first.rfind("_structureKeys.", 0) == 0) it = row.cells.erase(it);
-        else ++it;
-    }
-    row.cells["_structureKeys.count"] = std::to_string(keys.size());
+void set_repeater_structure_keys(TableRow& row, std::vector<std::string> keys) {
     std::string display;
     for (size_t index = 0; index < keys.size(); ++index) {
-        row.cells["_structureKeys." + std::to_string(index)] = keys[index];
         if (index) display += ", ";
         display += keys[index];
     }
     row.cells["structureKeys"] = std::move(display);
+    row.repeater_keys = std::move(keys);
 }
 
-std::vector<repeater_linkage::Event> table_repeater_events(
+repeater_linkage::Linkage link_repeater_rows(
     const std::vector<TableRow>& rows) {
     std::vector<repeater_linkage::Event> events;
     events.reserve(rows.size());
@@ -808,15 +784,10 @@ std::vector<repeater_linkage::Event> table_repeater_events(
         event.distance = table_cell_number(row, "distance");
         event.order = table_cell_number(row, "order");
         event.key = table_cell(row, "repeaterKey");
-        const std::string& method = table_cell(row, "method");
-        if (method == "Begin" || method == "Begin0") {
-            event.kind = repeater_linkage::EventKind::Begin;
-        } else if (method == "End") {
-            event.kind = repeater_linkage::EventKind::End;
-        }
+        event.kind = repeater_linkage::event_kind(table_cell(row, "method"));
         events.push_back(std::move(event));
     }
-    return events;
+    return repeater_linkage::pair_linkage(std::move(events));
 }
 
 std::vector<std::string> section_row_values(const TableRow& row) {
@@ -847,14 +818,10 @@ std::string join_table_values(const std::vector<std::string>& values,
 
 namespace datatable_internal {
 
-bool is_scene_table_own_track_key(const std::string& normalized_key) {
-    return is_own_track_placement_key(normalized_key);
-}
-
 bool is_scene_table_track_key_valid(const std::string& raw_key,
                                     const std::unordered_set<std::string>& other_track_keys) {
     std::string normalized_key = normalize_track_lookup_key(raw_key);
-    return is_scene_table_own_track_key(normalized_key) ||
+    return is_own_track_placement_key(normalized_key) ||
         other_track_keys.find(normalized_key) != other_track_keys.end();
 }
 
@@ -906,7 +873,7 @@ void annotate_scene_track_key_warnings(MapModel& model) {
     other_track_keys.reserve(model.other_tracks.size() * 2 + 1);
     for (const OtherTrack& track : model.other_tracks) {
         std::string key = normalize_track_lookup_key(track.key);
-        if (!is_scene_table_own_track_key(key)) other_track_keys.insert(std::move(key));
+        if (!is_own_track_placement_key(key)) other_track_keys.insert(std::move(key));
     }
 
     size_t structure_display_row = 1;
@@ -927,12 +894,8 @@ void annotate_scene_track_key_warnings(MapModel& model) {
         ++signal_display_row;
     }
 
-    size_t repeater_display_row = 1;
-    for (TableRow& row : model.repeaters) {
-        const std::string& method = table_cell(row, "method");
-        if (method == "Begin" || method == "Begin0") {
-            check_scene_track_key(model, row, other_track_keys, "Repeater", repeater_display_row, "trackKey");
-            ++repeater_display_row;
-        }
+    for (const auto& segment : model.repeater_links.segments) {
+        check_scene_track_key(model, model.repeaters[segment.begin_source_index], other_track_keys,
+                              "Repeater", segment.display_index, "trackKey");
     }
 }

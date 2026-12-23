@@ -49,13 +49,17 @@ bool App::set_creator_message_draft(const std::string& edit_id,
     std::string error;
     auto metadata = resolve_inspector_target_metadata(handle_, edit_id, "creator.message", &error);
     if (!metadata) {
-        KME_ADD_LOG("[error]Creator message edit metadata unavailable: " + error);
+        KME_ADD_LOG(LogSeverity::Error, "Creator message edit metadata unavailable: " + error);
         return false;
     }
     auto existing = creator_message_drafts_.find(edit_id);
     const bool changed = existing == creator_message_drafts_.end()
         ? deleted || content != table_cell(row, "content")
         : existing->second.deleted != deleted || existing->second.content != content;
+    const std::string object = "message:" + edit_id;
+    if (live_map_edits_ && changed && hot_edit_submit_ && hot_edit_object_ != object) {
+        flush_hot_edit(true);
+    }
     if (existing == creator_message_drafts_.end()) {
         CreatorMessageDraft draft;
         draft.edit_id = edit_id;
@@ -67,7 +71,11 @@ bool App::set_creator_message_draft(const std::string& edit_id,
     existing->second.content = std::move(content);
     existing->second.deleted = deleted;
     table_cache_.creator_message_layout.valid = false;
-    if (changed) reset_table_find_results(creator_message_find_);
+    if (changed) {
+        ++creator_message_edit_revision_;
+        reset_table_find_results(creator_message_find_);
+        schedule_hot_edit(object, [this] { apply_creator_message_drafts(); });
+    }
     return true;
 }
 
@@ -105,15 +113,9 @@ bool App::stage_creator_message_delete(const std::string& edit_id) {
 
 void App::run_creator_message_find() {
     if (!commit_creator_message_cell_edit()) return;
-    std::vector<CachedTableRow> search_rows = table_cache_.creator_message_rows;
-    for (CachedTableRow& row : search_rows) {
-        if (!row.cells.empty()) row.cells[0] = row.source.file_path + ":" + std::to_string(row.source.line);
-        const auto draft = creator_message_drafts_.find(row.edit_id);
-        if (draft == creator_message_drafts_.end()) continue;
-        if (draft->second.deleted) row.cells.clear();
-        else if (row.cells.size() > 1) row.cells[1] = draft->second.content;
-    }
-    run_table_find(creator_message_find_, TableFindRowsView{&search_rows, nullptr, nullptr}, {0, 1});
+    run_table_find(creator_message_find_,
+                   TableFindRowsView(table_cache_.creator_message_rows, creator_message_drafts_),
+                   {0, 1});
 }
 
 void App::ensure_creator_message_layout(float width) {
@@ -148,7 +150,8 @@ void App::ensure_creator_message_layout(float width) {
 }
 
 bool App::apply_creator_message_drafts() {
-    if (!edit_actions_available() || !commit_creator_message_cell_edit() || !has_creator_message_drafts()) return false;
+    if (!edit_actions_available() || (!live_map_edits_ && !commit_creator_message_cell_edit()) ||
+        !has_creator_message_drafts()) return false;
     std::map<std::string, MapElementPendingChange> candidate = pending_edit_changes_;
     for (const auto& item : creator_message_drafts_) {
         const CreatorMessageDraft& draft = item.second;
@@ -166,7 +169,7 @@ bool App::apply_creator_message_drafts() {
         std::string error;
         auto metadata = resolve_inspector_target_metadata(handle_, draft.edit_id, "creator.message", &error);
         if (!metadata) {
-            KME_ADD_LOG("[error]Creator message Apply target unavailable: " + error);
+            KME_ADD_LOG(LogSeverity::Error, "Creator message Apply target unavailable: " + error);
             return false;
         }
         MapElementPendingChange change;
@@ -201,13 +204,11 @@ bool App::apply_creator_message_drafts() {
         }
         candidate[draft.edit_id] = std::move(change);
     }
-    if (!apply_edit_ledger_to_preview(candidate, std::nullopt, false)) {
-        set_program_status("status.edit.pending");
-        return false;
-    }
-    clear_creator_message_drafts();
-    set_program_status("status.edit.applied_to_preview");
-    return true;
+    return apply_edit_ledger_to_preview(candidate, std::nullopt, false, "creator-messages", false,
+        [this, revision = creator_message_edit_revision_](bool applied) {
+        if (applied && revision == creator_message_edit_revision_ &&
+            creator_message_cell_edit_.edit_id.empty()) clear_creator_message_drafts();
+    });
 }
 
 void App::refresh_creator_message_history(bool request_popup) {
@@ -290,34 +291,29 @@ void App::render_creator_message_popup() {
 }
 
 void App::render_creator_messages_window() {
-    if (!show_creator_messages_window_) return;
+    if (!window_visibility_.show_creator_messages_window) return;
     const std::string title = tr("frame.creator_messages") + "###CreatorMessages";
-    if (!ImGui::Begin(title.c_str(), &show_creator_messages_window_)) {
+    if (!ImGui::Begin(title.c_str(), &window_visibility_.show_creator_messages_window)) {
         ImGui::End();
         return;
     }
     ensure_table_cache();
     const auto& rows = table_cache_.creator_message_rows;
-    bool apply = false;
     const bool can_edit = edit_actions_available();
-    if (can_edit) {
-        ImGui::BeginDisabled(!has_creator_message_drafts());
-        apply = ImGui::Button(tr("button.apply").c_str());
-        ImGui::EndDisabled();
-    }
     bool find = false;
+    const auto icon_size = toolbar_icons::size_for_dpi(ImGui::GetWindowDpiScale());
     const float arrow_width = ImGui::GetFrameHeight();
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
-    const float controls_width = button_width_for_label(tr("button.find")) +
+    const float controls_width = toolbar_icons::button_size(icon_size).x +
         2.0f * (spacing + arrow_width);
     const float available_width = ImGui::GetContentRegionAvail().x;
     const bool single_line = available_width >= 80.0f + spacing + controls_width;
     ImGui::SetNextItemWidth(std::max(1.0f,
         single_line ? available_width - spacing - controls_width : available_width));
-    if (ImGui::InputText("##CreatorMessageFind", creator_message_find_.query,
-                        IM_ARRAYSIZE(creator_message_find_.query), ImGuiInputTextFlags_EnterReturnsTrue)) find = true;
+    if (ImGui::InputText("##CreatorMessageFind", &creator_message_find_.query,
+                        ImGuiInputTextFlags_EnterReturnsTrue)) find = true;
     if (single_line) ImGui::SameLine();
-    if (ImGui::Button(tr("button.find").c_str())) find = true;
+    if (toolbar_icons_.button(toolbar_icons::Icon::Find, tr("button.find").c_str())) find = true;
     ImGui::SameLine();
     ImGui::BeginDisabled(creator_message_find_.matches.empty());
     if (ImGui::Button("↑##CreatorMessageFindPrevious", ImVec2(arrow_width, 0))) step_table_find(creator_message_find_, -1);
@@ -379,6 +375,7 @@ void App::render_creator_messages_window() {
                 editor_rendered = true;
                 finish_edit = render_editable_cell_input(
                     creator_message_cell_edit_.buffer, creator_message_cell_edit_.fresh);
+                if (!finish_edit) hot_edit_input_active_ = true;
             } else {
                 const auto interaction = render_editable_cell_button(layout.text[index],
                     !row.edit_id.empty() && creator_message_selected_id_ == row.edit_id,
@@ -407,5 +404,4 @@ void App::render_creator_messages_window() {
     if (!begin_edit.empty()) begin_creator_message_cell_edit(begin_edit);
     if (find) run_creator_message_find();
     ImGui::End();
-    if (apply) request_edit_ui_operation(PendingEditUiOperation::ApplyCreatorMessages);
 }

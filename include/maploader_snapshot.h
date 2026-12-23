@@ -12,8 +12,8 @@
 extern "C" {
 #endif
 
-#define KV_MAPLOADER_API_VERSION 13u
-#define KV_MAP_SNAPSHOT_VERSION 9u
+#define KV_MAPLOADER_API_VERSION 15u
+#define KV_MAP_SNAPSHOT_VERSION 10u
 #define KV_SCENARIO_SNAPSHOT_VERSION 2u
 #define KV_SCENARIO_EDIT_DOCUMENT_VERSION 2u
 #define KV_SCENE_GEOMETRY_SNAPSHOT_VERSION 1u
@@ -93,9 +93,10 @@ typedef struct KvScenarioEditPathRow {
     uint32_t reserved;
 } KvScenarioEditPathRow;
 
-/* Call-scoped Scenario draft. Existing Route/Vehicle fields accept one or
-   more candidates (at least one is required) in the order supplied by the
-   caller. Missing Route/Vehicle fields are not created. The arrays are
+/* Call-scoped Scenario draft. Existing Route fields require at least one
+   candidate. Vehicle accepts zero or more candidates in supplied order: zero
+   clears an existing value, and a nonempty array creates a missing Vehicle
+   field. Missing Route fields remain absent. The arrays are
    call-scoped views and remain valid only for the duration of the save call. */
 typedef struct KvScenarioEditDocument {
     uint32_t version;
@@ -239,6 +240,7 @@ typedef struct KvStationListRow {
     KvStringRef object_key;
     KvStringRef fields[13];
     KvRowMetadata metadata;
+    KvStringRef comment;
 } KvStationListRow;
 
 typedef struct KvStructureLoadRow {
@@ -287,6 +289,7 @@ typedef struct KvStructureModelRow {
     KvStringRef structure_key;
     KvStringRef file_path;
     KvRowMetadata metadata;
+    KvStringRef comment;
 } KvStructureModelRow;
 
 typedef struct KvOtherTrainDefinitionRow {
@@ -378,6 +381,10 @@ typedef struct KvSignalAspectRow {
      * including empty CSV fields. structure_keys retains main then glare
      * fields, including each physical row's trailing empty fields. */
     KvRowMetadata metadata;
+    KvStringRef comment;
+    /* Indexes the snapshot's string_refs. Each physical glare row contributes
+     * one entry in source order, including rows with empty comments. */
+    KvSpan glare_comments;
 } KvSignalAspectRow;
 
 typedef struct KvSignalPutRow {
@@ -425,6 +432,7 @@ typedef struct KvSoundListRow {
     int32_t buffer_count;
     uint32_t is_3d;
     KvRowMetadata metadata;
+    KvStringRef comment;
 } KvSoundListRow;
 
 typedef struct KvMapSoundRow {
@@ -812,6 +820,9 @@ typedef struct KvEditField {
     /* Repeater Begin+End insert batches use the reserved repeaterPairId field
      * to correlate exactly one Begin/Begin0 and one End without writing that
      * metadata to the BVE source. */
+    /* Resource-list inserts and updates accept a single-line UTF-8 comment.
+     * Signal aspects also accept glareCommentN (one-based source row index).
+     * An empty value clears the comment on the specified row. */
     KvUtf8View name;
     KvUtf8View value;
 } KvEditField;

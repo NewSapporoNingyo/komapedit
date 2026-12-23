@@ -35,8 +35,10 @@ This file archives completed items moved from [`TODO.md`](../TODO.md). Keep new 
 - [x] Add an Apply and Edit button to the New Map Element wizard that applies, closes the wizard, and opens `Properties/Edit` on the primary created statement; the button is disabled in wizards opened from a Repeater `Properties/Edit` window.
 - [x] Open a map directly from a BVE Scenario file: the open dialog accepts `BveTs Scenario 2.00` files, resolves the official `Route` entry (single path or weighted candidates) relative to the scenario directory with declared-encoding decoding, loads the referenced map through the normal pipeline, and shows a fixed-width selection dialog when multiple candidates exist.
 - [x] Add a read-only `Map Info List -> Other -> Scenario File` tab for every Scenario document, showing all eight official fields and source-relative Route/Vehicle paths with weights; direct map opens disable it, while a missing/invalid Route target or a cancelled candidate choice retains the standalone Scenario preview.
-- [x] Keep Scenario loading resilient to unusable Route/Vehicle targets: a missing Vehicle entry or a Vehicle path whose target does not exist never blocks the normal map load of a valid Route (Vehicle data stays preview-only), while a missing Route, a nonexistent Route target, or a Route target that is not a valid BVE Map degrades to the Scenario-only read-only preview with all fields retained, an English diagnostic, and no loaded map as a result; invalid Scenario syntax such as empty candidates or non-positive weights still fails deterministically.
-- [x] Edit existing Scenario fields and Route/Vehicle candidate paths/weights in Edit mode. Scenario drafts bypass the map Apply ledger and are written directly by Save with source-hash concurrency checks, minimal last-effective-field patches when candidate counts are unchanged, canonical official-syntax rewrites only when a candidate count changes, missing-scalar insertion, full-reparse validation, and original encoding/BOM/newline preservation; Route path changes remain warned until Scenario reload. Route/Vehicle path context menus can add a candidate below the current row, delete it while retaining at least one candidate, or move it up/down; new candidates start with an empty path and implicit weight `1`.
+- [x] Load valid Route maps from Scenarios with a missing Vehicle entry or a Vehicle path whose target is absent; Vehicle data stays preview-only. A missing Route, an absent Route target, or a target with an invalid Map header retains the Scenario preview and emits an English diagnostic. Empty Route values, empty terms inside candidate lists, and non-positive weights fail deterministically.
+- [x] Edit Scenario fields and Route/Vehicle candidate paths/weights in Edit mode. Scenario drafts use direct Save with source-hash concurrency checks, minimal last-effective-field patches when candidate counts match, official-syntax rewrites when counts change, missing scalar/Vehicle insertion, full reparsing, and original encoding/BOM/newline preservation. Route path changes remain warned until Scenario reload. Path context menus add, delete, and reorder candidates; Route retains at least one candidate, and Vehicle can be cleared. New candidates start with an empty path and implicit weight `1`.
+- [x] Treat an entirely empty Scenario Vehicle value as a warning and continue loading a valid Route map. Snapshots preserve the Vehicle presence bit with zero candidates, including whitespace-only and comment-only values.
+- [x] Enable first-path input and file selection for missing or empty Vehicle fields. Save creates a missing Vehicle from nonempty candidates and accepts clearing the final Vehicle candidate; empty placeholders keep drafts clean, and candidate-container changes run after table rendering.
 - [x] When automatic map-statement placement actually requires manual input, write one English warning to the App Console with the stable reason code and available source, target-distance, section, direction, variable, Include-stack, and affected-edit context. Cached-choice reuse remains silent; typed contracts and the memory-only headless contract cover automatic placement, manual recovery, hard rejection, all 14 word-separated reason descriptions, the unknown-code fallback, no-warning controls, and byte-identical fixture sources.
 
 ### Own-Track and Other-Track Geometry
@@ -56,11 +58,13 @@ This file archives completed items moved from [`TODO.md`](../TODO.md). Keep new 
 - [x] Edit or delete every official 0/1/2-argument `Curve.Interpolate` statement through the existing typed Curve path while preserving its method, argument count, expressions, comments, encoding, and line endings. Its source-associated 2D endpoint and 3D board expose the shared Properties/Edit and Delete actions.
 
 - [x] Create official 0/1/2-argument `Curve.Interpolate` statements through the independent Track Geometry wizard template, reusing optional-argument dependencies, typed insertion, source preservation, and the shared edit/delete/Apply/Revert/Save lifecycle.
-- [x] Edit or delete supported existing other-track change statements from their edit-mode 2D/3D markers. Track key, method, and argument count remain read-only; insertion, dragging, gizmos, and method conversion are not supported.
+- [x] Edit or delete supported existing other-track change statements from their edit-mode 2D/3D markers. The Inspector edits mileage and the existing arguments.
 - [x] Rename an other-track `trackKey` from the Other Tracks table across every same-key `Track[...]` statement in the root map and Includes, with whole-map duplicate protection and no cascading changes to dependent map elements; the change-point Inspector field remains read-only.
+- [x] [S14](devplan.md#s14) Add other-track change-point dragging to the 2D plan and profile and the 3D translation gizmo. The views share the edit ID and draft geometry, and each completed gesture submits one background edit. Verified dragging in all three views, undo and redo, and saving and reopening GSR 121M.
 
 ### 2D Plan View and Charts
 
+- [x] [S3](devplan.md#s3) completed toolbar icon verification, 3D move/rotate input verification, and 2D own-track alignment editing. Drag curve, transition, and gradient endpoints, scroll to change explicit radii, and apply drafts through the shared edit ledger. The 2D performance benchmark and a real-route Save/reload passed.
 - [x] Split the 2D canvas internals into dedicated `.h/.cpp` modules for view state, marker caches, hit testing/context menus, background images, and drawing primitives while preserving the existing cache ownership, interaction thresholds, and draw order.
 - [x] Display the own-track plan view.
 - [x] Display enabled other tracks, with configurable visible range and color.
@@ -76,6 +80,7 @@ This file archives completed items moved from [`TODO.md`](../TODO.md). Keep new 
 - [x] Support jumping to stations and numeric map distances.
 - [x] Import a background image and adjust its position, size, rotation, and brightness.
 - [x] Align a background image using two station positions.
+- [x] [S7](devplan.md#s7) Add a floating background adjustment panel with direct move, image-axis resize, and center rotation handles. Save each completed drag to map history and share its preview with the numeric fields. Debug contracts covered rotated coordinates, Shift scaling, Escape cancellation, and texture reuse. Full-screen acceptance covered numeric and brightness adjustments, two-point alignment, and reopening the selected map.
 - [x] Structure and repeater placement markers on the plan view.
 - [x] Display signal position markers on the plan view.
 - [x] Display `Section.Begin`/`Section.BeginNew` markers with their signal-index parameter labels on the plan view.
@@ -113,13 +118,16 @@ This file archives completed items moved from [`TODO.md`](../TODO.md). Keep new 
 - [x] Display `Background Change Point List`, `Cab Illuminance Change Point List`, `Fog Change Point List`, and `Draw Distance Change Point List`.
 - [x] Edit, clear, reorder, or delete `Signal.Load` aspect definitions and their optional glare rows through the source-backed inline table editor.
 - [x] Add three Signal Aspects List row actions (append an empty rightmost cell, remove the rightmost cell, and trim trailing empty cells) and four global actions (align widths, append one cell per row, remove one cell per row, and trim trailing empty cells). Ordinary main/glare rows retain independent actual CSV widths, including empty fields; only alignment makes widths uniform. Invalid cells have a diagonal line and cannot be edited. Display at most 509 structure-key columns with an overflow warning while retaining hidden fields, confirm removal of nonempty cells, and retain at least one structure-key cell per row, including all-empty rows. The documented width-editing restriction for historical multiple-glare blocks remains in effect.
-- [x] Validate Signal column changes through typed full-reparse Apply/Save/Revert, repeated pending-insert Apply, moved blocks, deleted drafts, stale-confirmation rejection, unchanged-source guards, and UTF-8/Shift-JIS Save/reload fixtures. Debug build, all seven CTests, ordered real-route `--debug-headless-signal-aspect-columns` runs, and full-screen GUI automation passed, including trilingual controls, narrow-panel wrapping, overflow/confirmation, all-empty rows, unapplied-draft Save blocking, and read-only action disabling; real route sources remained unchanged.
+- [x] Validate Signal column changes through typed full-reparse Apply/Save/Revert, repeated pending-insert Apply, moved blocks, deleted drafts, stale-confirmation rejection, unchanged-source guards, and UTF-8/Shift-JIS Save/reload fixtures. Debug build, all seven CTests, ordered real-route runs of `signal-aspect-columns`, and full-screen GUI automation passed, including trilingual controls, narrow-panel wrapping, overflow/confirmation, all-empty rows, unapplied-draft Save blocking, and read-only action disabling. Real route sources remained unchanged.
 - [x] Edit or delete existing `Beacon.Put` rows through the source-backed property inspector.
 - [x] Provide a source-backed `Properties/Edit` inspector for supported Structure/Signal/Station/Repeater placements and Section, speed-limit, irregularity, beacon, sound/noise, background, adhesion, cab-illuminance, fog, and draw-distance rows; expose it from applicable tables and 2D/3D markers, with live X/Y/Z gizmos for editable Structure, Signal, and Repeater Begin placements.
 - [x] Open Properties/Edit for Structure and Signal placements from their 2D plan markers.
 
 ### 3D Canvas
 
+- [x] Apply explicit Repeater End gizmo edits to the end mileage and keep the Begin mileage and Z offset.
+- [x] Refresh Repeater instance placement when the Begin mileage changes. Rebuild segment links from validated rows for the scene, plan, and table.
+- [x] Apply Z offset edits to single structures and Repeaters after either answer to the mileage prompt. **Yes** transfers the whole-meter portion to the mileage. **No** keeps the mileage and the full offset.
 - [x] Open arbitrary model files directly in the 3D-Model Preview window without a Structure List entry: add an `Open File` button next to `Structure List`, reuse the localized Structure List model-file picker and existing single-model preview loading, derive the dialog's initial directory from the current preview file or the current map entry file, and keep existing reload/clear/background behavior for the opened model. Debug build and all seven CTests passed, including the five-language translation contract. GUI operation and visual confirmation remain manual checks.
 
 - [x] Align Repeater placement with the BVE 5.8 analysis: retain each Begin's `begin + k * interval` grid and `k % N` model cycle, follow global parse order at shared distances, preserve typed structure-list slots including unresolved models, and keep zero-length segments editable without drawing instances. Prevent duplicate submissions at preview chunk boundaries and reject edits that unexpectedly change non-target segment boundaries. Debug build, all seven CTests, scene-loader contracts, Scenario loading, real-route 2D/3D benchmarks, Repeater memory edits, and five scene-enabled edit/Save/reload benchmark rounds passed. Real sources remained unchanged; no automatic clicks or manual visual checks were performed.
@@ -144,6 +152,8 @@ This file archives completed items moved from [`TODO.md`](../TODO.md). Keep new 
 - [x] Display both endpoint radii and cants in the 3D route overlay while the camera is inside an official `Curve.Interpolate` interval, with curve-direction arrows for nonzero endpoints and a triangular separator; omitted Interpolate arguments retain their evaluated inherited values, while two evaluated zero-radius endpoints use the localized `Straight` label.
 - [x] Show a board styled like the other curve-radius boards at every `Curve.Interpolate` point in the 3D scene, with the evaluated radius, cant, and curve direction, or `Intpl. 0` when the evaluated radius is zero; the boards support picking and the shared blue highlight. Their later source-backed edit/delete support is archived under track geometry above.
 - [x] Edit `Structure.Put`, `Signal.Put`, and `Repeater.Begin` positions along X/Y/Z with live 3D gizmos and configurable gizmo size; Inspector buttons convert `Put`/`Put0` and `Begin`/`Begin0` in either direction, while Put0/Begin0 expose a Z-only whole-metre placement/begin-distance gizmo.
+- [x] Add three-axis rotation gizmos for `Structure.Put`, `Repeater.Begin`, and full-form `Signal.Put` (S1). Drag continuously, hold Shift for 15° snapping, or press Esc to restore the starting draft. Apply and Save use the existing source edit flow.
+- [x] Switch between Translate and Rotate using adjacent scene toolbar icons (S3.2). A rotation-capable target starts in Translate. The active button is outlined and disabled, and both buttons are disabled until the Inspector synchronizes an eligible target.
 - [x] Place each `Sound3D.Put` label tip at its fixed X/Y source relative to the own track, and edit X/Y in 0.001 m steps or `distance` in whole metres through the live X/Y/Z gizmo without changing `Put(x, y)` syntax or adding audio playback.
 - [x] Preview all `Structure.PutBetween` Inspector fields with exact live vertex deformation and edit `distance` through a Z-only, whole-metre 3D gizmo.
 - [x] Edit an explicit Repeater EndDistance through a Z-only whole-metre gizmo on its track centerline, with live instance-count updates and own-track-distance scaling on other tracks.
@@ -158,21 +168,33 @@ This file archives completed items moved from [`TODO.md`](../TODO.md). Keep new 
 - [x] Edit or delete existing cab-illuminance setting positions.
 - [x] Edit or delete existing fog effects.
 - [x] Parse the legacy linear-fog statement `Legacy.Fog(start, end, red, green, blue)` into typed snapshot rows and show them in a dedicated table list plus plan/scene markers with their source values.
-- [x] Add source-backed `Legacy.Fog` editing, deferred deletion, and structured creation through the Effects wizard, including distance edits, stable identities, live table/marker/fog refresh, and Apply/Save/Revert. Require five finite parameters while preserving compatibility values and untouched expressions, encodings, comments, and line endings. Extend typed edit contracts and add memory-only `--debug-headless-legacy-fog-edit` validation; Debug build, all seven CTests, real-route and empty-route headless checks, and GUI edit/delete/create/Revert plus temporary-copy Save/reload passed.
+- [x] Add source-backed `Legacy.Fog` editing, deferred deletion, and structured creation through the Effects wizard, including distance edits, stable identities, live table/marker/fog refresh, and Apply/Save/Revert. Require five finite parameters while preserving compatibility values and untouched expressions, encodings, comments, and line endings. Extend typed edit contracts and add memory-only `legacy-fog-edit` validation. Debug build, all seven CTests, real-route and empty-route `legacy-fog-edit` checks, and GUI edit/delete/create/Revert plus temporary-copy Save/reload passed.
 - [x] Add source-backed edit and deferred deletion for `Light.Ambient`, `Light.Diffuse`, and `Light.Direction`, and add fixed-distance-0 Effects wizard templates in the trilingual Lighting Effects UI. Each kind remains unique across the root map and all Includes; RGB bounds, Direction distance, full reparse/semantic proof, expression preservation, and memory Apply/Save/Revert behavior remain enforced. Markers and 3D lighting simulation are not implemented.
 
 ### User Interface and Utilities
 
+- [x] Complete [S13 other-train enable times and stop points](devplan.md#s13). The GUI and CLI edit and create both statement types with stable source identity, trigger and stop mileage, and both forms of enable time. Debug contracts and full-screen GUI acceptance covered queued edits, path and marker navigation, Include writeback, reload, and restoration.
+- [x] Fix the [S13 other-train list regressions](devplan.md#s13). Edit enable time and trigger mileage directly in the list. Outside Edit Mode the inputs stay read-only and the add buttons stay visible and disabled, as specified in the UI skill. Path checkboxes keep their values on reload of the same map. GSR 121M GUI Save and CLI readback verified the changes before the test source was restored byte for byte.
+- [x] Complete [S11 canvas image export](devplan.md#s11). File → Export Image saves the five canvas types with their current framing, backgrounds, and annotations. A typed offscreen interface uses the same PNG compositor and writer. Debug and Release builds, seven CTests, and real-route headless and GUI acceptance passed.
+- [x] Complete [S12 unified CLI and daily map editing](devplan.md#s12). Interactive and single-run commands use the same parser, typed working copies, and five PNG export views. Debug includes 45 migrated diagnostic commands. Debug and Release passed the CLI contract, shell tests, and real-route save and reopen checks.
+- [x] Complete the [S12 CLI fixes](devplan.md#s12). The console launcher `kme-cli.exe` runs interactive sessions and single commands. Terminal sessions show the shared version and `>>` prompt. Both builds passed the PowerShell CLI contract. PowerShell and cmd accepted keyboard input. The real-route check covered Save, reopen, and byte-for-byte restoration.
+- [x] Complete [S10 unified version and build information](devplan.md#s10). The About dialog shares one application version across all six languages and shows the Git commit and branch recorded at build time. Debug and Release passed six-language UI acceptance. An isolated worktree verified incremental updates after a branch switch, a new commit, and detached HEAD.
+- [x] Add [S9 map undo, redo, and background validation](devplan.md#s9). Finish fields and gestures to submit edits. The serial queue publishes validated changes together with the updated views, keeps per-transaction history, and saves on request. The active 3D gizmo mode follows the same target across publication. The real-route check covered a reversible save, reopen, rotation, Undo, Redo, and Revert All.
+- [x] Add single-click map element shortcuts to the 2D plan and 3D scene (S6). Both canvases open the new element wizard with the picked mileage. In 3D Select mode with editing enabled, clicking the highlighted editable object or marker opens its properties. Debug checks and full-screen GUI acceptance on the selected route covered mileage prefill, misses, overlapping picks, click and drag gestures, and both tooltips in all six languages.
+- [x] Extend mileage creation to the Profile and Curve Radius charts (S6 follow-up). The three 2D views share the measurement readout, the red X in the Plan, and the red vertical lines in the charts. The 3D mileage tool opens the wizard on a left click. Debug checks and full-screen GUI acceptance covered matching readouts and prefill, chart panning, out-of-range clicks, and the 3D mileage and object interactions.
+- [x] Show unsaved additions, deletions, and modifications at the right end of the status bar (S4). The counts follow the applied map ledger, including resource-list rows. Debug edit roundtrip covers mixed changes, repeated edits, reverting edits, and save conflicts. GUI acceptance on a real route verified Save, Reload, and switching maps.
+- [x] Add Korean for all 606 UI keys and Korean versions of the README, user manual, developer guide, and AI-assisted development guide. The language menu offers `한국어`, settings store `language=ko`, and Windows Malgun Gothic supplies Hangul glyphs. The Debug build, all seven CTests, and the headless settings round trip passed. Language switching, restart, glyph rendering, layout, and wording remain for manual acceptance.
 - [x] Add Hong Kong Traditional Chinese for all 605 localized UI keys, using Hong Kong wording and 行/欄/單元格 for table rows/columns/cells. Add `香港繁體` after `台湾繁體` under `中文`, with canonical `zh-HK` settings persistence. Preserve the original four dictionaries, unlocalized diagnostics/parameter labels, fonts, and editing/backend behavior. Debug build and all seven CTests passed, including five-language key, placeholder, lookup, and Hong Kong terminology checks. Menu interaction, language persistence across restarts, glyphs, layout, and wording await manual review; no headless or GUI automation was run.
 - [x] Add Message from Creator using ordinary `//--kme--message-from-creator:"content"` comments. Create literal single-line messages from the New Map Element Wizard's Other category below a selected Map header, display root/loaded-Include messages once per physical location with popup pagination, and retain root-Map suppression in `history.ini` independently of recent-file history. The Auxiliary Info -> Other -> Custom Messages tab shows source locations and supports editing/deletion with in-tab Apply and toolbar Save/Revert through the shared source-backed lifecycle. Add typed contracts and isolated Debug headless coverage.
-- [x] Add source-backed `PreTrain.Pass` distance/time editing and deferred deletion through the existing 2D/3D marker menus, plus a Signal-category New Map Element template. A single time field accepts unquoted `hh:mm:ss` or finite seconds and preserves the value type and untouched expressions. Reuse Apply/Save/Revert, stable edit IDs, semantic validation, and encoding-aware writeback without changing the public ABI. Add typed snapshot/edit coverage and memory-only `--debug-headless-pretrain-edit` validation.
+- [x] Add source-backed `PreTrain.Pass` distance/time editing and deferred deletion through the existing 2D/3D marker menus, plus a Signal-category New Map Element template. A single time field accepts unquoted `hh:mm:ss` or finite seconds and preserves the value type and untouched expressions. Reuse Apply/Save/Revert, stable edit IDs, semantic validation, and encoding-aware writeback without changing the public ABI. Add typed snapshot/edit coverage and memory-only `pretrain-edit` validation.
 
 - [x] Make the New Map Element and New File wizards independently resizable in both axes while retaining their `980x660` first-use default; replace the fixed template/form split with a stretch-weighted, mouse-resizable two-column layout whose window geometry and per-wizard column weights are restored through the existing `settings/imgui.ini` lifecycle.
 - [x] Add inclusive stage timing and operation totals to Apply/Save/Delete console diagnostics and the existing trilingual status messages, including required deferred Inspector/3D refreshes. Coalesce transaction refreshes, let full hydration/scene rebuilds supersede partial work, construct distance indices on demand, and move encoded Save bytes without weakening source validation or transactional writeback. Add a real-route Debug edit benchmark with 3D off/on, independent temporary Save copies, source-integrity checks, and refresh/rollback assertions. Large-route parsing and safety validation can still exceed one second; Save has no demonstrated overall speedup.
 
-- [x] Add the initial `File -> New...` and trilingual New File Wizard for header-only `BveTs Map 2.02` maps or Structure, Signal, Sound, Sound3D, and Station list files without overwriting existing files. A selected loaded map receives a preview-only typed `include`/`*.Load` reference that normal Save commits; Revert keeps the created file. Presets remain empty, and this initial scope did not create Scenario files or list rows; Scenario creation was added in the later item below.
+- [x] Add the initial `File -> New...` and trilingual New File Wizard for header-only `BveTs Map 2.02` maps or Structure, Signal, Sound, Sound3D, and Station list files without overwriting existing files. A selected loaded map receives a preview-only typed `include`/`*.Load` reference that normal Save commits; Revert keeps the created file. The initial wizard reserved the Presets category for project templates.
 - [x] Add existing resource-list import/reuse to the five New File Wizard list templates and empty-state `New or Import File` entry points to their tables. Import fills editable path/name/suffix fields, existing regular files are referenced without modification, duplicate list references are disabled, and replacement remains the top-path `Change File...` action.
 - [x] Add a `Scenarios` category and a `BveTs Scenario 2.00` template to the New File Wizard. The scenario form drops `Import File` and `Reference in` and instead shows the same eight official fields as the Scenario File tab; Confirm writes the non-empty fields in official key order as a UTF-8/CRLF file with exclusive creation and reparse validation, `Confirm and Load` opens the created file through the normal document flow, and values containing weights, multi-candidates, or comment characters are rejected while weighted multi-candidate editing stays in the Scenario File tab.
+- [x] Complete S2 with the **BVETs Project** preset. Create the Scenario, README, Map, and five blank resource lists from a project name and directory. Validate relative references before exclusive publication, and roll back this request's outputs on failure. Verified the wizard's directory selection and load, existing-target protection, and the first resource row and map element through Save and reopen.
 - [x] Dear ImGui docking-based multi-window layout.
 - [x] UI language switching between Simplified Chinese, English, and Japanese.
 - [x] Add Taiwan Traditional Chinese for all 605 localized UI keys, with `简体` and `台湾繁體` under the `中文` submenu, canonical `zh-TW` settings persistence, and a Microsoft JhengHei font fallback. Preserve the original three dictionaries and unlocalized diagnostics/parameter labels. Debug build and all seven CTests passed, including four-language key, placeholder, lookup, and terminology checks; menu interaction, language persistence across restarts, glyphs, and layout await manual review. No headless or GUI automation was run for this change.
@@ -200,6 +222,11 @@ This file archives completed items moved from [`TODO.md`](../TODO.md). Keep new 
 - [x] Fix Station.List serialization for BVE: when an edited or inserted station-definition row is written, blank `stoppageTime`, `signalFlag`, `alightingTime`, `passengers`, `doorReopen`, and `stuckInDoor` fields are emitted as `0`; station keys/names, times, and sound keys remain empty when blank, while untouched source rows retain their original text.
 - [x] Fix the blank-map/new-reference workflow: `Include` and the five `*.Load` references may target any loaded non-resource-list map source file, including completely distance-free blank maps; the New Map Element wizard accepts the same targets and appends a canonical tail distance block for a source with zero or one numeric distance statement without moving existing statements; a header-only resource list takes its first row directly from an `Add Row` button or context-menu insertion, and maploader appends that row after the header with the format's initial CSV field count (Signal widths may subsequently change); one ledger batch that mixes unsaved `*.Load` insertions with resource-list row edits is now planned in two stages so list-row editIds resolve against a working copy that already contains the new Loads, eliminating `unsupported or unknown editId` failures; and editable-list context-menu actions are deferred until after table rendering, fixing the crash when choosing `Insert Row Below`.
 - [x] Treat a `Curve.Interpolate` interval whose evaluated endpoint radii are both zero as straight in the 3D scene route overlay, reusing the localized `Straight` label while preserving the two-endpoint display when either radius is nonzero.
+- [x] Refresh other 2D plan markers when an alignment drag ends and the edited alignment is displayed.
+- [x] Use the selected theme color on enabled toolbar icon buttons to make their backgrounds easier to distinguish from disabled buttons.
+- [x] Support dragging gradient markers in profile edit mode.
+- [x] Display a single radius label for each curve statement across its visible circular and transition segments.
+- [x] Switch the profile and curve-radius plots to Edit mode when the 2D view switches from Measure to Edit.
 
 ## 简体中文
 
@@ -231,8 +258,10 @@ This file archives completed items moved from [`TODO.md`](../TODO.md). Keep new 
 - [x] 在“新建地图元素”向导中新增“应用并编辑”按钮：应用成功后关闭向导，并直接打开本次新建主语句的“属性/编辑”窗口；从 Repeater“属性/编辑”窗口打开的向导中该按钮不可用
 - [x] 通过场景文件直接打开地图：打开对话框接受 `BveTs Scenario 2.00` 场景文件，按官方 `Route` 条目（单路径或多候选加权）以场景文件目录为基准、按声明编码解码解析出地图入口文件，经正常流程加载；存在多个候选时弹出固定宽度选择对话框
 - [x] 在“地图信息列表 -> 其它 -> 场景文件”新增只读标签页：每个场景文档均显示全部八个官方字段、源码中的相对 Route/Vehicle 路径及权重；直接打开地图时选项禁用，缺少/无效 Route 目标或取消候选选择时仍保留独立场景预览
-- [x] 场景加载对不可用的 Route/Vehicle 目标保持容错：Vehicle 条目缺失或目标文件不存在时不阻断有效 Route 地图的正常加载（Vehicle 数据仅用于预览）；Route 缺失、目标不存在或目标不是有效 BVE 地图时降级为仅场景只读预览并保留全部字段，记录英文诊断且不加载地图；空候选、非正权重等非法 Scenario 语法仍按确定性诊断失败
-- [x] 在编辑模式下编辑现有场景字段及 Route/Vehicle 候选路径和权重。场景草稿不进入地图 Apply ledger，由“保存”直接写入；候选数量不变时仅补丁最后生效字段，数量变化时按官方语法重写候选值，保存校验源哈希、按需追加缺失标量并完整重解析，同时保留原编码/BOM/换行；Route/Vehicle 路径右键菜单可在当前项下新增候选、删除候选（至少保留一个）以及上移/下移，新增项默认空路径和隐式权重 `1`；Route 路径变化在重新加载场景前持续显示警告。
+- [x] 场景的 Vehicle 条目缺失或目标文件不存在时，有效 Route 地图继续正常加载，Vehicle 数据仅用于预览。Route 缺失、目标不存在或目标地图头部无效时保留 Scenario 预览并记录英文诊断。空 Route 值、候选列表中的空项及非正权重按确定性诊断失败。
+- [x] 在编辑模式下编辑场景字段及 Route/Vehicle 候选路径和权重。场景草稿由“保存”直接写入，校验源哈希；候选数量相同时对最后生效字段做最小补丁，数量变化时按官方语法重写候选值，按需追加缺失标量或 Vehicle，完整重解析并保留原编码/BOM/换行。Route 路径变化在重新加载场景前持续显示警告。路径右键菜单支持新增、删除和重排候选；Route 至少保留一个候选，Vehicle 可清空。新增项默认空路径和隐式权重 `1`。
+- [x] 修正整个 Vehicle 值为空时场景加载中断的问题：改为输出警告并继续加载有效 Route 地图；快照保留 Vehicle 存在位和零候选，涵盖纯空白及仅含注释的值。
+- [x] 修正缺失或空 Vehicle 的首个路径输入和文件选择。非空候选在保存时补建缺失 Vehicle，清空最后候选可保存为空；空白占位保持草稿干净，候选容器的结构变化在表格绘制结束后执行。
 - [x] 优化地图语句移动和插入逻辑，共用初始块、锚点间隙、末块及物理 EOF 边界规划；支持零／单锚点连续编辑和递增／递减末段扩展，新建优先已有唯一位置。保持源码、Include 上下文、稳定身份和 Apply／Save 职责；实参环境可通过安全边界恢复，支持先选位置后填表达式，并终止混合硬错误及相同失败选择的重复尝试。2026-10-04 通过 Debug 构建、全部 7 个 CTest、明确夹具的边界／稀疏 headless，以及 Computer Use 生命周期和恢复验收；一并修复 GUI 验收发现的文本预览唤醒问题。
 - [x] 仅在地图语句自动放置确实需要人工输入时，向应用控制台输出一条英文警告，包含稳定原因代码及可用的源文件、目标里程、区段、方向、变量、Include 链和受影响 edit 上下文；缓存选择自动复用时保持静默。typed 契约和仅内存 headless 契约覆盖自动放置、人工恢复、硬拒绝、全部 14 个分词原因说明、未知代码保底、无警告对照及夹具源文件逐字节不变。
 
@@ -254,11 +283,13 @@ This file archives completed items moved from [`TODO.md`](../TODO.md). Keep new 
 - [x] 通过现有类型化 Curve 路径编辑或删除官方 0/1/2 参数 `Curve.Interpolate` 语句，并保持原方法、参数个数、表达式、注释、编码和换行。带稳定源码关联的 2D 端点与 3D 标牌使用共享的“属性/编辑”和“删除”操作。
 
 - [x] 通过“轨道几何”中的独立向导模板新建官方 0/1/2 参数 `Curve.Interpolate` 语句，复用可选参数联动、类型化插入、源码保留，以及共享编辑/删除/Apply/Revert/Save 生命周期。
-- [x] 从编辑模式下的 2D/3D 标记编辑或删除受支持的既有他轨道变化语句；track key、方法和参数个数只读，暂不支持新建、拖动、gizmo 或方法转换
+- [x] 从编辑模式下的 2D/3D 标记编辑或删除受支持的既有他轨道变化语句。属性窗口可编辑里程和已有参数。
 - [x] 从“其他轨道”表统一重命名根地图及 Include 中同键的全部 `Track[...]` 语句；执行全地图重名保护且不级联修改依赖地图元素，他轨道变化点检查器中的 track key 保持只读
+- [x] [S14](devplan.md#s14) 在 2D 平面图、纵断面和 3D 平移操纵器中拖动他轨道变化点。各视图共用编辑 ID 和草稿几何，每次完成的拖动提交一次后台编辑。GSR 121M 已验证三个视图的拖动、撤销与重做及保存重开。
 
 ### 2D 平面图与图表显示
 
+- [x] [S3](devplan.md#s3) 完成工具栏图标验收、3D 平移／旋转组合输入复核和 2D 自轨道线形编辑。可拖动曲线、缓和曲线和坡度端点，滚动调整显式半径，并通过共享编辑账本应用草稿。2D 性能验证及实线路保存重开通过。
 - [x] 将 2D 画布内部的视图状态、marker cache、hit-test/context menu、背景图和绘制 primitive 分拆为职责独立的 `.h/.cpp` 模块，并保持既有缓存所有权、交互阈值与绘制顺序。
 - [x] 显示自轨道平面图
 - [x] 显示已启用的他轨道，并可设置显示范围和颜色
@@ -274,6 +305,7 @@ This file archives completed items moved from [`TODO.md`](../TODO.md). Keep new 
 - [x] 支持车站跳转和数字里程跳转
 - [x] 支持导入背景图，并调整位置、尺寸、旋转角和亮度
 - [x] 支持使用两个车站位置对齐背景图
+- [x] [S7](devplan.md#s7) 使用浮动面板和画布手柄直接移动背景图、沿图像轴缩放和绕图心旋转。数值控件与手柄共用预览，拖动完成后写入地图历史。Debug 契约覆盖旋转坐标、Shift 等比缩放、Esc 取消和纹理复用，实图全屏验收覆盖数值和亮度调整、两点对齐及重开恢复。
 - [x] 平面图上的布景与连续布景位置标记
 - [x] 平面图上显示信号位置标记
 - [x] 平面图上显示 `Section.Begin`/`Section.BeginNew` 标记及其信号索引参数标签
@@ -311,13 +343,16 @@ This file archives completed items moved from [`TODO.md`](../TODO.md). Keep new 
 - [x] 显示 `背景变化点列表`、`驾驶台亮度变化点列表`、`雾效果变化点列表` 和 `绘制距离变化点列表`
 - [x] 通过源码回写的行内表格编辑器编辑、清空、调整顺序或删除 `Signal.Load` 信号现示定义及可选 glare 行
 - [x] 信号现示列表新增三个行操作（在最右侧新增空白格、删除最右侧一格、删除尾部空白格）和四个全局操作（对齐所有列、每行右侧新增一格、每行删除最右侧一格、删除全部尾部空白）。普通主行/glare 保留包含空白字段的独立实际 CSV 宽度，只有对齐操作会统一宽度；无效单元格显示斜线且不可编辑。最多显示 509 个结构键列，超出时警告并保留隐藏字段；删除有内容的单元格需确认，全空行也至少保留一个结构键单元格。历史多眩光行块仍遵守文档所述的变宽限制。
-- [x] 信号列操作通过类型化完整重解析的 Apply/Save/Revert、待保存插入重复 Apply、整块移动、待删除草稿、过期确认拒绝、源文件不变保护及 UTF-8/Shift-JIS 保存重载夹具验证。Debug 构建、全部七项 CTest、按顺序执行的真实线路 `--debug-headless-signal-aspect-columns` 和全屏 GUI 自动点击测试通过，覆盖三语控件、窄面板换行、超限与确认、全空行、未应用草稿阻止保存及只读时禁用操作；真实线路源文件保持不变。
+- [x] 信号列操作通过类型化完整重解析的 Apply/Save/Revert、待保存插入重复 Apply、整块移动、待删除草稿、过期确认拒绝、源文件不变保护及 UTF-8/Shift-JIS 保存重载夹具验证。Debug 构建、全部七项 CTest、按顺序执行的真实线路 `signal-aspect-columns` 验证和全屏 GUI 自动点击测试通过，覆盖三语控件、窄面板换行、超限与确认、全空行、未应用草稿阻止保存及只读时禁用操作。真实线路源文件保持不变。
 - [x] 通过基于源锚点的属性检查器编辑或删除已有 `Beacon.Put` 行
 - [x] 为已支持的布景/信号机/车站/Repeater 放置，以及限速点、轨道变位、应答器、音效/噪声、背景、粘着、驾驶台亮度、雾和绘制距离行提供“属性/编辑”检查器；可从适用的表格和 2D/3D 标记进入，并为可编辑的布景、信号机和 Repeater Begin 放置提供实时 X/Y/Z 操纵器
 - [x] 从 2D 平面图的布景/信号机放置标记打开“属性/编辑”
 
 ### 3D画布
 
+- [x] 拖动连续布景的显式 End 操纵器时，应用结束里程并保留起点里程和 Z 偏移。
+- [x] 连续布景的起点里程变化后刷新实例位置，从已校验的行重建场景、平面图和表格共用的区段关联。
+- [x] 单个布景和连续布景的 Z 偏移在选择“是”或“否”后自动应用。“是”将整米部分计入里程，“否”保留里程和完整偏移。
 - [x] 在“3D-模型预览”窗口新增“打开文件”按钮，可直接预览未列入布景模型列表的任意模型文件，而不限于 Structure List 条目：按钮位于“模型列表”右侧，复用布景模型列表的本地化模型文件选择对话框与现有单模型预览加载逻辑，对话框初始目录优先取当前预览文件所在目录、回退当前地图入口文件目录，已打开模型的重新加载/清除/背景颜色行为保持不变。Debug 构建与全部七项 CTest 通过，含五语翻译契约；GUI 操作与视觉确认留待人工检查。
 
 - [x] 按 BVE 5.8 分析对齐 Repeater 放置：保留每个 Begin 的 `begin + k * interval` 网格与 `k % N` 模型循环，同里程事件遵循全局解析顺序，typed 结构列表保留包括未解析模型在内的全部位置，零长度段仍可编辑但不绘制实例。阻止预览分块边界重复提交，并拒绝意外改变非目标段边界的编辑。Debug 构建、七项 CTest、scene-loader 契约、Scenario 加载、真实线路 2D/3D benchmark、Repeater 内存编辑和五轮启用场景的编辑/Save/reload benchmark 均通过；真实源文件保持不变，未执行自动点击或人工视觉检查。
@@ -342,6 +377,8 @@ This file archives completed items moved from [`TODO.md`](../TODO.md). Keep new 
 - [x] 当相机位于官方 `Curve.Interpolate` 区间内时，在 3D 线路信息叠加层同时显示两个端点的曲线半径与超高，以非零端点方向箭头和三角箭头分隔；省略参数的 Interpolate 保持其求值后的继承值，两端求值半径均为零时使用本地化“直线”标签
 - [x] 在 3D 场景中为每个 `Curve.Interpolate` 插值点显示与其他曲线半径标牌同款的标牌，内容为求值后的半径、超高和曲线方向，求值半径为零时显示 `Intpl. 0`；标牌支持拾取和共享的蓝色高亮。其后续基于源码的编辑/删除功能归档于上方“轨道几何”条目。
 - [x] 通过尺寸可调的实时 3D 操纵器编辑 `Structure.Put`、`Signal.Put` 和 `Repeater.Begin` 的 X/Y/Z 位置；检查器按钮可在 `Put`/`Put0`、`Begin`/`Begin0` 间双向转换，Put0/Begin0 提供仅 Z 轴、整米步进的放置/起始里程操纵器
+- [x] 为 `Structure.Put`、`Repeater.Begin` 和完整式 `Signal.Put` 增加三轴旋转操纵器（S1）。支持连续拖动、Shift 15° 吸附和 Esc 恢复起始草稿，沿用现有源码应用与保存流程。
+- [x] 用场景工具栏中相邻的图标切换平移和旋转（S3.2）。支持旋转的目标从平移开始。当前模式键带边框并禁用，检查器成功同步具备旋转资格的目标后才可切换。
 - [x] 在 3D 场景中将 `Sound3D.Put` 的标签尖端定位到相对自轨道的固定 X/Y 音源；通过实时 X/Y/Z 操纵器编辑 X/Y（0.001 m）或 distance（Z 轴整米），不改变 `Put(x, y)` 语法或音频播放行为
 - [x] 为 `Structure.PutBetween` 的全部检查器字段提供精确的实时顶点变形预览，并通过仅 Z 轴、整米步进的 3D 操纵器编辑 `distance`
 - [x] 通过位于对应轨道中心线上的仅 Z 轴整米操纵器编辑显式 Repeater EndDistance，实时更新实例数量，并在他轨道上按自轨道 distance 比例换算拖动
@@ -356,21 +393,34 @@ This file archives completed items moved from [`TODO.md`](../TODO.md). Keep new 
 - [x] 编辑或删除已有驾驶台亮度设定位置
 - [x] 编辑或删除已有雾效果
 - [x] 将旧式线性雾语句 `Legacy.Fog(start, end, red, green, blue)` 解析为类型化快照行，并在独立列表及平面图/3D 标牌中按源值显示
-- [x] 为 `Legacy.Fog` 加入基于源码的编辑、延迟删除及“效果”向导结构化新建，支持里程编辑、稳定身份、表格/标记/雾效果即时刷新及 Apply/Save/Revert。五项参数必填且为有限数值，保留兼容数值以及未修改的表达式、编码、注释和换行。扩展类型化编辑合同测试，并新增仅操作内存的 `--debug-headless-legacy-fog-edit` 验证；Debug 构建、全部七项 CTest、真实线路与空地图 headless，以及 GUI 编辑/删除/新建/Revert 和临时副本 Save/reload 均通过。
+- [x] 为 `Legacy.Fog` 加入基于源码的编辑、延迟删除及“效果”向导结构化新建，支持里程编辑、稳定身份、表格/标记/雾效果即时刷新及 Apply/Save/Revert。五项参数必填且为有限数值，保留兼容数值以及未修改的表达式、编码、注释和换行。扩展类型化编辑合同测试，并新增仅操作内存的 `legacy-fog-edit` 验证。Debug 构建、全部七项 CTest、真实线路与空地图的 `legacy-fog-edit` 验证，以及 GUI 编辑/删除/新建/Revert 和临时副本 Save/reload 均通过。
 - [x] 为 `Light.Ambient`、`Light.Diffuse` 和 `Light.Direction` 加入基于源码的编辑和延迟删除，并在三语“光照效果”界面加入固定里程 `0` 的“效果”向导模板。根地图及全部 Include 中每类仍只允许一条基础语法正确的语句；RGB 范围、Direction 里程、完整重解析/语义证明、原始表达式保持及内存 Apply/Save/Revert 行为均继续校验。不实现标记或 3D 光照模拟
 
 ### 用户界面与辅助功能
 
+- [x] 完成 [S13 他列车启用时间与停止点](devplan.md#s13)。GUI 与 CLI 支持编辑和新建两类语句，覆盖两种启用时间形式、触发与停止里程以及稳定来源身份。Debug 契约和全屏 GUI 验证了队列、路径和标记定位、Include 写盘、重载与恢复。
+- [x] 修正 [S13 他列车列表](devplan.md#s13)。启用时间和触发里程可在列表内编辑。关闭编辑模式时输入框只读，新增按钮保持可见并灰显，该规则已写入 UI 技能。重载同一地图时保留路径勾选。GSR 121M 的 GUI 保存和 CLI 读回验证通过，测试源文件已按字节恢复。
+- [x] 完成 [S11 画布图像导出](devplan.md#s11)。「文件 → 导出图像」按当前构图保存五种画布及其背景和标注。类型化离屏接口共用 PNG 合成与写出流程。Debug、Release 构建、七项 CTest、实图无窗验证和 GUI 验收通过。
+- [x] 完成 [S12 统一 CLI 与日常地图编辑](devplan.md#s12)。交互与单次命令共用解析、类型化工作副本和五种 PNG 导出，Debug 迁移了 45 个诊断命令。Debug 和 Release 均通过 CLI 契约、终端测试及实图保存重开验证。
+- [x] 完成 [S12 CLI 问题修复](devplan.md#s12)。控制台启动器 `kme-cli.exe` 运行交互会话和单次命令，终端会话显示统一版本和 `>>` 提示符。两种构建均通过 PowerShell CLI 契约。PowerShell 和 cmd 的键盘输入通过验证。实图完成保存、重开和字节级恢复验证。
+- [x] 完成 [S10 统一版本与构建信息](devplan.md#s10)。六语「关于」共用应用版本，并显示构建时的 Git 提交哈希和分支。Debug 和 Release 均通过六语界面验收。独立工作区验证了切换分支、新建提交和进入分离 HEAD 后的增量更新。
+- [x] 完成 [S9 多步撤销、重做与后台热应用](devplan.md#s9)。字段和拖动结束后自动入队，校验通过后发布工作副本和视图。保存等待队列，撤销与重做按事务回放。同一对象在热应用后保持 3D 操纵器模式。指定线路实机通过写盘、重开、恢复原值、旋转、撤销、重做和全部还原验收。
+- [x] 为车站、布景、信号现示、音效和 3D 音效列表添加键单元格注释（S8）。通过键单元格右键新建、编辑或删除注释，随表格应用进入工作副本，再由工具栏保存。信号主行与各物理辉光行独立存放注释。Debug 构建、七项 CTest、无界面编辑往返和信号列契约通过。指定线路的全屏验收覆盖五类列表的应用与悬停，以及信号主行和辉光行的实际保存、计数归零、重开与恢复原始文件。
+- [x] 为 2D 平面图和 3D 场景添加地图元素单击快捷操作（S6）。两处画布均可点选里程并打开预填的新建向导。开启编辑后，在 3D 选择模式单击高亮的可编辑对象或标记可打开属性。Debug 检查和指定线路的全屏 GUI 验收覆盖里程预填、无效点击、重叠目标、单击与拖动以及两处工具栏的六语提示。
+- [x] 将里程新建扩展至纵断面图和曲线半径图（S6 后续优化）。三个 2D 视图共用测量信息、平面图红叉和图表红色竖线。3D 里程新建工具通过左键单击打开向导。Debug 检查和指定线路的全屏 GUI 验收覆盖读数与预填一致性、图表平移、范围外点击及 3D 里程和对象交互。
+- [x] 在状态栏最右侧显示待保存的新增、删除和更改数量（S4）。计数来自已应用的地图编辑账本，包含资源列表行。Debug 编辑往返验证覆盖混合变更、重复编辑、还原和保存冲突。真实线路 GUI 验收验证了保存、重载和切图。
+- [x] 为全部 606 个本地化 UI 键新增韩语，并新增 README、用户手册、开发者指南和 AI 辅助开发指南的韩语版。语言菜单提供 `한국어`，配置保存为 `language=ko`，韩文字形由 Windows 自带的 Malgun Gothic 提供。Debug 构建、全部七项 CTest 和 headless 设置往返验证通过。界面切换、重启恢复、字形显示、排版和措辞留待人工确认。
 - [x] 为全部 605 个本地化 UI 键新增香港繁体中文，采用香港用语，表格 row/column/cell 分别使用「行／欄／單元格」。在 `中文` 子菜单的 `台湾繁體` 后加入 `香港繁體`，支持规范保存值 `zh-HK`。保留原有四套文案、未本地化的诊断正文和参数标签、字体以及编辑与后台行为。Debug 构建与全部七项 CTest 通过，涵盖五语键集、占位符、语言查找和香港关键术语检查。菜单操作、重启后的语言保持、缺字、排版和实际措辞留待人工确认；本次未运行 headless 或 GUI 自动化测试。
 - [x] 通过普通 `//--kme--message-from-creator:"content"` 注释实现 Message from Creator。在新建地图元素向导的“其它”分类中，将单行原文消息插入所选 Map 文件头下方；弹窗分页展示主地图和已加载 Include 中的消息，同一物理位置只显示一次，并在 `history.ini` 中按主 Map 持久保存抑制偏好，不受最近文件列表限制。“辅助信息 -> 其它 -> 自定义消息”标签页显示源码位置，支持编辑、删除及页内“应用”，保存／撤销使用顶部工具栏并沿用共享源码编辑流程。补充类型化契约与隔离夹具的 Debug headless 验证。
-- [x] 为 `PreTrain.Pass` 接入基于源码的里程／时间编辑与延迟删除，复用现有 2D／3D 标记菜单，并在新建地图元素向导的“信号”分类加入模板。单个时间框识别不带引号的 `hh:mm:ss` 或有限秒数，保留参数类型及未修改的表达式；沿用 Apply/Save/Revert、稳定 edit ID、语义验证和编码感知写回，不修改公共 ABI。补充类型化快照／编辑合同及仅操作内存的 `--debug-headless-pretrain-edit` 验证。
+- [x] 为 `PreTrain.Pass` 接入基于源码的里程／时间编辑与延迟删除，复用现有 2D／3D 标记菜单，并在新建地图元素向导的“信号”分类加入模板。单个时间框识别不带引号的 `hh:mm:ss` 或有限秒数，保留参数类型及未修改的表达式。沿用 Apply/Save/Revert、稳定 edit ID、语义验证、编码感知写回和现有公共 ABI。补充类型化快照／编辑合同及仅操作内存的 `pretrain-edit` 验证。
 
 - [x] 将“新建地图元素向导”和“新建文件向导”改为长宽均可调整，同时保留首次使用时的 `980x660` 默认尺寸；以按比例伸缩、可用鼠标左右拖动的双栏布局替换固定模板区/表单区，并通过现有 `settings/imgui.ini` 生命周期分别恢复窗口几何信息和各向导的分栏权重。
 - [x] 优化编辑时的应用／保存速度：为 Apply／Save／Delete 增加控制台分段计时、执行次数和总体用时，并在既有中／英／日状态文本后显示耗时，覆盖必要的延迟 Inspector／3D 刷新。合并事务内刷新，以完整模型／场景刷新覆盖局部工作，按需构造距离索引，并移动保存编码字节以避免复制，保留全部源码验证与事务写回保护。新增支持 3D 关闭／开启的真实线路 Debug 编辑基准，Save 使用独立临时副本，核对源文件完整性及刷新／回滚断言。大型线路的解析与安全验证仍可能超过一秒；尚未测得 Save 总体提速。
 
-- [x] 新增初版 `文件 -> 新建...` 及三语“新建文件向导”，可在不覆盖已有文件的前提下新建仅含文件头的 `BveTs Map 2.02` 地图或 Structure、Signal、Sound、Sound3D、Station 列表文件。选择已加载地图时，会暂存类型化 `include`/`*.Load` 引用，正常“保存”才提交；“撤销”会保留已创建文件。预设仍为空；该初始范围不新建场景文件或列表行，场景文件新建功能见下方后续事项。
+- [x] 新增初版 `文件 -> 新建...` 及三语“新建文件向导”，可在不覆盖已有文件的前提下新建仅含文件头的 `BveTs Map 2.02` 地图或 Structure、Signal、Sound、Sound3D、Station 列表文件。选择已加载地图时，会暂存类型化 `include`/`*.Load` 引用，正常“保存”才提交；“撤销”会保留已创建文件。初版向导为项目模板预留了“预设”分类。
 - [x] 为五种资源列表“新建文件向导”模板加入已有文件导入/复用，并在对应表格空态加入“新建或导入文件”入口。导入会填入仍可编辑的路径/文件名/后缀，已有普通文件只会被引用而不修改，重复资源列表引用会禁用，替换仍通过顶部路径的“更换文件...”。
 - [x] 在“新建文件向导”中新增“场景文件”分类与 `BveTs Scenario 2.00` 模板。场景表单不再提供“导入文件”和“在以下文件中引用”，改为显示与“Scenario 文件”标签页相同的 8 个官方字段；“确定”以排他方式创建文件并按官方键序写入非空字段（UTF-8/CRLF），写入后重新解析验证；“确定并载入”按普通打开流程载入新建文件；含权重、多候选或注释字符的值会被拒绝，权重与多候选编辑仍在“Scenario 文件”标签页进行。
+- [x] 完成 S2 的 **BVETs Project** 预设。按项目名和目录一次生成场景、README、地图和五种空白资源列表。排他发布前校验相对引用，失败时回滚本次请求生成的内容。已验收向导中的目录选择和载入、已有目标保护，以及首个资源行和地图元素的保存重开。
 - [x] Dear ImGui Docking 多窗口布局
 - [x] 简体中文、英文、日文界面语言切换
 - [x] 为全部 605 个本地化 UI 键新增台湾繁体中文，在 `中文` 子菜单下提供 `简体` 和 `台湾繁體`，支持规范保存值 `zh-TW` 和微軟正黑體字体回退。保留原有三套字典及未本地化的诊断正文和参数标签。Debug 构建与全部七项 CTest 通过，涵盖四语键集、占位符、语言查找和术语检查；菜单操作、重启后的语言保持、字形与排版留待人工确认。本次未运行 headless 或 GUI 自动点击测试。
@@ -399,3 +449,8 @@ This file archives completed items moved from [`TODO.md`](../TODO.md). Keep new 
 - [x] 修复空白地图/新建引用工作流：`Include` 与五种 `*.Load` 引用可选择任意已加载的非资源列表地图源文件，包括完全无距离语句的空白地图；“新建地图元素”向导也可选择这些目标，对于只有零或一条数值距离语句的源文件，会在不移动既有语句的前提下追加规范尾部距离块；仅有文件头的资源列表可通过“新增行”按钮或右键插入直接创建首行，maploader 将该行按相应格式的初始 CSV 字段数追加到文件头之后（Signal 后续可调整宽度）；同一账本同时含有未保存 `*.Load` 插入与资源列表行编辑时改为两阶段规划，使列表行 editId 在已包含新 Load 的临时工作副本中解析，消除 `unsupported or unknown editId` 报错；资源列表右键菜单动作延迟到表格渲染结束后执行，修复点击“在下方新增行”时崩溃的问题。
 - [x] 将全局保存快捷键从 `Ctrl+S` 改为 `Ctrl+Shift+S`，并在 3D 画布悬停时屏蔽该保存组合键对应的 `S` 后退输入；普通 `S` 与 `Ctrl+S` 相机移动保持不变。
 - [x] 修复 3D 场景线路信息中的 `Curve.Interpolate` 显示：两端求值后的半径均为零时复用现有本地化“直线”标签；任一端半径非零时仍显示两个端点。
+- [x] 2D 平面图拖动结束并更新线形后，同步刷新其他标记的位置。
+- [x] 使用当前主题色增强启用的图标按钮背景，提高与禁用状态的对比度。
+- [x] 纵断面图在编辑模式下支持拖动坡度标记。
+- [x] 同一曲线语句的圆曲线段与缓和段共用一个半径标签。
+- [x] 2D 视图从测量切换到编辑模式时，纵断面图和曲线半径图同步切换。

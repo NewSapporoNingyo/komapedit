@@ -32,6 +32,9 @@ namespace {
     X(edit_reset_memory, kv_edit_reset_memory) \
     X(edit_apply_typed, kv_edit_apply_typed) \
     X(edit_commit_typed, kv_edit_commit_typed) \
+    X(edit_replay_create, kv_edit_replay_create) \
+    X(edit_replay_prepare_typed, kv_edit_replay_prepare_typed) \
+    X(edit_replay_free, kv_edit_replay_free) \
     X(get_last_error, kv_get_last_error) \
     X(free_handle, kv_free) \
     X(free_string, kv_free_string)
@@ -116,11 +119,6 @@ MaploaderRuntime& maploader_runtime() {
 
 extern "C" {
 
-uint32_t kv_api_version(void) {
-    MaploaderRuntime& runtime = maploader_runtime();
-    return runtime.available() ? runtime.api_version() : 0u;
-}
-
 void kv_set_log_callback(KvLogCallback callback) {
     MaploaderRuntime& runtime = maploader_runtime();
     if (runtime.available()) runtime.set_log_callback(callback);
@@ -145,9 +143,7 @@ const KvScenarioRouteCandidate* kv_resolve_scenario_routes(
 }
 
 void kv_free_scenario_candidates(const KvScenarioRouteCandidate* candidates) {
-    if (!candidates) return;
-    MaploaderRuntime& runtime = maploader_runtime();
-    if (runtime.available()) runtime.free_scenario_candidates(candidates);
+    if (candidates) maploader_runtime().free_scenario_candidates(candidates);
 }
 
 const KvScenarioSnapshot* kv_load_scenario_snapshot(
@@ -159,9 +155,7 @@ const KvScenarioSnapshot* kv_load_scenario_snapshot(
 }
 
 void kv_free_scenario_snapshot(const KvScenarioSnapshot* snapshot) {
-    if (!snapshot) return;
-    MaploaderRuntime& runtime = maploader_runtime();
-    if (runtime.available()) runtime.free_scenario_snapshot(snapshot);
+    if (snapshot) maploader_runtime().free_scenario_snapshot(snapshot);
 }
 
 const KvScenarioSnapshot* kv_save_scenario_document(
@@ -281,21 +275,35 @@ int kv_edit_commit_typed(void* handle, KvEditReportSnapshot* out_report,
         : 0;
 }
 
+KvEditReplay* kv_edit_replay_create(const void* handle) {
+    MaploaderRuntime& runtime = maploader_runtime();
+    return runtime.available() ? runtime.edit_replay_create(handle) : nullptr;
+}
+
+int kv_edit_replay_prepare_typed(KvEditReplay* replay, const KvEditBatch* batch,
+                                 void** out_candidate, KvEditReportSnapshot* out_report,
+                                 uint64_t out_size) {
+    MaploaderRuntime& runtime = maploader_runtime();
+    return runtime.available()
+        ? runtime.edit_replay_prepare_typed(replay, batch, out_candidate, out_report, out_size)
+        : 0;
+}
+
+void kv_edit_replay_free(KvEditReplay* replay) {
+    if (replay) maploader_runtime().edit_replay_free(replay);
+}
+
 const char* kv_get_last_error(void) {
     MaploaderRuntime& runtime = maploader_runtime();
     return runtime.available() ? runtime.get_last_error() : runtime.load_error();
 }
 
 void kv_free(void* handle) {
-    if (!handle) return;
-    MaploaderRuntime& runtime = maploader_runtime();
-    if (runtime.available()) runtime.free_handle(handle);
+    if (handle) maploader_runtime().free_handle(handle);
 }
 
 void kv_free_string(const char* text) {
-    if (!text) return;
-    MaploaderRuntime& runtime = maploader_runtime();
-    if (runtime.available()) runtime.free_string(text);
+    if (text) maploader_runtime().free_string(text);
 }
 
 } // extern "C"

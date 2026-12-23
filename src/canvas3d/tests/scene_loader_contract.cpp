@@ -65,7 +65,6 @@ bool model_bounds_contract() {
         {"infinite", "0;0;0;,1e39;0;0;,0;1;0;;", 0, 0, false},
         {"nan", "0;0;0;,nan;0;0;,0;1;0;;", 0, 0, false},
     };
-    ModelLoaderClient loader;
     bool passed = true;
     for (const auto& test : cases) {
         const auto path = fixture.directory / (std::string(test.name) + ".x");
@@ -76,7 +75,7 @@ bool model_bounds_contract() {
         }
         MlMeshData data{};
         std::string error;
-        const bool loaded = loader.load(path.u8string(), data, error);
+        const bool loaded = ModelLoaderClient::load(path.u8string(), data, error);
         if (test.valid) {
             const auto bounds_close = [](float actual, double expected) {
                 return std::isfinite(actual) &&
@@ -93,7 +92,7 @@ bool model_bounds_contract() {
                 !data.parts && data.part_count == 0 && !data.materials &&
                 data.material_count == 0 && passed;
         }
-        if (loaded) loader.free_model(data);
+        if (loaded) ModelLoaderClient::free_model(data);
         passed = !data.vertices && data.vertex_count == 0 &&
             !data.indices && data.index_count == 0 && !data.parts &&
             data.part_count == 0 && !data.materials && data.material_count == 0 && passed;
@@ -141,7 +140,7 @@ bool repeater_hydration_contract(const std::string& model_path) {
     if (!fixture.handle || !kv_get_map_snapshot(fixture.handle, KV_MAP_SNAPSHOT_VERSION,
                                                 &snapshot, sizeof(snapshot))) return false;
     MapModel model = hydrate_map_snapshot(snapshot, map_path.u8string(), 0);
-    if (model.repeaters.empty() || repeater_structure_keys(model.repeaters.front()) !=
+    if (model.repeaters.empty() || model.repeaters.front().repeater_keys !=
         std::vector<std::string>{"A name;part", "missing", "C", "A name;part"}) return false;
     Canvas3DScene scene;
     Canvas3DTrackPath track;
@@ -167,12 +166,134 @@ bool repeater_hydration_contract(const std::string& model_path) {
     set_inspector_row_field_value(edited, "repeater", "structureKeys.0", "C", 0);
     set_inspector_row_field_value(edited, "repeater", "structureKeys.1", "A name;part", 0);
     set_inspector_row_field_value(edited, "repeater", "structureKeys.count", "2", 0);
-    if (repeater_structure_keys(edited) != std::vector<std::string>{"C", "A name;part"} ||
+    if (edited.repeater_keys != std::vector<std::string>{"C", "A name;part"} ||
         edited.cells.count("_structureKeys.2") != 0) return false;
     std::ifstream unchanged(map_path, std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(unchanged), {}) == source;
 }
 } // namespace
+
+bool Canvas3D::Impl::debug_check_put_between_preview_worker(const std::string& valid_model_path) {
+    using Failure = ScenePutBetweenPreviewResult::Failure;
+    stop_scene_put_between_preview_worker();
+    Canvas3DTrackPath left_track;
+    left_track.points.emplace_back();
+    Canvas3DTrackPath right_track = left_track;
+    right_track.points.front().x = 1.0;
+
+    const auto submit_and_wait = [&]() -> std::optional<ScenePutBetweenPreviewResult> {
+        const std::uint64_t sequence = submit_scene_put_between_preview_job({
+            0, scene_geometry_generation, {"put-between-worker-contract", valid_model_path,
+                {true, 0.0, 0, {}, &left_track, &left_track, &right_track}}});
+        for (int attempt = 0; attempt < 5000; ++attempt) {
+            if (auto result = take_scene_put_between_preview_result()) {
+                if (result->sequence == sequence && result->geometry_generation == scene_geometry_generation) {
+                    return result;
+                }
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return std::nullopt;
+    };
+
+    g_debug_put_between_derive_throw_countdown.store(1);
+    const auto failed = submit_and_wait();
+    bool exception_reported = false;
+    if (failed && failed->failure == Failure::Exception) {
+        try {
+            std::rethrow_exception(failed->exception);
+        } catch (const std::runtime_error& error) {
+            exception_reported = std::string_view(error.what()) ==
+                "debug injected PutBetween derivation failure";
+        }
+    }
+
+    debug_faults.put_between_allocation_failure.store(true);
+    const auto allocation_failure = submit_and_wait();
+    const auto after_allocation_failure = submit_and_wait();
+    const bool task_recovered = allocation_failure && allocation_failure->failure == Failure::Allocation &&
+        after_allocation_failure && after_allocation_failure->derived.ok;
+    stop_scene_put_between_preview_worker();
+
+    debug_faults.put_between_start_failure = true;
+    const auto exited = submit_and_wait();
+    const bool worker_joined = exited && exited->failure == Failure::WorkerExited &&
+        !scene_put_between_preview_worker.joinable();
+    const auto retried = submit_and_wait();
+    stop_scene_put_between_preview_worker();
+    g_debug_put_between_derive_throw_countdown.store(0);
+    debug_faults.put_between_allocation_failure.store(false);
+    return exception_reported && task_recovered && worker_joined && retried && retried->derived.ok &&
+        !scene_put_between_preview_worker.joinable();
+}
+
+bool Canvas3D::Impl::debug_check_put_between_preview_refresh(const std::string& path) {
+    std::mutex hold_first_job;
+    std::atomic<bool> started{false};
+    Impl replay(device, {});
+    Canvas3DScene scene;
+    scene.max_distance = 25.0;
+    scene.tracks = {
+        {"0", {{0.0, 0.0, 0.0, 0.0}, {25.0, 0.0, 25.0, 0.0}}},
+        {"right", {{0.0, 2.0, 0.0, 0.0}, {25.0, 4.0, 25.0, 0.0}}},
+    };
+    auto& object = scene.objects.emplace_back();
+    object.kind = Canvas3DSceneObjectKind::Structure;
+    object.structure_put_between = true;
+    object.edit_id = "between-refresh";
+    auto& instance = scene.instances.emplace_back();
+    instance.model_path = path;
+    instance.object_index = 0;
+    instance.put_between = true;
+    instance.distance = 5.0;
+    instance.put_between_track_key1 = "0";
+    instance.put_between_track_key2 = "right";
+    const auto baseline = put_between_target_from_instance(object.edit_id, instance);
+    auto draft = baseline;
+    draft.distance = 12.0;
+    std::string error;
+    if (!replay.load_scene(std::move(scene), error, false, false)) return false;
+    if (replay.scene_worker.joinable()) replay.scene_worker.join();
+    replay.upload_pending_scene_models();
+    const auto wait_until = [](const auto& ready) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        do {
+            if (ready()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        } while (std::chrono::steady_clock::now() < deadline);
+        return false;
+    };
+    std::unique_lock<std::mutex> pause(hold_first_job);
+    replay.debug_faults.put_between_job_started = [&] {
+        started.store(true);
+        std::lock_guard<std::mutex> lock(hold_first_job);
+    };
+    if (!replay.set_scene_placement_edit_target(draft, true) ||
+        !wait_until([&] { return started.load(); })) return false;
+    const auto first_sequence = replay.scene_structure_edit.preview_sequence;
+    if (!replay.update_scene_placement_instance(baseline) ||
+        replay.scene_structure_edit.preview_sequence != 0 ||
+        replay.scene_put_between_preview_latest_sequence == first_sequence) return false;
+    pause.unlock();
+
+    const auto result_waiting = [&] {
+        std::lock_guard<std::mutex> lock(replay.scene_put_between_preview_mutex);
+        return replay.scene_put_between_preview_completed.has_value();
+    };
+    if (!replay.set_scene_placement_edit_target(draft, true) ||
+        !wait_until(result_waiting) || !replay.update_scene_placement_instance(baseline)) return false;
+    replay.apply_scene_put_between_preview_result();
+    if (replay.scene_structure_edit.preview_sequence != 0 ||
+        !replay.scene_structure_edit.preview_model_key.empty() ||
+        replay.scene_data.instances.front().distance != baseline.distance) return false;
+
+    if (!replay.set_scene_placement_edit_target(draft, true) || !wait_until(result_waiting)) return false;
+    replay.apply_scene_put_between_preview_result();
+    return replay.scene_structure_edit.completed.distance == draft.distance &&
+        !replay.scene_structure_edit.preview_model_key.empty() &&
+        replay.scene_data.instances.front().distance == draft.distance;
+}
 
 Canvas3DSceneLoaderContractResult Canvas3D::Impl::debug_run_scene_loader_contract(
     const std::string& valid_model_path,
@@ -188,27 +309,41 @@ Canvas3DSceneLoaderContractResult Canvas3D::Impl::debug_run_scene_loader_contrac
     };
     auto reset_scene_worker_state = [&]() {
         stop_scene_loader();
-        clear_pending_scene_model_uploads();
         for (auto& entry : scene_models) release_scene_model(entry.second);
         scene_models.clear();
         scene_cancel.store(false);
         scene_worker_running.store(false);
         scene_model_worker_limit = 1;
-        debug_copy_cpu_model_throw_countdown.store(0);
-        debug_scene_log_failure.store(false);
-        debug_helper_start_failure_at.store(0);
-        debug_texture_allocation_throw_countdown.store(0);
-        debug_scene_index_buffer_failure_countdown.store(0);
+        debug_faults.copy_cpu_model_throw_countdown.store(0);
+        debug_faults.log_failure.store(false);
+        debug_faults.helper_start_failure_at.store(0);
+        debug_faults.texture_allocation_throw_countdown.store(0);
+        debug_faults.index_buffer_failure_countdown.store(0);
         g_debug_put_between_derive_throw_countdown.store(0);
         g_debug_put_between_prepare_count.store(0);
         release_scene_texture_cache();
     };
     auto pending_uploads = [&]() {
         std::lock_guard<std::mutex> lock(scene_upload_mutex);
-        return scene_pending_uploads;
+        std::vector<CpuModelData> outputs;
+        for (const auto& group : scene_pending_uploads) {
+            outputs.insert(outputs.end(), group.outputs.begin(), group.outputs.end());
+        }
+        return outputs;
     };
 
     try {
+        std::string shader_error;
+        debug_faults.marker_compile_failure = true;
+        const bool failed_as_expected = !ensure_scene_pipeline(shader_error) &&
+            !shader_error.empty() && !scene_marker_vertex_shader && !scene_marker_pixel_shader &&
+            !scene_marker_pick_pixel_shader && !scene_marker_mask_pixel_shader &&
+            !scene_marker_input_layout && !scene_marker_constant_buffer && !scene_marker_pick_constant_buffer;
+        shader_error.clear();
+        result.shader_pipeline_retry = failed_as_expected && ensure_scene_pipeline(shader_error) &&
+            scene_marker_vertex_shader && scene_marker_mask_pixel_shader && scene_marker_pick_constant_buffer;
+        result.model_preview_reference_grid = debug_check_model_preview_reference_grid(result.error);
+
         result.model_bounds = model_bounds_contract();
         CpuModelData radius_overflow;
         const float maximum_coordinate = std::numeric_limits<float>::max();
@@ -302,13 +437,13 @@ Canvas3DSceneLoaderContractResult Canvas3D::Impl::debug_run_scene_loader_contrac
 
         std::string texture_error;
         ID3D11ShaderResourceView* allocation_texture = nullptr;
-        debug_texture_allocation_throw_countdown.store(1);
+        debug_faults.texture_allocation_throw_countdown.store(1);
         const bool allocation_texture_loaded = load_texture(
             valid_texture_path, &allocation_texture, texture_error);
         result.texture_allocation_cleanup = !allocation_texture_loaded &&
             !allocation_texture && !texture_error.empty();
         release_com(allocation_texture);
-        debug_texture_allocation_throw_countdown.store(0);
+        debug_faults.texture_allocation_throw_countdown.store(0);
 
         release_scene_texture_cache();
         scene_stats_value.texture_cache_hit_count = 0;
@@ -341,7 +476,7 @@ Canvas3DSceneLoaderContractResult Canvas3D::Impl::debug_run_scene_loader_contrac
             upload_failure.scene_key = "upload-failure";
             upload_failure.shared_model_key.clear();
             scene_models.try_emplace(upload_failure.scene_key);
-            debug_scene_index_buffer_failure_countdown.store(1);
+            debug_faults.index_buffer_failure_countdown.store(1);
             std::string upload_error;
             const bool upload_succeeded =
                 upload_scene_model(upload_failure, upload_error);
@@ -355,7 +490,7 @@ Canvas3DSceneLoaderContractResult Canvas3D::Impl::debug_run_scene_loader_contrac
                 failed_model->second.parts.empty() &&
                 failed_model->second.materials.empty() &&
                 !failed_model->second.error.empty() && !upload_error.empty();
-            debug_scene_index_buffer_failure_countdown.store(0);
+            debug_faults.index_buffer_failure_countdown.store(0);
         }
 
         Canvas3DTrackPath left_track;
@@ -375,7 +510,11 @@ Canvas3DSceneLoaderContractResult Canvas3D::Impl::debug_run_scene_loader_contrac
             second_between.key = "between-b";
             second_between.put_between.flag = 1;
             std::vector<SceneModelLoadRequest> requests{between, second_between};
-            if (include_regular) requests.push_back(normal);
+            if (include_regular) {
+                auto base = normal;
+                base.key = valid_model_path;
+                requests.push_back(std::move(base));
+            }
             for (const SceneModelLoadRequest& request : requests) scene_models.try_emplace(request.key);
             start_scene_model_worker(requests);
             if (scene_worker.joinable()) scene_worker.join();
@@ -402,6 +541,14 @@ Canvas3DSceneLoaderContractResult Canvas3D::Impl::debug_run_scene_loader_contrac
                     }
                 }
             }
+            if (include_regular) {
+                outputs_match = outputs_match && outputs.front().scene_key == valid_model_path;
+                upload_pending_scene_models();
+                for (const auto& request : requests) {
+                    outputs_match = outputs_match &&
+                        scene_models.at(request.key).state == SceneModelGpu::State::Ready;
+                }
+            }
             result.put_between_preparation = result.put_between_preparation &&
                 outputs_match && g_debug_put_between_prepare_count.load() == 1;
             record_release_counts();
@@ -409,27 +556,33 @@ Canvas3DSceneLoaderContractResult Canvas3D::Impl::debug_run_scene_loader_contrac
 
         reset_scene_worker_state();
         ModelLoaderClient::debug_reset_counts();
-        debug_copy_cpu_model_throw_countdown.store(1);
-        debug_scene_log_failure.store(true);
-        scene_models.try_emplace("copy-failure");
+        debug_faults.copy_cpu_model_throw_countdown.store(1);
+        debug_faults.log_failure.store(true);
         SceneModelLoadRequest copy_failure;
         copy_failure.key = "copy-failure";
         copy_failure.source_path = valid_model_path;
-        start_scene_model_worker({copy_failure});
+        auto derived_failure = copy_failure;
+        derived_failure.key = "derived-copy-failure";
+        derived_failure.put_between.enabled = true;
+        scene_models.try_emplace(copy_failure.key);
+        scene_models.try_emplace(derived_failure.key);
+        start_scene_model_worker({copy_failure, derived_failure});
         if (scene_worker.joinable()) scene_worker.join();
-        const std::vector<CpuModelData> failure_outputs = pending_uploads();
-        result.copy_exception = !scene_worker_running.load() &&
-            !debug_scene_log_failure.load() &&
-            failure_outputs.size() == 1 && !failure_outputs[0].ok &&
-            failure_outputs[0].error.find("debug injected CPU model copy failure") !=
-                std::string::npos;
+        upload_pending_scene_models();
+        result.copy_exception = !scene_worker_running.load() && !debug_faults.log_failure.load();
+        for (const auto* request : {&copy_failure, &derived_failure}) {
+            const auto& model = scene_models.at(request->key);
+            result.copy_exception = result.copy_exception &&
+                model.state == SceneModelGpu::State::Failed &&
+                model.error.find("debug injected CPU model copy failure") != std::string::npos;
+        }
         record_release_counts();
 
         reset_scene_worker_state();
         ModelLoaderClient::debug_reset_counts();
         scene_model_worker_limit = 3;
-        debug_helper_start_failure_at.store(2);
-        debug_scene_log_failure.store(true);
+        debug_faults.helper_start_failure_at.store(2);
+        debug_faults.log_failure.store(true);
         std::vector<SceneModelLoadRequest> helper_requests;
         for (size_t index = 0; index < 3; ++index) {
             SceneModelLoadRequest request;
@@ -440,52 +593,17 @@ Canvas3DSceneLoaderContractResult Canvas3D::Impl::debug_run_scene_loader_contrac
         }
         start_scene_model_worker(helper_requests);
         if (scene_worker.joinable()) scene_worker.join();
-        const auto helper_outputs = pending_uploads();
+        upload_pending_scene_models();
         result.copy_exception = result.copy_exception && !scene_worker_running.load() &&
-            !debug_scene_log_failure.load() && scene_model_worker_count_value.load() == 2 &&
-            helper_outputs.size() == helper_requests.size() &&
-            std::all_of(helper_outputs.begin(), helper_outputs.end(), [](const CpuModelData& output) {
-                return !output.ok && !output.error.empty();
+            !debug_faults.log_failure.load() && scene_model_worker_count_value.load() == 2 &&
+            std::all_of(scene_models.begin(), scene_models.end(), [](const auto& entry) {
+                return entry.second.state == SceneModelGpu::State::Failed && !entry.second.error.empty();
             });
         record_release_counts();
 
         reset_scene_worker_state();
-        stop_scene_put_between_preview_worker();
         ModelLoaderClient::debug_reset_counts();
-        g_debug_put_between_derive_throw_countdown.store(1);
-        start_scene_put_between_preview_worker();
-        if (scene_put_between_preview_worker.joinable()) {
-            ScenePutBetweenPreviewJob job;
-            job.sequence = 1;
-            job.geometry_generation = 1;
-            job.request.key = "put-between-failure";
-            job.request.source_path = valid_model_path;
-            job.request.put_between.enabled = true;
-            {
-                std::lock_guard<std::mutex> lock(scene_put_between_preview_mutex);
-                scene_put_between_preview_latest_sequence = job.sequence;
-                scene_put_between_preview_pending = std::move(job);
-                scene_put_between_preview_completed.reset();
-            }
-            scene_put_between_preview_cv.notify_one();
-            for (int attempt = 0; attempt < 5000; ++attempt) {
-                {
-                    std::lock_guard<std::mutex> lock(scene_put_between_preview_mutex);
-                    if (scene_put_between_preview_completed) {
-                        const ScenePutBetweenPreviewResult& completed =
-                            *scene_put_between_preview_completed;
-                        result.put_between_exception = completed.source &&
-                            !completed.source->ok && !completed.derived.ok &&
-                            completed.derived.error.find(
-                                "debug injected PutBetween derivation failure") !=
-                                std::string::npos;
-                        break;
-                    }
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            }
-        }
-        stop_scene_put_between_preview_worker();
+        result.put_between_exception = debug_check_put_between_preview_worker(valid_model_path);
         record_release_counts();
 
         auto start_artificial_worker = [&]() {
@@ -502,7 +620,7 @@ Canvas3DSceneLoaderContractResult Canvas3D::Impl::debug_run_scene_loader_contrac
             std::lock_guard<std::mutex> lock(scene_upload_mutex);
             CpuModelData dummy;
             dummy.scene_key = "stale";
-            scene_pending_uploads.push_back(std::move(dummy));
+            scene_pending_uploads.emplace_back().outputs.push_back(std::move(dummy));
         };
         auto pending_upload_count = [&]() {
             std::lock_guard<std::mutex> lock(scene_upload_mutex);
@@ -520,7 +638,7 @@ Canvas3DSceneLoaderContractResult Canvas3D::Impl::debug_run_scene_loader_contrac
         std::map<std::string, SceneModelLoadRequest> subset_requests;
         subset_requests.emplace(keep_request.key, keep_request);
         const std::vector<SceneModelLoadRequest> subset_to_load =
-            reconcile_dynamic_scene_model_requests(subset_requests);
+            reconcile_scene_model_requests(subset_requests);
         result.subset_requeue = !scene_worker.joinable() &&
             !scene_worker_running.load() && pending_upload_count() == 0 &&
             scene_models.size() == 1 && scene_models.count("keep") == 1 &&
@@ -530,12 +648,38 @@ Canvas3DSceneLoaderContractResult Canvas3D::Impl::debug_run_scene_loader_contrac
         scene_models.try_emplace("remove-only");
         start_artificial_worker();
         queue_dummy_upload();
-        const std::map<std::string, SceneModelLoadRequest> empty_requests;
+        std::map<std::string, SceneModelLoadRequest> empty_requests;
         const std::vector<SceneModelLoadRequest> removal_to_load =
-            reconcile_dynamic_scene_model_requests(empty_requests);
+            reconcile_scene_model_requests(empty_requests);
         result.removal_only_cancel = !scene_worker.joinable() &&
             !scene_worker_running.load() && pending_upload_count() == 0 &&
             scene_models.empty() && removal_to_load.empty();
+        reset_scene_worker_state();
+
+        ModelLoaderClient::debug_reset_counts();
+        SceneModelLoadRequest later = keep_request;
+        later.key = "added-during-load";
+        scene_models.try_emplace(keep_request.key);
+        scene_models.try_emplace(later.key);
+        active_scene_model_requests.insert(keep_request.key);
+        start_artificial_worker();
+        start_scene_model_worker({keep_request, later, later});
+        const bool queued_once = queued_scene_model_requests.size() == 1 &&
+            queued_scene_model_requests.count(later.key) == 1;
+        scene_cancel.store(true);
+        scene_worker.join();
+        scene_cancel.store(false);
+        auto& failed_group = scene_pending_uploads.emplace_back();
+        failed_group.requests.push_back(keep_request);
+        failed_group.error = "injected initial batch failure";
+        upload_pending_scene_models();
+        if (scene_worker.joinable()) scene_worker.join();
+        upload_pending_scene_models();
+        result.active_worker_queue = queued_once &&
+            scene_models.at(keep_request.key).state == SceneModelGpu::State::Failed &&
+            scene_models.at(later.key).state == SceneModelGpu::State::Ready &&
+            queued_scene_model_requests.empty() && active_scene_model_requests.empty();
+        record_release_counts();
         reset_scene_worker_state();
 
         ModelLoaderClient::debug_reset_counts();
@@ -610,6 +754,69 @@ Canvas3DSceneLoaderContractResult Canvas3D::Impl::debug_run_scene_loader_contrac
             !scene_worker_running.load() && result.full_model_load_count == 2 && ready_with_width(2.0f);
         record_release_counts();
         clear_scene();
+
+        ModelLoaderClient::debug_reset_counts();
+        Canvas3DScene between_scene;
+        between_scene.max_distance = 25.0;
+        between_scene.tracks = {
+            {"0", {{0.0, 0.0, 0.0, 0.0}, {25.0, 0.0, 25.0, 0.0}}},
+            {"right", {{0.0, 2.0, 0.0, 0.0}, {25.0, 2.0, 25.0, 0.0}}},
+        };
+        auto& object = between_scene.objects.emplace_back();
+        object.kind = Canvas3DSceneObjectKind::Structure;
+        object.structure_put_between = true;
+        object.edit_id = "between-reload";
+        auto& instance = between_scene.instances.emplace_back();
+        instance.model_path = valid_model_path;
+        instance.object_index = 0;
+        instance.put_between = true;
+        instance.distance = 5.0;
+        instance.put_between_track_key1 = "0";
+        instance.put_between_track_key2 = "right";
+        const auto target = put_between_target_from_instance(object.edit_id, instance);
+        std::string reload_error;
+        if (!load_scene(std::move(between_scene), reload_error, false, false)) {
+            throw std::runtime_error(reload_error);
+        }
+        const auto finish_models = [&] {
+            if (scene_worker.joinable()) scene_worker.join();
+            upload_pending_scene_models();
+        };
+        const auto finish_preview = [&] {
+            for (int attempt = 0; attempt < 500; ++attempt) {
+                apply_scene_put_between_preview_result();
+                if (!scene_structure_edit.preview_model_key.empty()) return true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            return false;
+        };
+        finish_models();
+        const bool camera_ready = reset_scene_camera_pose_at_distance(8.0);
+        const auto before_camera = scene_camera_pose();
+        auto draft = target;
+        draft.distance = 12.0;
+        const bool initial_preview = set_scene_placement_edit_target(draft, true) && finish_preview();
+        const auto preview_key = scene_structure_edit.preview_model_key;
+        const auto reload_generation = scene_geometry_generation;
+        if (!reload_scene_models(reload_error)) throw std::runtime_error(reload_error);
+        const bool temporary_removed = scene_models.count(preview_key) == 0 &&
+            scene_structure_edit.preview_model_key.empty();
+        finish_models();
+        const auto reloaded_stats = scene_stats();
+        const bool preview_resumed = finish_preview();
+        const auto final_stats = scene_stats();
+        const auto after_camera = scene_camera_pose();
+        result.put_between_model_reload = camera_ready && initial_preview && temporary_removed && preview_resumed &&
+            scene_geometry_generation == reload_generation && scene_structure_edit.active &&
+            scene_structure_edit.current.distance == draft.distance &&
+            scene_structure_edit.completed.distance == draft.distance &&
+            scene_structure_edit.preview_model_key == preview_key &&
+            before_camera.distance == after_camera.distance && before_camera.x == after_camera.x &&
+            before_camera.y == after_camera.y && before_camera.z == after_camera.z &&
+            !reloaded_stats.loading && !final_stats.loading && final_stats.model_path_count == 2 &&
+            final_stats.model_ready_count == 2 && final_stats.model_failed_count == 0;
+        clear_scene();
+        record_release_counts();
     } catch (const std::exception& error) {
         result.error = error.what();
         stop_scene_put_between_preview_worker();

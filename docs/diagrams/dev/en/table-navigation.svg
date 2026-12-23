@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="en" viewBox="0 0 960 535" width="960" height="535" role="img" aria-labelledby="title desc">
+<title id="title">Following a Structure across views</title>
+<desc id="desc">A Structure row locates a plan marker or a 3D object. The return action selects the table row. Source edits use edit_id.</desc>
+<rect x="1" y="1" width="958" height="533" rx="18" fill="#FAFCFF" stroke="#CAD6E5" stroke-width="1.5"/>
+<rect x="27" y="21" width="52" height="34" rx="8" fill="#152B46" stroke="none" stroke-width="1.5"/>
+<text x="53" y="45" text-anchor="middle" fill="white" font-family="Arial, sans-serif" font-size="21" font-weight="700">08</text>
+<text x="95" y="47" text-anchor="start" fill="#152B46" font-family="Arial, sans-serif" font-size="26" font-weight="700">Following a Structure across views</text>
+<path d="M28 73H932" fill="none" stroke="#D6DFEA" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="241" y="99" width="478" height="80" rx="12" fill="#EAF3FF" stroke="#9BBFEA" stroke-width="1.5"/>
+<g transform="translate(256 111)">
+<path d="M2 4H26V24H2Z M2 10H26M2 17H26M10 10V24M19 10V24" fill="none" stroke="#1757AA" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="294" y="132" text-anchor="start" fill="#1757AA" font-family="Arial, sans-serif" font-size="20" font-weight="700">TableUiCache   /   Structure</text>
+<text x="480" y="161" text-anchor="middle" fill="#152B46" font-family="Arial, sans-serif" font-size="18" font-weight="400">Select a row → Resolve its marker index</text>
+<path d="M358 179 L358 220 L235 220 L235 257" fill="none" stroke="#6440A3" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M235 265l6 -12l-12 0Z" fill="#6440A3"/>
+<path d="M602 179 L602 220 L725 220 L725 257" fill="none" stroke="#6440A3" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M725 265l6 -12l-12 0Z" fill="#6440A3"/>
+<path d="M104 265 L104 139 L233 139" fill="none" stroke="#1757AA" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 6"/>
+<path d="M241 139l-12 -6l0 12Z" fill="#1757AA"/>
+<path d="M856 265 L856 139 L727 139" fill="none" stroke="#1757AA" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 6"/>
+<path d="M719 139l12 6l0 -12Z" fill="#1757AA"/>
+<text x="170" y="124" text-anchor="middle" fill="#1757AA" font-family="Arial, sans-serif" font-size="17" font-weight="700">Locate row</text>
+<text x="790" y="124" text-anchor="middle" fill="#1757AA" font-family="Arial, sans-serif" font-size="17" font-weight="700">Locate row</text>
+<text x="289" y="206" text-anchor="middle" fill="#6440A3" font-family="Arial, sans-serif" font-size="17" font-weight="700">x, y, d</text>
+<text x="680" y="206" text-anchor="middle" fill="#6440A3" font-family="Arial, sans-serif" font-size="17" font-weight="700">row_index</text>
+<text x="480" y="250" text-anchor="middle" fill="#1757AA" font-family="Arial, sans-serif" font-size="17" font-weight="700">table_navigation.cpp</text>
+<rect x="29" y="265" width="412" height="106" rx="12" fill="#F1ECFF" stroke="#BDAAE8" stroke-width="1.5"/>
+<g transform="translate(44 277)">
+<path d="M14 26Q4 16 4 12A10 10 0 1 1 24 12Q24 16 14 26Z M18 12A4 4 0 1 1 10 12A4 4 0 1 1 18 12Z" fill="none" stroke="#6440A3" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="82" y="298" text-anchor="start" fill="#6440A3" font-family="Arial, sans-serif" font-size="20" font-weight="700">2D   /   PlanStructureMarker</text>
+<text x="235" y="327" text-anchor="middle" fill="#152B46" font-family="Arial, sans-serif" font-size="18" font-weight="400">Show marker and center the plan</text>
+<text x="235" y="353" text-anchor="middle" fill="#152B46" font-family="Arial, sans-serif" font-size="18" font-weight="400">focus_plan_at_model_point()</text>
+<rect x="519" y="265" width="412" height="106" rx="12" fill="#F1ECFF" stroke="#BDAAE8" stroke-width="1.5"/>
+<g transform="translate(534 277)">
+<path d="M3 8L14 2L25 8V20L14 26L3 20Z M3 8L14 14L25 8M14 14V26M9 5L20 11" fill="none" stroke="#6440A3" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="572" y="298" text-anchor="start" fill="#6440A3" font-family="Arial, sans-serif" font-size="20" font-weight="700">3D   /   Structure</text>
+<text x="725" y="327" text-anchor="middle" fill="#152B46" font-family="Arial, sans-serif" font-size="18" font-weight="400">Move the camera once models are ready</text>
+<text x="725" y="353" text-anchor="middle" fill="#152B46" font-family="Arial, sans-serif" font-size="18" font-weight="400">jump_scene_camera_to_object()</text>
+<rect x="28" y="399" width="904" height="44" rx="9" fill="#EAF3FF" stroke="none" stroke-width="1.5"/>
+<text x="480" y="428" text-anchor="middle" fill="#1757AA" font-family="Arial, sans-serif" font-size="18" font-weight="700">row_index   →   Scroll to the row and highlight it in the current table</text>
+<rect x="28" y="460" width="904" height="44" rx="9" fill="#FFF1DE" stroke="none" stroke-width="1.5"/>
+<text x="480" y="489" text-anchor="middle" fill="#984308" font-family="Arial, sans-serif" font-size="18" font-weight="700">edit_id   →   Identify the source element when submitting an edit</text>
+</svg>

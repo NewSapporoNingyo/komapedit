@@ -76,7 +76,7 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg
 void App::request_element_inspector(const std::string& edit_id, const std::string& row_kind) {
     if (!edit_actions_available()) {
         if (edit_mode_enabled_ && !edit_registry_loaded_) {
-            KME_ADD_LOG("[info]edit metadata is still loading");
+            KME_ADD_LOG(LogSeverity::Info, "edit metadata is still loading");
         }
         return;
     }
@@ -86,10 +86,12 @@ void App::request_element_inspector(const std::string& edit_id, const std::strin
 
 void App::process_pending_element_inspector() {
     if (!pending_inspector_request_) return;
-    GuiTiming::Activation timing_activation(edit_timing_.get());
-    GuiTiming::Stage timing("inspector.reload");
+    GuiTiming::Activation timing_activation(active_edit_timing());
+    GuiTiming::Stage timing(kme::timing::GuiStage::InspectorReload);
     MapElementInspectorRequest request = std::move(*pending_inspector_request_);
     pending_inspector_request_.reset();
+    if (request.edit_id != inspector_.edit_id &&
+        hot_edit_object_ == "inspector:" + inspector_.edit_id) flush_hot_edit(true);
     open_element_inspector(request);
 }
 
@@ -99,6 +101,7 @@ bool row_kind_supports_delete(const std::string& row_kind) {
         row_kind == "signal.put" || row_kind == "repeater" ||
         row_kind == "irregularity.change" ||
         row_kind == "beacon.put" || row_kind == "preTrain.pass" ||
+        row_kind == "otherTrain.enable" || row_kind == "otherTrain.stop" ||
         row_kind == "mapSound.play" ||
         row_kind == "mapSound3D.put" || row_kind == "rollingNoise.change" ||
         row_kind == "flangeNoise.change" || row_kind == "jointNoise.play" ||
@@ -115,15 +118,11 @@ bool row_kind_supports_delete(const std::string& row_kind) {
 }
 
 std::optional<RepeaterDeleteChain> repeater_delete_chain_for_edit_id(
-    const std::vector<TableRow>& rows, const std::string& edit_id) {
-    const repeater_linkage::Linkage linkage =
-        repeater_linkage::pair_linkage(table_repeater_events(rows));
+    const MapModel& model, const std::string& edit_id) {
+    const auto& rows = model.repeaters;
+    const auto& linkage = model.repeater_links;
     for (const repeater_linkage::Segment& segment : linkage.segments) {
-        if (segment.begin_source_index >= rows.size() ||
-            rows[segment.begin_source_index].edit_id != edit_id ||
-            segment.chain_index >= linkage.chains.size()) {
-            continue;
-        }
+        if (rows[segment.begin_source_index].edit_id != edit_id) continue;
         const repeater_linkage::Chain& chain = linkage.chains[segment.chain_index];
         RepeaterDeleteChain result;
         result.begin_source_indices = chain.begin_source_indices;
@@ -188,7 +187,7 @@ void App::process_pending_include_file_change() {
     ListAssetSourcePathResult selected_path =
         make_list_asset_source_path(model_.path, selected_file);
     if (selected_path.source_path.empty()) {
-        KME_ADD_LOG("[warn]failed to derive an include path for the selected file: selected=\"" +
+        KME_ADD_LOG(LogSeverity::Warning, "failed to derive an include path for the selected file: selected=\"" +
                 selected_path.resolved_path + "\"");
         set_program_status("status.edit.required_field");
         return;
@@ -266,6 +265,7 @@ std::optional<ResourceListKind> resource_list_kind_for_new_file(NewFileKind kind
     case NewFileKind::Sound3D: return ResourceListKind::Sound3D;
     case NewFileKind::Station: return ResourceListKind::Station;
     case NewFileKind::Map:
+    case NewFileKind::Project:
     case NewFileKind::Scenario: return std::nullopt;
     }
     return std::nullopt;
@@ -310,8 +310,16 @@ bool new_file_name_is_safe(const std::string& file_name) {
             return false;
         }
     }
-    const std::filesystem::path path(utf8_to_wide(file_name));
-    return !path.empty() && path.filename() == path && !path.has_root_path();
+    std::string stem = ascii_lower(file_name.substr(0, file_name.find('.')));
+    stem.erase(stem.find_last_not_of(' ') + 1);
+    if (stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" ||
+        stem == "conin$" || stem == "conout$") return false;
+    if (stem.compare(0, 3, "com") == 0 || stem.compare(0, 3, "lpt") == 0) {
+        const auto port = std::string_view(stem).substr(3);
+        if ((port.size() == 1 && port[0] >= '1' && port[0] <= '9') ||
+            port == u8"¹" || port == u8"²" || port == u8"³") return false;
+    }
+    return !utf8_to_wide(file_name).empty();
 }
 
 bool App::stage_new_file_reference(NewFileKind kind,
@@ -322,7 +330,7 @@ bool App::stage_new_file_reference(NewFileKind kind,
         return false;
     }
     if (!find_model_source_file(model_, target_file_path)) {
-        KME_ADD_LOG("[warn]new-file reference target is not part of the loaded map: " +
+        KME_ADD_LOG(LogSeverity::Warning, "new-file reference target is not part of the loaded map: " +
                 target_file_path);
         return false;
     }
@@ -336,7 +344,7 @@ bool App::stage_new_file_reference(NewFileKind kind,
     const ListAssetSourcePathResult selected_path =
         make_list_asset_source_path(model_.path, selected_file);
     if (selected_path.source_path.empty()) {
-        KME_ADD_LOG("[warn]failed to derive a new-file reference path: selected=\"" +
+        KME_ADD_LOG(LogSeverity::Warning, "failed to derive a new-file reference path: selected=\"" +
                 selected_path.resolved_path + "\"");
         set_program_status("status.edit.required_field");
         return false;
@@ -391,7 +399,9 @@ bool App::stage_new_file_reference(NewFileKind kind,
 }
 
 void App::request_new_file_create(NewFileCreateRequest request) {
-    if (request.kind == NewFileKind::Scenario) request.target_file_path.clear();
+    if (request.kind == NewFileKind::Scenario || request.kind == NewFileKind::Project) {
+        request.target_file_path.clear();
+    }
     pending_new_file_create_request_ = std::move(request);
 }
 
@@ -399,15 +409,22 @@ void App::process_pending_new_file_create() {
     if (!pending_new_file_create_request_) return;
     NewFileCreateRequest request = std::move(*pending_new_file_create_request_);
     pending_new_file_create_request_.reset();
+    const bool project = request.kind == NewFileKind::Project;
+    const char* invalid_path = project ? "status.new_project.invalid_path"
+                                       : "status.new_file.invalid_path";
     if (!new_file_name_is_safe(request.file_name)) {
-        set_program_status("status.new_file.invalid_path");
+        set_program_status(invalid_path);
         return;
     }
 
     const std::filesystem::path directory(utf8_to_wide(request.directory));
     std::error_code ec;
     if (directory.empty() || !std::filesystem::is_directory(directory, ec) || ec) {
-        set_program_status("status.new_file.invalid_path");
+        set_program_status(invalid_path);
+        return;
+    }
+    if (project) {
+        create_new_project(request, directory);
         return;
     }
     std::filesystem::path file_name(utf8_to_wide(request.file_name));
@@ -420,7 +437,7 @@ void App::process_pending_new_file_create() {
             return;
         }
         if (!find_model_source_file(model_, request.target_file_path)) {
-            KME_ADD_LOG("[warn]new-file reference target is not part of the loaded map: " +
+            KME_ADD_LOG(LogSeverity::Warning, "new-file reference target is not part of the loaded map: " +
                     request.target_file_path);
             set_program_status("status.new_file.reference_failed");
             return;
@@ -433,13 +450,13 @@ void App::process_pending_new_file_create() {
 
     const bool existing_file = std::filesystem::exists(path, ec);
     if (ec) {
-        KME_ADD_LOG("[error]failed to inspect new BVE file path: " +
+        KME_ADD_LOG(LogSeverity::Error, "failed to inspect new BVE file path: " +
                 wide_to_utf8(path.wstring()));
         set_program_status("status.new_file.create_failed");
         return;
     }
     if (existing_file && (!std::filesystem::is_regular_file(path, ec) || ec)) {
-        KME_ADD_LOG("[warn]new BVE file path is not a regular file: " +
+        KME_ADD_LOG(LogSeverity::Warning, "new BVE file path is not a regular file: " +
                 wide_to_utf8(path.wstring()));
         set_program_status("status.new_file.create_failed");
         return;
@@ -451,42 +468,26 @@ void App::process_pending_new_file_create() {
             std::string scenario_error;
             if (!build_new_scenario_file_content(request.scenario_draft,
                                                  scenario_content, scenario_error)) {
-                KME_ADD_LOG("[error]" + scenario_error);
+                KME_ADD_LOG(LogSeverity::Error, scenario_error);
                 set_program_status("status.new_file.create_failed");
                 return;
             }
             initial_content = std::move(scenario_content);
         }
         std::string create_error;
-        if (!create_utf8_bve_file_exclusive(path, initial_content, create_error)) {
-            KME_ADD_LOG("[error]" + create_error + ": " +
+        if (!create_utf8_bve_file_exclusive(path, initial_content, create_error,
+                                            request.kind == NewFileKind::Scenario)) {
+            KME_ADD_LOG(LogSeverity::Error, create_error + ": " +
                     wide_to_utf8(path.wstring()));
             set_program_status("status.new_file.create_failed");
             return;
-        }
-        if (request.kind == NewFileKind::Scenario) {
-            // Prove the emitted text parses as an official Scenario document
-            // before reporting success.
-            const std::string path_utf8 = wide_to_utf8(path.wstring());
-            const KvScenarioSnapshot* snapshot =
-                kv_load_scenario_snapshot(path_utf8.c_str(),
-                                          KV_SCENARIO_SNAPSHOT_VERSION);
-            if (!snapshot) {
-                const char* error = kv_get_last_error();
-                KME_ADD_LOG("[error]new Scenario file failed reparse validation: " +
-                        std::string(error && *error ? error : "maploader failed") +
-                        ": " + path_utf8);
-                set_program_status("status.new_file.create_failed");
-                return;
-            }
-            kv_free_scenario_snapshot(snapshot);
         }
     }
 
     const std::string selected_file = wide_to_utf8(path.wstring());
     if (!request.target_file_path.empty() &&
         !stage_new_file_reference(request.kind, request.target_file_path, selected_file)) {
-        KME_ADD_LOG("[warn]new BVE file was not staged as a reference: " +
+        KME_ADD_LOG(LogSeverity::Warning, "new BVE file was not staged as a reference: " +
                 selected_file);
         set_program_status("status.new_file.reference_failed");
         return;
@@ -510,7 +511,7 @@ void App::process_pending_include_file_insert() {
     if (!edit_actions_available()) return;
 
     if (!find_model_source_file(model_, request.target_file_path)) {
-        KME_ADD_LOG("[warn]Include insert target is not part of the loaded map: " +
+        KME_ADD_LOG(LogSeverity::Warning, "Include insert target is not part of the loaded map: " +
                 request.target_file_path);
         return;
     }
@@ -525,7 +526,7 @@ void App::process_pending_include_file_insert() {
         std::string create_error;
         if (!create_utf8_bve_map_file_exclusive(
                 std::filesystem::path(utf8_to_wide(selected_file)), create_error)) {
-            KME_ADD_LOG("[error]" + create_error + ": " + selected_file);
+            KME_ADD_LOG(LogSeverity::Error, create_error + ": " + selected_file);
             set_program_status("status.edit.include_create_failed");
             return;
         }
@@ -616,7 +617,7 @@ void App::process_pending_resource_list_file_change() {
         ListAssetSourcePathResult selected_path = make_list_asset_source_path(
             model_.path, selected_file);
         if (selected_path.source_path.empty()) {
-            KME_ADD_LOG("[warn]failed to derive a resource-list path for the selected file: selected=\"" +
+            KME_ADD_LOG(LogSeverity::Warning, "failed to derive a resource-list path for the selected file: selected=\"" +
                     selected_path.resolved_path + "\"");
             set_program_status("status.edit.required_field");
             return;
@@ -654,8 +655,6 @@ void App::process_pending_resource_list_file_change() {
         request.source_file_path);
     candidate[request.edit_id] = std::move(change);
 
-    if (!validate_resource_list_file_change_candidate(candidate, request.kind)) return;
-
     EditableListEditState* target_edit = nullptr;
     const EditableListSpec* target_spec = nullptr;
     switch (request.kind) {
@@ -684,21 +683,14 @@ void App::process_pending_resource_list_file_change() {
     }
     const bool discards_drafts = target_edit && target_spec &&
         has_editable_list_drafts(*target_edit);
-    if (!request.confirmed_discard &&
-        (discards_drafts || discards_applied_content)) {
-        resource_list_file_change_confirmation_ = std::move(request);
-        popups_.resource_list_file_change_confirm = true;
-        return;
-    }
-
-    if (!apply_edit_ledger_to_preview(candidate, std::nullopt, false)) return;
-    if (target_edit && target_spec) {
+    apply_edit_ledger_to_preview(candidate, std::nullopt, false, {}, false,
+        [this, target_edit, target_spec, request = std::move(request)](bool applied) {
+        if (!applied) return;
         *target_edit = EditableListEditState{};
         invalidate_table_cache();
         rebind_other_editable_list_drafts(target_edit);
         reset_editable_list_find_results(*target_spec);
-    }
-    if (!request.fallback_reason.empty()) {
+        if (!request.fallback_reason.empty()) {
         KME_ADD_LOG(
             LogSeverity::Warning,
             "[warning]unable to create a relative resource-list path; "
@@ -706,14 +698,13 @@ void App::process_pending_resource_list_file_change() {
             "\", selected=\"" + request.selected_resolved_path +
             "\", map=\"" + model_.path + "\"");
         set_program_status("status.edit.relative_path_fallback");
-    } else {
-        set_program_status("status.edit.pending");
-    }
+        }
+    }, discards_drafts || discards_applied_content);
 }
 
 bool App::apply_other_track_rename() {
     EditTimingScope operation(*this, "apply");
-    GuiTiming::Stage timing("rename.prepare");
+    GuiTiming::Stage timing(kme::timing::GuiStage::RenamePrepare);
     if (!edit_actions_available()) return false;
     const std::string source_key = trim_gui_ascii_copy(other_track_rename_.source_key);
     const std::string requested_key = trim_gui_ascii_copy(other_track_rename_.apply_key);
@@ -759,7 +750,7 @@ bool App::apply_other_track_rename() {
             continue;
         } else if (change.operation != "update" ||
                    change.row_kind != "otherTrack.change") {
-            KME_ADD_LOG("[error]other-track rename conflicts with pending edit: " +
+            KME_ADD_LOG(LogSeverity::Error, "other-track rename conflicts with pending edit: " +
                     row.edit_id);
             set_program_status("status.edit.pending");
             return false;
@@ -791,7 +782,7 @@ bool App::apply_other_track_rename() {
         }
     }
     if (target_edit_ids.empty()) {
-        KME_ADD_LOG("[error]other-track rename found no editable Track statements");
+        KME_ADD_LOG(LogSeverity::Error, "other-track rename found no editable Track statements");
         set_program_status("status.edit.pending");
         return false;
     }
@@ -802,9 +793,10 @@ bool App::apply_other_track_rename() {
         return true;
     }
 
-    timing.next("rename.apply");
-    if (!apply_edit_ledger_to_preview(candidate, std::nullopt, false)) return false;
-
+    timing.next(kme::timing::GuiStage::RenameApply);
+    return apply_edit_ledger_to_preview(candidate, std::nullopt, false, "track-rename", false,
+        [this, view_state, target_edit_ids = std::move(target_edit_ids)](bool applied) {
+    if (!applied) return;
     std::string applied_key;
     for (const TableRow& row : model_.other_track_changes) {
         if (std::find(target_edit_ids.begin(), target_edit_ids.end(), row.edit_id) ==
@@ -828,7 +820,7 @@ bool App::apply_other_track_rename() {
     }
     other_track_rename_ = OtherTrackRenameState{};
     set_program_status("status.edit.applied_to_preview");
-    return true;
+    });
 }
 
 std::string inspector_expected_source_hash(
@@ -902,21 +894,20 @@ void set_inspector_row_field_value(TableRow& row,
             if (field_key == "structureKeys.count") {
                 double parsed_count = 0.0;
                 if (!parse_gui_edit_number(value, &parsed_count) || parsed_count < 1.0 ||
-                    std::trunc(parsed_count) != parsed_count || parsed_count > row.cells.size()) {
+                    std::trunc(parsed_count) != parsed_count || parsed_count > row.repeater_keys.size()) {
                     return;
                 }
                 const size_t count = static_cast<size_t>(parsed_count);
-                std::vector<std::string> keys;
-                keys.reserve(count);
-                for (size_t index = 0; index < count; ++index) {
-                    const std::string key = "_structureKeys." + std::to_string(index);
-                    const auto item = row.cells.find(key);
-                    if (item == row.cells.end() || item->second.empty()) return;
-                    keys.push_back(item->second);
-                }
-                set_repeater_structure_keys(row, keys);
+                const auto last = row.repeater_keys.begin() + static_cast<std::ptrdiff_t>(count);
+                if (std::any_of(row.repeater_keys.begin(), last,
+                                [](const std::string& key) { return key.empty(); })) return;
+                row.repeater_keys.resize(count);
+                set_repeater_structure_keys(row, std::move(row.repeater_keys));
             } else {
-                row.cells["_" + field_key] = value;
+                const auto index_text = std::string_view(field_key).substr(k_structure_key_prefix.size());
+                const size_t index = static_cast<size_t>(std::stoul(std::string(index_text)));
+                if (index >= row.repeater_keys.size()) row.repeater_keys.resize(index + 1);
+                row.repeater_keys[index] = value;
             }
             return;
         }
@@ -953,7 +944,7 @@ void set_inspector_row_field_value(TableRow& row,
 }
 
 bool row_kind_has_source_distance_string(const std::string& row_kind) {
-    static constexpr std::array<const char*, 25> k_distance_row_kinds = {
+    static constexpr std::array<const char*, 27> k_distance_row_kinds = {
         "station.put",
         "structure.put",
         "structure.between",
@@ -962,6 +953,8 @@ bool row_kind_has_source_distance_string(const std::string& row_kind) {
         "irregularity.change",
         "beacon.put",
         "preTrain.pass",
+        "otherTrain.enable",
+        "otherTrain.stop",
         "mapSound.play",
         "mapSound3D.put",
         "rollingNoise.change",
@@ -1002,6 +995,10 @@ MapElementKeySource map_element_key_source_for_field(
     }
     if (row_kind == "signal.put" && field_key == "signalAspectKey") {
         return MapElementKeySource::SignalAspect;
+    }
+    if ((row_kind == "otherTrain.enable" || row_kind == "otherTrain.stop") &&
+        field_key == "trainKey") {
+        return MapElementKeySource::Train;
     }
     if ((field_key == "trackKey" &&
          (row_kind == "structure.put" || row_kind == "signal.put" ||
@@ -1269,7 +1266,7 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
     const TableRow* row = find_model_row_for_inspector_request(
         model_, request, edit_id, model_row_index);
     if (!row) {
-        KME_ADD_LOG("[warn]edit target row not found: " + request.edit_id);
+        KME_ADD_LOG(LogSeverity::Warning, "edit target row not found: " + request.edit_id);
         return false;
     }
     clear_scene_placement_edit_target();
@@ -1280,6 +1277,7 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
             pending.key() = edit_id;
             pending.mapped().edit_id = edit_id;
             pending_edit_changes_.insert(std::move(pending));
+            refresh_pending_edit_counts();
         }
         auto snapshot = original_edit_rows_.extract(request.edit_id);
         if (!snapshot.empty()) {
@@ -1293,7 +1291,7 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
     std::optional<InspectorTargetMetadata> target_info =
         resolve_inspector_target_metadata(handle_, edit_id, request.row_kind, &info_error);
     if (!target_info && !info_error.empty()) {
-        KME_ADD_LOG("[warn]edit target metadata fallback: " + info_error);
+        KME_ADD_LOG(LogSeverity::Warning, "edit target metadata fallback: " + info_error);
     }
 
     EditSourceInfo source = target_info ? target_info->source : row->source;
@@ -1303,6 +1301,9 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
     next.open = true;
     next.edit_id = edit_id;
     next.row_kind = request.row_kind;
+    if (inspector_.open && inspector_.edit_id == edit_id && inspector_.row_kind == next.row_kind) {
+        next.scene_gizmo_mode = inspector_.scene_gizmo_mode;
+    }
     next.model_row_index = model_row_index;
     next.model_row_source_revision = plan_data_source_revision_;
     if (request.inspector_session) next.session = *request.inspector_session;
@@ -1410,6 +1411,18 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
     } else if (request.row_kind == "preTrain.pass") {
         add_row_field("distance", "distance", MapElementNumericConstraint::Finite, true);
         add_row_field("passTime", "passTime", MapElementNumericConstraint::None, true);
+    } else if (request.row_kind == "otherTrain.enable" || request.row_kind == "otherTrain.stop") {
+        add_row_field("trainKey", "trainKey", MapElementNumericConstraint::None, false);
+        next.fields.back().read_only = true;
+        next.fields.back().key_source = MapElementKeySource::None;
+        add_row_field("distance", "distance", MapElementNumericConstraint::Finite, true);
+        if (request.row_kind == "otherTrain.enable") {
+            add_row_field("time", "time", MapElementNumericConstraint::None, true);
+        } else {
+            for (const char* key : {"decelerate", "stopTime", "accelerate", "speed"}) {
+                add_row_field(key, key, MapElementNumericConstraint::Finite, true);
+            }
+        }
     } else if (request.row_kind == "mapSound.play") {
         add_row_field("distance", "distance", MapElementNumericConstraint::Finite, true);
         add_row_field("soundKey", "soundKey", MapElementNumericConstraint::None, true);
@@ -1493,7 +1506,7 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
             const bool transition = method == (curve ? "curve.begintransition"
                                                       : "gradient.begintransition");
             if (transition) {
-                KME_ADD_LOG("[warn]BeginTransition must be edited through its paired Begin/End");
+                KME_ADD_LOG(LogSeverity::Warning, "BeginTransition must be edited through its paired Begin/End");
                 return false;
             }
             const bool transition_capable = curve
@@ -1521,7 +1534,7 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
                                                           request.row_kind,
                                                           &transition_info_error);
                     if (!transition_info && !transition_info_error.empty()) {
-                        KME_ADD_LOG("[warn]BeginTransition metadata fallback: " +
+                        KME_ADD_LOG(LogSeverity::Warning, "BeginTransition metadata fallback: " +
                                 transition_info_error);
                     }
                     const EditSourceInfo transition_source = transition_info
@@ -1561,6 +1574,7 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
             } else if (!curve && argument_count > 0) {
                 add_row_field("gradient", "Gradient",
                               MapElementNumericConstraint::Finite, true);
+                next.fields.back().read_only = method == "gradient.interpolate";
             }
         }
     } else if (request.row_kind == "otherTrack.change") {
@@ -1622,17 +1636,14 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
             }
         }
     } else if (request.row_kind == "repeater") {
-        const repeater_linkage::Linkage repeater_linkage =
-            repeater_linkage::pair_linkage(table_repeater_events(model_.repeaters));
+        const auto& repeater_linkage = model_.repeater_links;
         const auto linked = std::find_if(
             repeater_linkage.segments.begin(), repeater_linkage.segments.end(),
             [&](const repeater_linkage::Segment& segment) {
-                return segment.begin_source_index < model_.repeaters.size() &&
-                    model_.repeaters[segment.begin_source_index].edit_id == edit_id;
+                return model_.repeaters[segment.begin_source_index].edit_id == edit_id;
             });
-        if (linked == repeater_linkage.segments.end() ||
-            linked->chain_index >= repeater_linkage.chains.size()) {
-            KME_ADD_LOG("[warn]Repeater inspector target is not a Begin statement: " +
+        if (linked == repeater_linkage.segments.end()) {
+            KME_ADD_LOG(LogSeverity::Warning, "Repeater inspector target is not a Begin statement: " +
                     edit_id);
             return false;
         }
@@ -1644,7 +1655,7 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
         for (size_t source_index : repeater_chain.begin_source_indices) {
             if (source_index >= model_.repeaters.size() ||
                 model_.repeaters[source_index].edit_id.empty()) {
-                KME_ADD_LOG("[warn]Repeater chain is missing editable Begin metadata");
+                KME_ADD_LOG(LogSeverity::Warning, "Repeater chain is missing editable Begin metadata");
                 return false;
             }
             next.repeater_chain_edit_ids.push_back(
@@ -1653,7 +1664,7 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
         if (repeater_chain.end_source_index) {
             if (*repeater_chain.end_source_index >= model_.repeaters.size() ||
                 model_.repeaters[*repeater_chain.end_source_index].edit_id.empty()) {
-                KME_ADD_LOG("[warn]Repeater chain is missing editable End metadata");
+                KME_ADD_LOG(LogSeverity::Warning, "Repeater chain is missing editable End metadata");
                 return false;
             }
             next.repeater_chain_edit_ids.push_back(
@@ -1691,10 +1702,8 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
         add_row_field("span", "span", structure_edit_numeric_constraint("span"), true);
         add_row_field("interval", "interval", MapElementNumericConstraint::Finite, true);
 
-        const std::vector<std::string> current_keys =
-            repeater_structure_keys(*row);
-        next.repeater_structure_keys_original =
-            repeater_structure_keys(*original_row);
+        const auto& current_keys = row->repeater_keys;
+        next.repeater_structure_keys_original = original_row->repeater_keys;
         for (size_t key_index = 0; key_index < current_keys.size(); ++key_index) {
             const std::string original_key = key_index < next.repeater_structure_keys_original.size()
                 ? next.repeater_structure_keys_original[key_index]
@@ -1721,7 +1730,7 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
                 resolve_inspector_target_metadata(handle_, end_row.edit_id, "repeater",
                                                   &end_info_error);
             if (!end_info && !end_info_error.empty()) {
-                KME_ADD_LOG("[warn]Repeater End metadata fallback: " + end_info_error);
+                KME_ADD_LOG(LogSeverity::Warning, "Repeater End metadata fallback: " + end_info_error);
             }
             EditSourceInfo end_source = end_info ? end_info->source : end_row.source;
             if (end_source.file_path.empty()) end_source = end_row.source;
@@ -1762,7 +1771,21 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
         }
     }
 
+    if (next.row_kind == "structure.put" || next.row_kind == "repeater") {
+        next.reviewed_z_offset = truncate_gui_thousandths(table_cell_number(*row, "z"));
+    }
+    const auto failed = failed_inspector_drafts_.find(edit_id);
+    if (failed != failed_inspector_drafts_.end()) {
+        for (auto& field : next.fields) {
+            const auto* draft = find_inspector_field(failed->second, field.key);
+            if (draft && !field.read_only) set_edit_field_buffer(field, edit_field_buffer_text(*draft));
+        }
+        next.coordinate_offsets_enabled = failed->second.coordinate_offsets_enabled;
+        next.signal_full_form_conversion_draft = failed->second.signal_full_form_conversion_draft;
+        next.reviewed_z_offset = failed->second.reviewed_z_offset;
+    }
     inspector_ = std::move(next);
+    if (request.row_kind == "otherTrack.change") select_other_track_change(model_row_index);
     inspector_.expected_source_hash =
         inspector_expected_source_hash(model_, pending_edit_changes_, inspector_);
     if (inspector_.expected_source_hash.empty() && target_info) {
@@ -1775,6 +1798,7 @@ bool App::open_element_inspector(const MapElementInspectorRequest& request) {
     }
 
     restore_repeater_inspector_draft(inspector_);
+    wake_main_window();
     return true;
 }
 
@@ -1789,32 +1813,76 @@ bool App::navigate_repeater_inspector(bool toward_next) {
         : inspector_.repeater_previous_begin_edit_id;
     if (target_edit_id.empty()) return false;
 
+    if (hot_edit_object_ == "inspector:" + inspector_.edit_id) flush_hot_edit(true);
+    restore_scene_rotation_draft();
     capture_repeater_inspector_draft(inspector_);
     MapElementInspectorRequest request{target_edit_id, "repeater"};
     request.inspector_session = inspector_.session;
     if (!open_element_inspector(request)) return false;
 
-    if (scene_preview_started_ && scene_preview_canvas_ && scene_preview_canvas_->has_scene()) {
-        locate_repeater_row_in_scene_preview(inspector_.repeater_scene_row_index);
-    }
+    locate_repeater_row_in_scene_preview(inspector_.repeater_scene_row_index);
     return true;
 }
 
-void App::clear_scene_placement_edit_target() {
-    if (scene_preview_canvas_) scene_preview_canvas_->clear_scene_placement_edit_target();
+void App::restore_scene_rotation_draft() {
+    if (!inspector_.scene_rotation_draft) return;
+    const SceneRotationDraft& draft = *inspector_.scene_rotation_draft;
+    set_edit_field_buffer(*find_inspector_field(inspector_, draft.field_key), draft.start_text);
+    inspector_.scene_rotation_draft.reset();
 }
 
-void App::sync_scene_placement_edit_from_inspector() {
+void App::clear_scene_placement_edit_target() {
+    restore_scene_rotation_draft();
+    if (inspector_.scene_translation_draft) {
+        const auto& [key, original] = *inspector_.scene_translation_draft;
+        set_edit_field_buffer(*find_inspector_field(inspector_, key), original);
+        inspector_.scene_translation_draft.reset();
+    }
+    if (scene_preview_canvas_) scene_preview_canvas_->clear_scene_placement_edit_target();
+    if (other_track_drag_ && other_track_drag_->surface == OtherTrackDragSurface::Scene) {
+        cancel_other_track_drag();
+    }
+}
+
+bool App::sync_scene_placement_edit_from_inspector() {
+    if (scene_preview_started_ && scene_preview_canvas_ &&
+        (!inspector_.open || inspector_.row_kind == "otherTrack.change") && !other_track_selection_.empty()) {
+        size_t index = plan_marker_selection_.row_index;
+        const bool selected = plan_marker_selection_.kind == PlanMarkerKind::OtherTrackChange &&
+            index < model_.other_track_changes.size() &&
+            model_.other_track_changes[index].edit_id == other_track_selection_;
+        const bool available = plan_alignment_actions_available() &&
+            scene_preview_canvas_->scene_interaction_mode() == Canvas3DSceneInteractionMode::Select &&
+            (selected || find_row_index_by_edit_id(model_.other_track_changes, other_track_selection_, index)) &&
+            model_.other_tracks[model_.other_track_controls[index].track_index].visible &&
+            !row_is_pending_delete(other_track_selection_);
+        if (available) {
+            if (!selected) select_other_track_change(index);
+            const auto values = other_track_values(index);
+            Canvas3DPlacementEditTarget target;
+            target.kind = Canvas3DSceneEditKind::OtherTrackChange;
+            target.edit_id = other_track_selection_;
+            target.distance = *values[0];
+            target.other_track_x = values[1].has_value();
+            target.other_track_y = values[2].has_value();
+            target.x = values[1].value_or(0.0);
+            target.y = values[2].value_or(0.0);
+            if (scene_preview_canvas_->set_scene_placement_edit_target(target, true)) return true;
+        }
+        clear_scene_placement_edit_target();
+        return false;
+    }
     const bool structure_target = inspector_.row_kind == "structure.put";
     const bool structure_between_target = inspector_.row_kind == "structure.between";
     const bool signal_target = inspector_.row_kind == "signal.put";
     const bool repeater_target = inspector_.row_kind == "repeater";
     const bool sound3d_target = inspector_.row_kind == "mapSound3D.put";
     if (!scene_preview_started_ || !scene_preview_canvas_ || !inspector_.open ||
+        (pending_inspector_request_ && pending_inspector_request_->edit_id == inspector_.edit_id) ||
         (!structure_target && !structure_between_target && !signal_target &&
          !repeater_target && !sound3d_target)) {
         clear_scene_placement_edit_target();
-        return;
+        return false;
     }
 
     const std::vector<TableRow>& rows = structure_target ? model_.structures :
@@ -1826,7 +1894,7 @@ void App::sync_scene_placement_edit_from_inspector() {
         row_index < rows.size() && rows[row_index].edit_id == inspector_.edit_id;
     if (!cache_hit && !find_row_index_by_edit_id(rows, inspector_.edit_id, row_index)) {
         clear_scene_placement_edit_target();
-        return;
+        return false;
     }
 #ifndef NDEBUG
     if (!cache_hit) ++inspector_.model_row_cache_scans;
@@ -1847,7 +1915,7 @@ void App::sync_scene_placement_edit_from_inspector() {
     const std::string model_track_key = target.track_key;
     if (const MapElementEditFieldState* distance_field =
             find_inspector_field(inspector_, "distance")) {
-        if (!parse_gui_edit_number(edit_field_buffer_text(*distance_field), &target.distance)) return;
+        if (!parse_gui_edit_number(edit_field_buffer_text(*distance_field), &target.distance)) return false;
     }
     if (const MapElementEditFieldState* track_field =
             find_inspector_field(inspector_, "trackKey")) {
@@ -1859,7 +1927,7 @@ void App::sync_scene_placement_edit_from_inspector() {
             if (!parse_gui_edit_number(
                     edit_field_buffer_text(*end_distance_field),
                     &target.repeater_end_distance)) {
-                return;
+                return false;
             }
             target.has_repeater_end_distance = true;
         }
@@ -1867,11 +1935,11 @@ void App::sync_scene_placement_edit_from_inspector() {
     if (structure_between_target) {
         const MapElementEditFieldState* structure_key_field =
             find_inspector_field(inspector_, "structureKey");
-        if (!structure_key_field) return;
+        if (!structure_key_field) return false;
         const std::string structure_key = trim_gui_ascii_copy(
             edit_field_buffer_text(*structure_key_field));
         target.model_path = structure_model_path_for_key(model_, structure_key);
-        if (target.model_path.empty()) return;
+        if (target.model_path.empty()) return false;
         const MapElementEditFieldState* track1_field =
             find_inspector_field(inspector_, "trackKey1");
         const MapElementEditFieldState* track2_field =
@@ -1881,7 +1949,7 @@ void App::sync_scene_placement_edit_from_inspector() {
         double flag = 0.0;
         if (!track1_field || !track2_field || !flag_field ||
             !parse_gui_edit_number(edit_field_buffer_text(*flag_field), &flag)) {
-            return;
+            return false;
         }
         target.put_between_track_key1 = trim_gui_ascii_copy(
             edit_field_buffer_text(*track1_field));
@@ -1893,10 +1961,10 @@ void App::sync_scene_placement_edit_from_inspector() {
         const MapElementEditFieldState* field = find_inspector_field(inspector_, key);
         if (!field) continue;
         double value = 0.0;
-        if (!parse_gui_edit_number(edit_field_buffer_text(*field), &value)) return;
+        if (!parse_gui_edit_number(edit_field_buffer_text(*field), &value)) return false;
         if (field->numeric_constraint == MapElementNumericConstraint::Tilt &&
             gui_numeric_choice_option_index(value, field->numeric_constraint) < 0) {
-            return;
+            return false;
         }
         if (field->numeric_constraint == MapElementNumericConstraint::Truncate3 &&
             trim_gui_ascii_copy(edit_field_buffer_text(*field)) != field->original_value) {
@@ -1914,24 +1982,53 @@ void App::sync_scene_placement_edit_from_inspector() {
     if (repeater_target &&
         target.track_key != model_track_key) {
         clear_scene_placement_edit_target();
-        return;
+        return false;
     }
     const bool coordinate_offset_target = structure_target || repeater_target;
     target.placement_distance_gizmo =
         coordinate_offset_target && !inspector_.coordinate_offsets_enabled;
+    target.placement_rotation_gizmo =
+        (coordinate_offset_target && inspector_.coordinate_offsets_enabled) ||
+        (signal_target && (!inspector_.source_signal_short_form ||
+                           inspector_.signal_full_form_conversion_draft));
     if (repeater_target && !target.placement_distance_gizmo &&
         std::fabs(target.distance - model_distance) > 1e-9) {
         clear_scene_placement_edit_target();
-        return;
+        return false;
     }
-    if (repeater_target) {
-        scene_preview_canvas_->set_scene_repeater_edit_target(target, true);
-    } else {
-        scene_preview_canvas_->set_scene_placement_edit_target(target, true);
+    const bool synchronized = repeater_target
+        ? scene_preview_canvas_->set_scene_repeater_edit_target(target, true)
+        : scene_preview_canvas_->set_scene_placement_edit_target(target, true);
+    if (synchronized && inspector_.scene_gizmo_mode) {
+        const auto mode = scene_preview_canvas_->scene_placement_gizmo_mode();
+        if (mode && mode != inspector_.scene_gizmo_mode) {
+            scene_preview_canvas_->set_scene_placement_gizmo_mode(*inspector_.scene_gizmo_mode);
+        }
     }
+    return synchronized;
 }
 
 void App::apply_scene_placement_drag_update(const Canvas3DPlacementDragUpdate& update) {
+    if (update.kind == Canvas3DSceneEditKind::OtherTrackChange) {
+        if (update.phase == Canvas3DSceneDragPhase::Begin) {
+            size_t row;
+            if (find_row_index_by_edit_id(model_.other_track_changes, update.edit_id, row)) {
+                begin_other_track_drag(row, OtherTrackDragSurface::Scene);
+            }
+        } else if (other_track_drag_ && other_track_drag_->surface == OtherTrackDragSurface::Scene &&
+                   other_track_drag_->edit_id == update.edit_id) {
+            if (update.phase == Canvas3DSceneDragPhase::Cancel) {
+                cancel_other_track_drag();
+            } else {
+                const auto& start = other_track_drag_->start;
+                update_other_track_drag(update.distance - *start[0],
+                    update.axis == Canvas3DSceneDragAxis::X ? update.x - *start[1] : 0.0,
+                    update.axis == Canvas3DSceneDragAxis::Y ? update.y - *start[2] : 0.0);
+                if (update.phase == Canvas3DSceneDragPhase::Finish) finish_other_track_drag();
+            }
+        }
+        return;
+    }
     const bool matching_kind =
         (update.kind == Canvas3DSceneEditKind::Structure && inspector_.row_kind == "structure.put") ||
         (update.kind == Canvas3DSceneEditKind::StructurePutBetween &&
@@ -1942,6 +2039,31 @@ void App::apply_scene_placement_drag_update(const Canvas3DPlacementDragUpdate& u
          inspector_.row_kind == "mapSound3D.put");
     if (!inspector_.open || !matching_kind ||
         inspector_.edit_id != update.edit_id) {
+        return;
+    }
+    if (update.target == Canvas3DSceneDragTarget::PlacementRotation) {
+        if (update.phase == Canvas3DSceneDragPhase::Begin) {
+            if (live_map_edits_) flush_hot_edit(true);
+            const char* key = update.axis == Canvas3DSceneDragAxis::X ? "rx"
+                : update.axis == Canvas3DSceneDragAxis::Y ? "ry" : "rz";
+            const auto& field = *find_inspector_field(inspector_, key);
+            inspector_.scene_rotation_draft = SceneRotationDraft{
+                key, edit_field_buffer_text(field), update.angle_degrees};
+        } else if (inspector_.scene_rotation_draft) {
+            if (update.phase == Canvas3DSceneDragPhase::Cancel) {
+                restore_scene_rotation_draft();
+                return;
+            }
+            const SceneRotationDraft& draft = *inspector_.scene_rotation_draft;
+            auto& field = *find_inspector_field(inspector_, draft.field_key);
+            set_edit_field_buffer(field, update.angle_degrees == draft.start_degrees
+                ? draft.start_text : format_gui_transform_number(update.angle_degrees));
+            if (update.phase == Canvas3DSceneDragPhase::Finish) {
+                const bool changed = edit_field_buffer_text(field) != draft.start_text;
+                inspector_.scene_rotation_draft.reset();
+                if (changed) stage_inspector_hot_edit(true);
+            }
+        }
         return;
     }
     const char* field_key = nullptr;
@@ -1965,9 +2087,22 @@ void App::apply_scene_placement_drag_update(const Canvas3DPlacementDragUpdate& u
     }
     if (field_key) {
         if (MapElementEditFieldState* field = find_inspector_field(inspector_, field_key)) {
+            if (update.phase == Canvas3DSceneDragPhase::Begin) {
+                if (live_map_edits_) flush_hot_edit(true);
+                inspector_.scene_translation_draft.emplace(field_key, edit_field_buffer_text(*field));
+                return;
+            }
+            if (update.phase == Canvas3DSceneDragPhase::Cancel) {
+                if (inspector_.scene_translation_draft) {
+                    set_edit_field_buffer(*field, inspector_.scene_translation_draft->second);
+                    inspector_.scene_translation_draft.reset();
+                }
+                return;
+            }
             if (field->requires_signal_full_form &&
                 inspector_.source_signal_short_form &&
                 !inspector_.signal_full_form_conversion_draft) {
+                if (update.phase == Canvas3DSceneDragPhase::Finish) inspector_.scene_translation_draft.reset();
                 inspector_.pending_signal_full_form_field = field_key;
                 inspector_.pending_signal_full_form_value =
                     format_gui_transform_number(value);
@@ -1980,19 +2115,44 @@ void App::apply_scene_placement_drag_update(const Canvas3DPlacementDragUpdate& u
                     ? format_double(value, 0)
                     : format_gui_transform_number(value);
             set_edit_field_buffer(*field, formatted);
+            if (update.phase == Canvas3DSceneDragPhase::Finish && inspector_.scene_translation_draft) {
+                const bool changed = inspector_.scene_translation_draft->second != formatted;
+                inspector_.scene_translation_draft.reset();
+                if (changed) stage_inspector_hot_edit(true);
+            }
         }
     }
 }
 
+void App::resolve_inspector_z_rebase(bool adjust_distance) {
+    const double z = *inspector_.pending_z_rebase;
+    if (adjust_distance) {
+        auto& distance_field = *find_inspector_field(inspector_, "distance");
+        auto& z_field = *find_inspector_field(inspector_, "z");
+        const double distance = std::stod(edit_field_buffer_text(distance_field));
+        const double whole_meters = std::trunc(z);
+        set_edit_field_buffer(distance_field, format_double(distance + whole_meters, 12));
+        set_edit_field_buffer(z_field, format_gui_transform_number(z - whole_meters));
+    }
+    inspector_.reviewed_z_offset = z;
+    inspector_.pending_z_rebase.reset();
+    stage_inspector_hot_edit(true);
+}
+
 void App::apply_inspector_changes() {
     EditTimingScope operation(*this, "apply");
-    GuiTiming::Stage timing("inspector.prepare_apply");
+    GuiTiming::Stage timing(kme::timing::GuiStage::InspectorPrepareApply);
     if (!edit_actions_available()) return;
-    if (!inspector_.open || inspector_.edit_id.empty()) return;
+    if (!inspector_.open || inspector_.edit_id.empty() || inspector_.pending_z_rebase) return;
+    if (live_map_edits_) {
+        failed_map_edit_origins_.insert(inspector_.edit_id);
+        failed_inspector_drafts_[inspector_.edit_id] = inspector_;
+    }
+    if (inspector_.scene_rotation_draft) clear_scene_placement_edit_target();
     const bool repeater_inspector = inspector_.row_kind == "repeater";
     const std::string repeater_draft_edit_id = inspector_.edit_id;
-    if (distance_resolution_workflow_.phase != DistanceResolutionPhase::None ||
-        distance_resolution_workflow_.retry_requested) {
+    if (!live_map_edits_ && (distance_resolution_workflow_.phase != DistanceResolutionPhase::None ||
+                           distance_resolution_workflow_.retry_requested)) {
         cancel_distance_resolution_workflow();
     }
     std::map<std::string, MapElementPendingChange> replacements;
@@ -2025,22 +2185,9 @@ void App::apply_inspector_changes() {
     std::optional<std::string> repeater_key_original;
     for (MapElementEditFieldState& field : inspector_.fields) {
         if (field.read_only) continue;
-        std::string value = trim_gui_ascii_copy(edit_field_buffer_text(field));
-        if (field.required && value.empty()) {
-            set_program_status("status.edit.required_field");
-            return;
-        }
-        const bool field_changed = value != field.original_value;
-        if (!validate_and_canonicalize_edit_field(field, field_changed)) {
-            if (inspector_.row_kind == "station.put" &&
-                (field.key == "margin1" || field.key == "margin2")) {
-                set_program_status("status.edit.station_margin_invalid");
-            } else {
-                set_program_status("status.edit.invalid_number");
-            }
-            return;
-        }
-        value = trim_gui_ascii_copy(edit_field_buffer_text(field));
+        auto validated = validated_edit_form_value(field, inspector_.row_kind, false);
+        if (!validated) return;
+        std::string value = std::move(*validated);
         if (repeater_inspector && field.key == "repeaterKey") {
             repeater_key_value = value;
             repeater_key_original = trim_gui_ascii_copy(field.original_value);
@@ -2061,27 +2208,10 @@ void App::apply_inspector_changes() {
         }
     }
 
-    auto inspector_field_is_blank = [&](const char* key) {
-        const MapElementEditFieldState* field = find_inspector_field(inspector_, key);
-        return !field || trim_gui_ascii_copy(edit_field_buffer_text(*field)).empty();
-    };
-    if (inspector_.row_kind == "adhesion.change" &&
-        inspector_field_is_blank("b") != inspector_field_is_blank("c")) {
+    if (!environment_edit_fields_complete(
+            inspector_, inspector_.row_kind, ascii_lower(inspector_.statement_kind) == "fog.set")) {
         set_program_status("status.edit.required_field");
         return;
-    }
-    if (inspector_.row_kind == "fog.change") {
-        const bool density = !inspector_field_is_blank("density");
-        const bool red = !inspector_field_is_blank("red");
-        const bool green = !inspector_field_is_blank("green");
-        const bool blue = !inspector_field_is_blank("blue");
-        const bool all_colors = red && green && blue;
-        const bool source_set = ascii_lower(inspector_.statement_kind) == "fog.set";
-        if ((red || green || blue) != all_colors || (all_colors && !density) ||
-            (source_set && (!density || !all_colors))) {
-            set_program_status("status.edit.required_field");
-            return;
-        }
     }
 
     if (inspector_.row_kind == "repeater" &&
@@ -2180,15 +2310,21 @@ void App::apply_inspector_changes() {
         change.field_changes["form"] = "full";
     }
 
-    if (coordinate_offset_inspector &&
-        inspector_.coordinate_offsets_enabled) {
-        const MapElementEditFieldState* z_field = find_inspector_field(inspector_, "z");
+    if (coordinate_offset_inspector) {
+        const auto& z_field = *find_inspector_field(inspector_, "z");
         double z_value = 0.0;
-        if (z_field && parse_gui_edit_number(edit_field_buffer_text(*z_field), &z_value) &&
-            std::abs(truncate_gui_thousandths(z_value)) > 5.0) {
-            inspector_.z_rebase_prompt_requested = true;
+        if (!parse_gui_edit_number(edit_field_buffer_text(z_field), &z_value)) {
+            set_program_status("status.edit.invalid_number");
             return;
         }
+        z_value = truncate_gui_thousandths(z_value);
+        if (inspector_.coordinate_offsets_enabled && z_value != inspector_.reviewed_z_offset &&
+            std::abs(z_value) > 5.0) {
+            inspector_.pending_z_rebase = z_value;
+            wake_main_window();
+            return;
+        }
+        inspector_.reviewed_z_offset = z_value;
     }
 
     // Editing a row that was created by an unfinished insert must merge into
@@ -2322,7 +2458,7 @@ void App::apply_inspector_changes() {
          repeater_chain_has_pending_key);
     if (repeater_key_sync_requested) {
         if (inspector_.repeater_chain_edit_ids.empty()) {
-            KME_ADD_LOG("[error]Repeater key edit has no linked chain metadata");
+            KME_ADD_LOG(LogSeverity::Error, "Repeater key edit has no linked chain metadata");
             set_program_status("status.edit.pending");
             return;
         }
@@ -2341,7 +2477,7 @@ void App::apply_inspector_changes() {
             size_t row_index = 0;
             if (!find_row_index_by_edit_id(
                     model_.repeaters, chain_edit_id, row_index)) {
-                KME_ADD_LOG("[error]Repeater key edit lost a linked chain row: " +
+                KME_ADD_LOG(LogSeverity::Error, "Repeater key edit lost a linked chain row: " +
                         chain_edit_id);
                 set_program_status("status.edit.pending");
                 return;
@@ -2355,7 +2491,7 @@ void App::apply_inspector_changes() {
                 change.operation = "update";
             }
             if (change.operation != "update" && change.operation != "insert") {
-                KME_ADD_LOG("[error]Repeater key edit conflicts with a linked "
+                KME_ADD_LOG(LogSeverity::Error, "Repeater key edit conflicts with a linked "
                         "non-update/insert operation: " + chain_edit_id);
                 set_program_status("status.edit.pending");
                 return;
@@ -2375,9 +2511,9 @@ void App::apply_inspector_changes() {
         }
     }
 
-    timing.next("inspector.apply");
+    timing.next(kme::timing::GuiStage::InspectorApply);
     if (replacements.empty() && !repeater_key_sync_requested) {
-        if (apply_edit_ledger_to_preview(candidate, std::nullopt, false)) {
+        if (apply_edit_ledger_to_preview(candidate, std::nullopt, false, inspector_.edit_id)) {
             if (repeater_inspector) {
                 inspector_.session.repeater_drafts.erase(repeater_draft_edit_id);
             }
@@ -2402,4 +2538,19 @@ void App::apply_inspector_changes() {
             set_program_status("status.edit.pending");
         }
     }
+}
+
+bool environment_edit_fields_complete(const MapElementInspectorState& values,
+                                      std::string_view row_kind, bool full_fog) {
+    const auto has_value = [&](const char* key) {
+        const auto* field = find_inspector_field(values, key);
+        return field && !blank_ascii(edit_field_buffer_text(*field));
+    };
+    if (row_kind == "adhesion.change") return has_value("b") == has_value("c");
+    if (row_kind != "fog.change") return true;
+    const bool red = has_value("red");
+    const bool green = has_value("green");
+    const bool blue = has_value("blue");
+    if (!full_fog && !red && !green && !blue) return true;
+    return red && green && blue && has_value("density");
 }

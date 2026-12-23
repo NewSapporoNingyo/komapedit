@@ -15,7 +15,6 @@
 namespace scene_route_overlay {
 namespace {
 
-constexpr double k_display_zero_epsilon = 0.0000005;
 
 int format_view_length(std::string_view value) {
     return static_cast<int>(std::min(
@@ -46,6 +45,11 @@ void format_curve_endpoint(char* output,
 }
 
 } // namespace
+
+bool use_transition_target(const route_value_sampling::Sample& sample) {
+    return std::abs(sample.to_value) > k_display_zero_epsilon ||
+        std::abs(sample.from_value) <= k_display_zero_epsilon;
+}
 
 void format_number(char* output, std::size_t output_size, double value) {
     if (!output || output_size == 0) return;
@@ -105,14 +109,12 @@ void format_curve_line(
     }
 
     const bool transition = radius.mode == route_value_sampling::Mode::Transition;
-    const bool use_transition_target =
-        !transition || std::abs(radius.to_value) > k_display_zero_epsilon ||
-        std::abs(radius.from_value) <= k_display_zero_epsilon;
+    const bool use_target = use_transition_target(radius);
     const double displayed_radius = transition
-        ? (use_transition_target ? radius.to_value : radius.from_value)
+        ? (use_target ? radius.to_value : radius.from_value)
         : radius.value;
     const double displayed_cant = transition
-        ? (use_transition_target ? cant.to_value : cant.from_value)
+        ? (use_target ? cant.to_value : cant.from_value)
         : cant.value;
     const char* prefix = transition ? "[Tr.] " : "";
     if (std::abs(displayed_radius) <= k_display_zero_epsilon) {

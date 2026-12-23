@@ -10,6 +10,7 @@
 #endif
 
 #include "canvas2d_interaction.h"
+#include "canvas3D.h"
 
 #include <algorithm>
 #include <cmath>
@@ -20,6 +21,17 @@ using canvas2d::make_plan_transform;
 using canvas2d::PlanScreenTransform;
 
 namespace canvas2d {
+
+std::optional<double> marker_screen_distance_squared(
+    const PlanScreenTransform& transform, double x, double y, ImVec2 mouse,
+    ImVec2 origin, ImVec2 size, float margin) {
+    const auto point = transform.plan_to_screen(x, y);
+    if (!point_near_canvas(point, origin, size, margin)) return std::nullopt;
+    const double dx = static_cast<double>(point.x - mouse.x);
+    const double dy = static_cast<double>(point.y - mouse.y);
+    return dx * dx + dy * dy;
+}
+
 namespace {
 
 template <typename Marker>
@@ -33,14 +45,11 @@ std::optional<PlanMarkerHit> nearest_marker_hit_impl(
     std::optional<PlanMarkerHit> best_hit;
     for (size_t marker_index = 0; marker_index < markers.size(); ++marker_index) {
         const Marker& marker = markers[marker_index];
-        const ImVec2 point = transform.plan_to_screen(marker.x, marker.y);
-        if (!point_near_canvas(point, origin, size, canvas_margin)) continue;
-        const double dx = static_cast<double>(point.x - mouse.x);
-        const double dy = static_cast<double>(point.y - mouse.y);
-        const double dist_sq = dx * dx + dy * dy;
-        if (dist_sq <= best) {
-            best = dist_sq;
-            best_hit = PlanMarkerHit{marker.row_index, dist_sq, marker_index};
+        const auto distance = marker_screen_distance_squared(
+            transform, marker.x, marker.y, mouse, origin, size, canvas_margin);
+        if (distance && *distance <= best) {
+            best = *distance;
+            best_hit = PlanMarkerHit{marker.row_index, *distance, marker_index};
         }
     }
     return best_hit;
@@ -74,14 +83,6 @@ std::optional<PlanMarkerHit> nearest_marker_hit(
 
 std::optional<PlanMarkerHit> nearest_marker_hit(
     const std::vector<PlanOtherTrainStopMarker>& markers,
-    const PlanScreenTransform& transform, ImVec2 mouse,
-    ImVec2 origin, ImVec2 size, float canvas_margin, bool enabled) {
-    return nearest_marker_hit_impl(
-        markers, transform, mouse, origin, size, canvas_margin, enabled);
-}
-
-std::optional<PlanMarkerHit> nearest_marker_hit(
-    const std::vector<PlanCurveParameterMarker>& markers,
     const PlanScreenTransform& transform, ImVec2 mouse,
     ImVec2 origin, ImVec2 size, float canvas_margin, bool enabled) {
     return nearest_marker_hit_impl(
@@ -151,7 +152,8 @@ const char* plan_marker_type_label_key(PlanMarkerKind kind) {
 }  // namespace
 
 std::optional<double> App::nearest_plan_measure_distance(
-    const PlanData& data, ImVec2 origin, ImVec2 size, ImVec2 mouse) {
+    ImVec2 origin, ImVec2 size, ImVec2 mouse) {
+    const PlanData& data = plan_data_cache_.data;
     PlanScreenTransform measure_transform = make_plan_transform(plan_view_, -data.origin_angle, origin, size);
     constexpr double hit_radius_pixels = 30.0;
     constexpr double hit_radius_squared = hit_radius_pixels * hit_radius_pixels;
@@ -159,11 +161,8 @@ std::optional<double> App::nearest_plan_measure_distance(
     if (!(scale > 0.0) || !std::isfinite(scale)) return std::nullopt;
 
     const double cell_size = hit_radius_pixels / scale;
+    if (!std::isfinite(cell_size)) return std::nullopt;
     auto cell_for_point = [cell_size](double x, double y) -> std::optional<MeasureHitTestCell> {
-        if (!std::isfinite(x) || !std::isfinite(y) ||
-            !(cell_size > 0.0) || !std::isfinite(cell_size)) {
-            return std::nullopt;
-        }
         const long double cell_x = std::floor(static_cast<long double>(x) /
                                               static_cast<long double>(cell_size));
         const long double cell_y = std::floor(static_cast<long double>(y) /
@@ -194,7 +193,6 @@ std::optional<double> App::nearest_plan_measure_distance(
         MeasureHitTestCache rebuilt;
         rebuilt.plan_generation = plan_data_cache_.generation;
         rebuilt.scale = scale;
-        rebuilt.cell_size = cell_size;
         rebuilt.cells.reserve(data.own.size() / 4 + 1);
         for (size_t index = 0; index < data.own.size(); ++index) {
             const TrackPoint& point = data.own[index];
@@ -226,29 +224,23 @@ std::optional<double> App::nearest_plan_measure_distance(
         }
     };
 
+    std::optional<MeasureHitTestCell> center;
     if (use_spatial_index) {
         const auto [mouse_x, mouse_y] = measure_transform.screen_to_plan(mouse);
-        if (auto center = cell_for_point(mouse_x, mouse_y)) {
-            for (long long offset_y = -1; offset_y <= 1; ++offset_y) {
-                for (long long offset_x = -1; offset_x <= 1; ++offset_x) {
-                    const MeasureHitTestCell cell{center->x + offset_x, center->y + offset_y};
-                    const auto found = measure_hit_test_cache_.cells.find(cell);
-                    if (found == measure_hit_test_cache_.cells.end()) continue;
-                    for (size_t index : found->second) consider_point(index);
-                }
-            }
-            for (size_t index : measure_hit_test_cache_.unindexed_points) {
-                consider_point(index);
-            }
-        } else {
-            for (size_t index = 0; index < data.own.size(); ++index) {
-                consider_point(index);
+        center = cell_for_point(mouse_x, mouse_y);
+    }
+    if (center) {
+        for (long long offset_y = -1; offset_y <= 1; ++offset_y) {
+            for (long long offset_x = -1; offset_x <= 1; ++offset_x) {
+                const MeasureHitTestCell cell{center->x + offset_x, center->y + offset_y};
+                const auto found = measure_hit_test_cache_.cells.find(cell);
+                if (found == measure_hit_test_cache_.cells.end()) continue;
+                for (size_t index : found->second) consider_point(index);
             }
         }
+        for (size_t index : measure_hit_test_cache_.unindexed_points) consider_point(index);
     } else {
-        for (size_t index = 0; index < data.own.size(); ++index) {
-            consider_point(index);
-        }
+        for (size_t index = 0; index < data.own.size(); ++index) consider_point(index);
     }
 
 #ifndef NDEBUG
@@ -279,11 +271,10 @@ std::optional<double> App::nearest_plan_measure_distance(
 }
 
 std::vector<PlanContextMenuEntry> App::collect_plan_context_entries(
-    const PlanData& data, ImVec2 mouse, ImVec2 origin, ImVec2 size,
+    const PlanData& data, const std::vector<PlanCurveInterpolateMarker>* interpolate_markers,
+    const PlanScreenTransform& hit_transform, ImVec2 mouse, ImVec2 origin, ImVec2 size,
     float marker_canvas_margin, double marker_hover_radius_sq,
     bool enabled) const {
-    const PlanScreenTransform hit_transform =
-        make_plan_transform(plan_view_, -data.origin_angle, origin, size);
     constexpr double k_plan_marker_overlap_eps = 1e-6;
     constexpr size_t k_plan_context_max_entries = 64;
     auto plan_context_kind_priority = [](PlanMarkerKind kind) -> int {
@@ -327,6 +318,7 @@ std::vector<PlanContextMenuEntry> App::collect_plan_context_entries(
             case PlanMarkerKind::Section: return std::string("section.begin");
             case PlanMarkerKind::Beacon: return std::string("beacon.put");
             case PlanMarkerKind::PreTrain: return std::string("preTrain.pass");
+            case PlanMarkerKind::OtherTrainStop: return std::string("otherTrain.stop");
             case PlanMarkerKind::Irregularity: return std::string("irregularity.change");
             case PlanMarkerKind::MapSound: return std::string("mapSound.play");
             case PlanMarkerKind::MapSound3D: return std::string("mapSound3D.put");
@@ -366,16 +358,10 @@ std::vector<PlanContextMenuEntry> App::collect_plan_context_entries(
                              std::string edit_id, std::string row_kind,
                              std::optional<OwnTrackEditMarker> own_track_marker = std::nullopt) {
         if (candidates.size() >= k_plan_context_max_entries) return;
-        const ImVec2 point = hit_transform.plan_to_screen(x, y);
-        if (!canvas2d::point_near_canvas(
-                point, origin, size, marker_canvas_margin)) {
-            return;
-        }
-        const double dx = static_cast<double>(point.x - mouse.x);
-        const double dy = static_cast<double>(point.y - mouse.y);
-        const double dist_sq = dx * dx + dy * dy;
-        if (dist_sq > marker_hover_radius_sq) return;
-        candidates.push_back(ContextCandidate{kind, row_index, x, y, dist_sq,
+        const auto distance = canvas2d::marker_screen_distance_squared(
+            hit_transform, x, y, mouse, origin, size, marker_canvas_margin);
+        if (!distance || *distance > marker_hover_radius_sq) return;
+        candidates.push_back(ContextCandidate{kind, row_index, x, y, *distance,
                                               std::move(edit_id), std::move(row_kind),
                                               std::move(own_track_marker)});
     };
@@ -387,13 +373,15 @@ std::vector<PlanContextMenuEntry> App::collect_plan_context_entries(
     };
     if (edit_actions_available()) {
         for (const OtherTrackChangeMarker& marker : other_track_change_marker_cache_) {
-            if (marker.track_index >= model_.other_tracks.size()) continue;
             const OtherTrack& track = model_.other_tracks[marker.track_index];
-            if (!track.visible || marker.d < std::max(dmin_, track.range_min) ||
-                marker.d > std::min(dmax_, track.range_max)) {
+            if (!track.visible) continue;
+            const auto display = position_other_track_marker(marker);
+            const auto [first, last] = other_track_display_range(marker.track_index);
+            if (display.d < std::max(dmin_, first) ||
+                display.d > std::min(dmax_, last)) {
                 continue;
             }
-            const auto point = hit_transform.model_to_plan(marker.x, marker.y);
+            const auto point = hit_transform.model_to_plan(display.x, display.y);
             add_candidate(PlanMarkerKind::OtherTrackChange, marker.row_index,
                           point.first, point.second, marker.edit_id, "otherTrack.change");
         }
@@ -406,8 +394,8 @@ std::vector<PlanContextMenuEntry> App::collect_plan_context_entries(
         add_candidate(PlanMarkerKind::Gradient, marker.row_index, marker.x, marker.y,
                       marker.edit_id, marker.row_kind, marker);
     }
-    if (show_curve_values_) {
-        for (const PlanCurveInterpolateMarker& marker : data.curve_interpolate_markers) {
+    if (interpolate_markers) {
+        for (const PlanCurveInterpolateMarker& marker : *interpolate_markers) {
             if (marker.row_index >= model_.curve_rows.size()) continue;
             add_candidate(PlanMarkerKind::Curve, marker.row_index, marker.x, marker.y,
                           marker.edit_id, "curve");
@@ -416,13 +404,13 @@ std::vector<PlanContextMenuEntry> App::collect_plan_context_entries(
     add_plan_markers(data.curve_gauge_markers, PlanMarkerKind::CurveGauge);
     add_plan_markers(data.curve_center_markers, PlanMarkerKind::CurveCenter);
     add_plan_markers(data.curve_function_markers, PlanMarkerKind::CurveFunction);
-    if (show_stations_) {
+    if (view_2d_.show_stations) {
         for (const PlanStation& station : data.stations) {
             add_candidate(PlanMarkerKind::Station, station.row_index, station.x, station.y,
                           station.station.edit_id, "station.put");
         }
     }
-    if (show_speedlimits_) {
+    if (view_2d_.show_speedlimits) {
         for (const PlanSpeed& marker : data.speedlimits) {
             add_candidate(PlanMarkerKind::SpeedLimit, marker.row_index, marker.x, marker.y,
                           marker.edit_id, "speedlimit");
@@ -431,7 +419,7 @@ std::vector<PlanContextMenuEntry> App::collect_plan_context_entries(
     add_plan_markers(data.draw_distance_markers, PlanMarkerKind::DrawDistance);
     for (const PlanOtherTrainStopMarker& marker : data.other_train_stop_markers) {
         add_candidate(PlanMarkerKind::OtherTrainStop, marker.row_index, marker.x, marker.y,
-                      marker.edit_id, std::string{});
+                      marker.edit_id, "otherTrain.stop");
     }
     add_plan_markers(data.section_markers, PlanMarkerKind::Section);
     add_plan_markers(data.signal_markers, PlanMarkerKind::Signal);
@@ -560,7 +548,7 @@ void App::render_plan_marker_context_menu(
                 break;
             }
             case PlanMarkerKind::Repeater:
-                ImGui::BeginDisabled(entry.row_index >= repeater_marker_cache_.size());
+                ImGui::BeginDisabled(entry.row_index >= repeater_marker_cache_->size());
                 if (ImGui::MenuItem(tr("menu.locate_in_repeater_list").c_str())) {
                     locate_repeater_row_in_list(entry.row_index);
                 }
@@ -579,12 +567,12 @@ void App::render_plan_marker_context_menu(
             case PlanMarkerKind::Section:
                 render_standard_menu_items("menu.locate_in_section_list",
                                            section_marker_cache_.size(), "section.begin",
-                                           [&](size_t row) { locate_section_row_in_list(row); });
+                                           [&](size_t row) { locate_marker_row_in_list(Canvas3DSceneMarkerListKind::Section, row); });
                 break;
             case PlanMarkerKind::Beacon:
                 render_standard_menu_items("menu.locate_in_beacon_list",
                                            beacon_marker_cache_.size(), "beacon.put",
-                                           [&](size_t row) { locate_beacon_row_in_list(row); });
+                                           [&](size_t row) { locate_marker_row_in_list(Canvas3DSceneMarkerListKind::Beacon, row); });
                 break;
             case PlanMarkerKind::PreTrain:
                 ImGui::BeginDisabled(!can_edit);
@@ -601,7 +589,19 @@ void App::render_plan_marker_context_menu(
                     other_train_stop_marker_cache_[entry.row_index].has_value();
                 ImGui::BeginDisabled(!can_locate);
                 if (ImGui::MenuItem(tr("menu.locate_in_other_train_stop_list").c_str())) {
-                    locate_other_train_stop_row_in_list(entry.row_index);
+                    size_t row_index = entry.row_index;
+                    if (entry.edit_id.empty() ||
+                        find_row_index_by_edit_id(model_.other_train_stops, entry.edit_id, row_index)) {
+                        locate_other_train_stop_row_in_list(row_index);
+                    }
+                }
+                ImGui::EndDisabled();
+                ImGui::BeginDisabled(!can_edit);
+                if (ImGui::MenuItem(tr("dialog.element_properties").c_str())) {
+                    request_element_inspector(entry.edit_id, "otherTrain.stop");
+                }
+                if (ImGui::MenuItem(tr("button.delete").c_str())) {
+                    request_element_delete(entry.edit_id, "otherTrain.stop");
                 }
                 ImGui::EndDisabled();
                 break;
@@ -610,71 +610,71 @@ void App::render_plan_marker_context_menu(
                 render_standard_menu_items("menu.locate_in_irregularity_list",
                                            irregularity_marker_cache_.size(),
                                            "irregularity.change",
-                                           [&](size_t row) { locate_irregularity_row_in_list(row); });
+                                           [&](size_t row) { locate_marker_row_in_list(Canvas3DSceneMarkerListKind::Irregularity, row); });
                 break;
             case PlanMarkerKind::MapSound:
                 render_standard_menu_items("menu.locate_in_map_sound_list",
                                            map_sound_marker_cache_.size(), "mapSound.play",
-                                           [&](size_t row) { locate_map_sound_row_in_list(row); });
+                                           [&](size_t row) { locate_marker_row_in_list(Canvas3DSceneMarkerListKind::MapSound, row); });
                 break;
             case PlanMarkerKind::MapSound3D:
                 render_standard_menu_items("menu.locate_in_map_sound_3d_list",
                                            map_sound_3d_marker_cache_.size(), "mapSound3D.put",
-                                           [&](size_t row) { locate_map_sound_3d_row_in_list(row); });
+                                           [&](size_t row) { locate_marker_row_in_list(Canvas3DSceneMarkerListKind::MapSound3D, row); });
                 break;
             case PlanMarkerKind::RollingNoise:
                 render_standard_menu_items("menu.locate_in_rolling_noise_list",
                                            rolling_noise_marker_cache_.size(),
                                            "rollingNoise.change",
-                                           [&](size_t row) { locate_rolling_noise_row_in_list(row); });
+                                           [&](size_t row) { locate_marker_row_in_list(Canvas3DSceneMarkerListKind::RollingNoise, row); });
                 break;
             case PlanMarkerKind::FlangeNoise:
                 render_standard_menu_items("menu.locate_in_flange_noise_list",
                                            flange_noise_marker_cache_.size(),
                                            "flangeNoise.change",
-                                           [&](size_t row) { locate_flange_noise_row_in_list(row); });
+                                           [&](size_t row) { locate_marker_row_in_list(Canvas3DSceneMarkerListKind::FlangeNoise, row); });
                 break;
             case PlanMarkerKind::JointNoise:
                 render_standard_menu_items("menu.locate_in_joint_noise_list",
                                            joint_noise_marker_cache_.size(), "jointNoise.play",
-                                           [&](size_t row) { locate_joint_noise_row_in_list(row); });
+                                           [&](size_t row) { locate_marker_row_in_list(Canvas3DSceneMarkerListKind::JointNoise, row); });
                 break;
             case PlanMarkerKind::Background:
                 render_standard_menu_items("menu.locate_in_background_list",
                                            background_marker_cache_.size(), "background.change",
-                                           [&](size_t row) { locate_background_row_in_list(row); });
+                                           [&](size_t row) { locate_marker_row_in_list(Canvas3DSceneMarkerListKind::Background, row); });
                 break;
             case PlanMarkerKind::Adhesion:
                 render_standard_menu_items("menu.locate_in_adhesion_list",
                                            adhesion_marker_cache_.size(), "adhesion.change",
-                                           [&](size_t row) { locate_adhesion_row_in_list(row); });
+                                           [&](size_t row) { locate_marker_row_in_list(Canvas3DSceneMarkerListKind::Adhesion, row); });
                 break;
             case PlanMarkerKind::CabIlluminance:
                 render_standard_menu_items("menu.locate_in_cab_illuminance_list",
                                            cab_illuminance_marker_cache_.size(),
                                            "cabIlluminance.change",
-                                           [&](size_t row) { locate_cab_illuminance_row_in_list(row); });
+                                           [&](size_t row) { locate_marker_row_in_list(Canvas3DSceneMarkerListKind::CabIlluminance, row); });
                 break;
             case PlanMarkerKind::Fog:
                 render_standard_menu_items("menu.locate_in_fog_list",
                                            fog_marker_cache_.size(), "fog.change",
-                                           [&](size_t row) { locate_fog_row_in_list(row); });
+                                           [&](size_t row) { locate_marker_row_in_list(Canvas3DSceneMarkerListKind::Fog, row); });
                 break;
             case PlanMarkerKind::LegacyFog:
                 render_standard_menu_items("menu.locate_in_legacy_fog_list",
                                            legacy_fog_marker_cache_.size(), "legacyFog.change",
-                                           [&](size_t row) { locate_legacy_fog_row_in_list(row); });
+                                           [&](size_t row) { locate_marker_row_in_list(Canvas3DSceneMarkerListKind::LegacyFog, row); });
                 break;
             case PlanMarkerKind::DrawDistance:
                 render_standard_menu_items("menu.locate_in_draw_distance_list",
                                            draw_distance_marker_cache_.size(),
                                            "drawDistance.change",
-                                           [&](size_t row) { locate_draw_distance_row_in_list(row); });
+                                           [&](size_t row) { locate_marker_row_in_list(Canvas3DSceneMarkerListKind::DrawDistance, row); });
                 break;
             case PlanMarkerKind::SpeedLimit:
                 render_standard_menu_items("menu.locate_in_speed_limit_list",
                                            speed_limit_marker_cache_.size(), "speedlimit",
-                                           [&](size_t row) { locate_speed_limit_row_in_list(row); });
+                                           [&](size_t row) { locate_marker_row_in_list(Canvas3DSceneMarkerListKind::SpeedLimit, row); });
                 break;
             case PlanMarkerKind::Curve:
             case PlanMarkerKind::Gradient: {
@@ -690,7 +690,9 @@ void App::render_plan_marker_context_menu(
                 if (ImGui::MenuItem(tr("dialog.element_properties").c_str())) {
                     request_element_inspector(target_edit_id, target_row_kind);
                 }
-                if (ImGui::MenuItem(tr("button.delete").c_str())) {
+                const bool distance_only = marker && marker->gradient &&
+                    table_cell(model_.gradient_rows.at(marker->row_index), "method") == "Gradient.Interpolate";
+                if (!distance_only && ImGui::MenuItem(tr("button.delete").c_str())) {
                     request_element_delete(target_edit_id, target_row_kind);
                 }
                 ImGui::EndDisabled();

@@ -24,15 +24,19 @@ For example, when addressing a slowdown, the triggering action, route size, buil
 
 The repository provides four workflows: everyday development, bug fixing, code maintenance, and documentation writing. If your client supports explicit skill invocation, you can use the prompt templates below. In other clients, describe the task in natural language and reference the skill path. The workflow skills bring in specialist skills for source editing, tables, 2D/3D previews, settings, multilingual UI, and validation as needed.
 
+For day-to-day Map and Scenario queries, edits, and PNG exports, use the [CLI workflow](../.agents/skills/komapedit-cli-workflow/SKILL.md).
+
 ### Everyday development
 
 [`komapedit-develop`](../.agents/skills/komapedit-develop/SKILL.md) is suitable for new features or behavior changes.
+
+Use [`komapedit-interface-icons`](../.agents/skills/komapedit-interface-icons/SKILL.md) when adding or replacing a control icon. Specify the control, its action, and the DPI and tooltip checks for acceptance.
 
 ```text
 Use $komapedit-develop.
 Request: [feature, affected workflow, constraints, and acceptance criteria]
 Preserve: [compatibility, performance, user interactions, files, or APIs]
-Validation: [Debug build, relevant CTest/headless checks, validation routes, and manual GUI checks]
+Validation: [Debug build, relevant CTest and Debug CLI checks, validation routes, and manual GUI checks]
 ```
 
 Use Debug builds for routine development. Add Release validation for distribution packaging, runtime dependencies, or optimization-related issues. See the [Human Developer Guide](dev.md) for commands.
@@ -46,7 +50,7 @@ Use $komapedit-fix.
 Observed: [symptoms, logs, build type, route/input, and reproduction steps]
 Expected: [correct behavior]
 Scope: [diagnosis only, or diagnose and fix]
-Validation: [original reproduction plus the relevant Debug/Release/headless checks]
+Validation: [original reproduction and relevant build and Debug CLI checks]
 ```
 
 ### Code maintenance (slop-fix)
@@ -58,7 +62,7 @@ Use $komapedit-slop-fix.
 Scope: [specific subsystem, changed files, or the entire project]
 Start with a read-only audit listing the evidence, impact, proposed fix, and validation method for each problem, then fix confirmed findings.
 Preserve existing behavior and ABI.
-Validation: Debug with strict warnings enabled, registered CTests, and relevant headless checks; include before/after data under identical conditions for performance work.
+Validation: Debug with strict warnings enabled, registered CTests, and relevant Debug CLI checks. Include before/after data under identical conditions for performance work.
 ```
 
 An audit can also conclude that no changes are needed.
@@ -67,10 +71,12 @@ An audit can also conclude that no changes are needed.
 
 [`komapedit-write-docs`](../.agents/skills/komapedit-write-docs/SKILL.md) is suitable for revising documentation or updating it after code changes. Specify the audience, files, and languages, using current source, tests, and build scripts as the factual basis.
 
+The README, user manual, developer guide, and AI guide each have English, Simplified Chinese, Traditional Chinese, Japanese, and Korean editions. Synchronize the affected sections across editions.
+
 ```text
 Use $komapedit-write-docs.
 Content and audience: [current behavior or workflow to explain, and intended readers]
-Files and languages: [document paths; English/Simplified Chinese versions to synchronize]
+Synchronize [document paths and language editions].
 Scope: documentation only.
 ```
 
@@ -101,14 +107,16 @@ If a Pi session encounters an abnormal condition, the collaboration ends with a 
 
 ## Review the changes
 
+Use the [CLI Debug workflow](../.agents/skills/komapedit-cli-debug-workflow/SKILL.md) to select `kme-cli.exe debug` commands, the CLI contract, and CTest checks.
+
 First compare the actual code diff with the task scope and acceptance criteria, then choose the relevant checks:
 
-- **Features and UI:** repeat the affected operations, checking English, Simplified Chinese, Traditional Chinese (Taiwan), Traditional Chinese (Hong Kong), and Japanese text, selection, markers, navigation across tables and 2D/3D views, and saved settings.
+- **Features and UI** require repeating the affected operations and checking text in all six UI languages, selection, markers, navigation across tables and 2D/3D views, and saved settings.
 - **Route editing:** check preservation of Includes, original expressions, statement order, encoding, BOM, and line endings, and compare the contents after saving and reloading.
 - **Module interfaces:** for DLL changes, check the versioned typed C ABI, structure sizes, data ownership, matching free functions, and exception handling.
 - **Performance:** compare before/after data using the same route, parameters, build type, and workload; also review repeated I/O, per-frame rebuilding, and cache invalidation.
 - **Dependencies and distribution:** check Windows and toolchain compatibility, licenses and notices, and the runtime DLL layout.
 
-For maps and resource lists, Apply updates the in-memory working copy and preview, Save writes changes to files, Revert discards pending changes, and Reload rereads disk after requesting confirmation if there are unsaved changes. Resource-list drafts need to be applied in their table first; Scenario drafts are saved directly through Save. Use this sequence to plan complete editing-workflow checks.
+For maps and resource lists, completed inputs enter the serial edit queue. Check publication of the validated working copy, Undo and Redo, then Save and Reload. Save waits for queued work before writing. Revert All restores the disk baseline and clears the history. Scenario uses its separate direct Save.
 
-The acceptance report should list the commands actually run, their results, and known failures, with separate records for builds, CTest, headless checks, and manual GUI checks. Rendering, menus, dialogs, and dragging also need to be checked in the actual interface. If work drifts outside scope, repeatedly stalls on the same failed operation, or the report conflicts with the evidence, you can pause the task, inspect the current diff, and clarify the objective.
+The acceptance report should list the commands actually run, their results, and known failures, with records for builds, CTest, CLI and manual GUI checks. Rendering, menus, dialogs, and dragging also need to be checked in the actual interface. If work drifts outside scope, repeatedly stalls on the same failed operation, or the report conflicts with the evidence, you can pause the task, inspect the current diff, and clarify the objective.

@@ -23,27 +23,10 @@ const T* data_or_null(const std::vector<T>& values) {
 class MapSnapshotBuilder {
 public:
     MapSnapshotBuilder(MapContext& context, MapSnapshotStorage& storage)
-        : ctx_(context), storage_(storage) {
-        const size_t row_count = ctx_.own_track.size() + ctx_.curves.size() +
-            ctx_.gradients.size() + ctx_.other_track_changes.size() +
-            ctx_.station_puts.size() +
-            ctx_.station_list.size() + ctx_.structure_loads.size() +
-            ctx_.structure_puts.size() + ctx_.structure_betweens.size() +
-            ctx_.structure_models.size() + ctx_.other_trains.size() +
-            ctx_.other_train_enables.size() + ctx_.other_train_stops.size() +
-            ctx_.section_begins.size() + ctx_.section_speed_limits.size() +
-            ctx_.signal_aspects.size() + ctx_.signal_puts.size() +
-            ctx_.beacons.size() + ctx_.pretrains.size() + ctx_.sound_list.size() +
-            ctx_.map_sounds.size() + ctx_.map_sound_3d.size() +
-            ctx_.rolling_noises.size() + ctx_.flange_noises.size() +
-            ctx_.joint_noises.size() + ctx_.repeaters.size() +
-            ctx_.irregularities.size() + ctx_.backgrounds.size() +
-            ctx_.adhesions.size() + ctx_.cab_illuminance.size() +
-            ctx_.fogs.size() + ctx_.legacy_fogs.size() +
-            ctx_.light_ambient.size() + ctx_.light_diffuse.size() +
-            ctx_.light_direction.size() +
-            ctx_.draw_distances.size() + ctx_.speedlimits.size() +
-            ctx_.creator_messages.size();
+        : ctx_(context), storage_(storage), station_list_entries_(ordered_station_list_entries(ctx_)) {
+        size_t row_count = 0;
+        visit_edit_row_families(ctx_, station_list_entries_,
+            [&](const char*, const auto& rows) { row_count += rows.size(); });
         const size_t preview_row_count =
             ctx_.variable_assignments.size() + ctx_.resource_list_loads.size();
         storage_.string_arena.reserve(
@@ -136,9 +119,10 @@ private:
         out.source_file_index = source_file_index == k_no_source_ref
             ? KV_INDEX_NONE
             : static_cast<std::uint64_t>(source_file_index);
-        if (!ref.valid() || ref.statement_index >= ctx_.parsed_statements.size()) return out;
-        const ParsedStatement& statement = ctx_.parsed_statements[ref.statement_index];
-        out.edit_id = string_ref(element_edit_id(ctx_, ref, row_kind));
+        const auto* source = edit_source_statement(ctx_, ref);
+        if (!source) return out;
+        const auto& statement = *source;
+        out.edit_id = string_ref(element_edit_id(ctx_, ref, statement, row_kind));
         out.raw_text_preview = string_ref(statement.raw_text_preview);
         out.source_file_index = static_cast<std::uint64_t>(statement.source.source_file_index);
         out.line = statement.source.line;
@@ -227,12 +211,11 @@ private:
         storage_.other_tracks.reserve(ctx_.othertrack_order.size());
         size_t event_count = 0;
         for (const std::string& key : ctx_.othertrack_order) {
-            const auto events = ctx_.othertrack.find(key);
-            if (events == ctx_.othertrack.end()) continue;
-            if (events->second.size() > storage_.other_track_events.max_size() - event_count) {
+            const auto& events = ctx_.othertrack.at(key);
+            if (events.size() > storage_.other_track_events.max_size() - event_count) {
                 throw std::length_error("other-track event snapshot exceeds maximum size");
             }
-            event_count += events->second.size();
+            event_count += events.size();
         }
         storage_.other_track_events.reserve(event_count);
         for (const std::string& key : ctx_.othertrack_order) {
@@ -246,17 +229,14 @@ private:
             auto geometry = ctx_.othertrack_buffers.find(key);
             if (geometry != ctx_.othertrack_buffers.end()) track.points = matrix_view(geometry->second);
             track.events.offset = static_cast<std::uint64_t>(storage_.other_track_events.size());
-            auto events = ctx_.othertrack.find(key);
-            if (events != ctx_.othertrack.end()) {
-                for (const OtherTrackEvent& input : events->second) {
-                    KvTrackEventRow row{};
-                    row.distance = input.distance;
-                    row.key = string_ref(input.key);
-                    row.flag = string_ref(input.flag);
-                    row.value = value(input.value);
-                    row.metadata = metadata(input.edit_ref, "othertrack");
-                    storage_.other_track_events.push_back(row);
-                }
+            for (const auto& input : ctx_.othertrack.at(key)) {
+                KvTrackEventRow row{};
+                row.distance = input.distance;
+                row.key = string_ref(input.key);
+                row.flag = string_ref(input.flag);
+                row.value = value(input.value);
+                row.metadata = metadata(input.edit_ref, "othertrack");
+                storage_.other_track_events.push_back(row);
             }
             track.events.count = static_cast<std::uint64_t>(storage_.other_track_events.size()) -
                                  track.events.offset;
@@ -286,15 +266,15 @@ private:
             row.metadata = metadata(input.edit_ref, "station.put");
             storage_.station_puts.push_back(row);
         }
-        const auto& station_list_entries = ordered_station_list_entries(ctx_);
-        storage_.station_list.reserve(station_list_entries.size());
-        for (const StationListEntry* input : station_list_entries) {
+        storage_.station_list.reserve(station_list_entries_.size());
+        for (const StationListEntry* input : station_list_entries_) {
             KvStationListRow row{};
             row.object_key = string_ref(input->fields[0]);
             for (size_t i = 0; i < input->fields.size(); ++i) {
                 row.fields[i] = string_ref(input->fields[i]);
             }
             row.metadata = metadata(input->edit_ref, "station.list");
+            row.comment = string_ref(input->comment);
             storage_.station_list.push_back(row);
         }
     }
@@ -347,6 +327,7 @@ private:
             row.file_path = string_ref(input.file_path);
             row.metadata = metadata(input.edit_ref, "structure.model",
                                     input.source_file_index);
+            row.comment = string_ref(input.comment);
             storage_.structure_models.push_back(row);
         }
     }
@@ -441,6 +422,8 @@ private:
             KvSignalAspectRow row{};
             row.signal_aspect_key = string_ref(input.signal_aspect_key);
             row.structure_keys = append_strings(input.structure_keys);
+            row.comment = string_ref(input.comment);
+            row.glare_comments = append_strings(input.glare_comments);
             row.metadata = metadata(input.edit_ref, "signal.aspect");
             if (input.main_structure_key_count >
                     input.structure_keys.size() ||
@@ -500,6 +483,7 @@ private:
             row.metadata = metadata(input.edit_ref,
                 input.is_3d ? "sound3D.list" : "sound.list",
                 input.source_file_index);
+            row.comment = string_ref(input.comment);
             storage_.sound_list.push_back(row);
         }
         storage_.map_sounds.reserve(ctx_.map_sounds.size());
@@ -708,11 +692,11 @@ private:
 
     void add_element(const std::string& row_kind, size_t row_index,
                      const EditSourceRef& ref) {
-        if (!ref.valid() || ref.statement_index >= ctx_.parsed_statements.size()) return;
-        const ParsedStatement& statement = ctx_.parsed_statements[ref.statement_index];
+        const auto* source = edit_source_statement(ctx_, ref);
+        if (!source) return;
+        const auto& statement = *source;
         KvElementRow row{};
-        row.edit_id = string_ref(element_edit_id(ctx_, ref, row_kind));
-        if (row.edit_id.length == 0) return;
+        row.edit_id = string_ref(element_edit_id(ctx_, ref, statement, row_kind));
         row.row_kind = string_ref(row_kind);
         row.row_index = static_cast<std::uint64_t>(row_index);
         row.source_file_index = static_cast<std::uint64_t>(statement.source.source_file_index);
@@ -723,6 +707,19 @@ private:
     template <typename Rows>
     void add_elements(const char* row_kind, const Rows& rows) {
         for (size_t i = 0; i < rows.size(); ++i) add_element(row_kind, i, rows[i].edit_ref);
+    }
+
+    void add_elements(const char* kind, const std::vector<const StationListEntry*>& rows) {
+        for (size_t i = 0; i < rows.size(); ++i) add_element(kind, i, rows[i]->edit_ref);
+    }
+
+    void add_elements(const char* kind, const std::vector<SoundListEntry>& rows) {
+        size_t sound_index = 0;
+        size_t sound_3d_index = 0;
+        for (const SoundListEntry& row : rows) {
+            add_element(row.is_3d ? "sound3D.list" : kind,
+                        row.is_3d ? sound_3d_index++ : sound_index++, row.edit_ref);
+        }
     }
 
     void add_edit_registry() {
@@ -751,56 +748,8 @@ private:
             storage_.statements.push_back(row);
         }
 
-        add_elements("own_track", ctx_.own_track);
-        add_elements("curve", ctx_.curves);
-        add_elements("gradient", ctx_.gradients);
-        add_elements("otherTrack.change", ctx_.other_track_changes);
-        add_elements("station.put", ctx_.station_puts);
-        const auto& station_list_entries = ordered_station_list_entries(ctx_);
-        for (size_t station_index = 0; station_index < station_list_entries.size(); ++station_index) {
-            add_element("station.list", station_index,
-                        station_list_entries[station_index]->edit_ref);
-        }
-        add_elements("structure.load", ctx_.structure_loads);
-        add_elements("structure.put", ctx_.structure_puts);
-        add_elements("structure.between", ctx_.structure_betweens);
-        add_elements("structure.model", ctx_.structure_models);
-        add_elements("otherTrain.definition", ctx_.other_trains);
-        add_elements("otherTrain.structureKey", ctx_.other_train_structure_keys);
-        add_elements("otherTrain.sound3DKey", ctx_.other_train_sound_3d_keys);
-        add_elements("otherTrain.enable", ctx_.other_train_enables);
-        add_elements("otherTrain.stop", ctx_.other_train_stops);
-        add_elements("section.begin", ctx_.section_begins);
-        add_elements("section.speedLimit", ctx_.section_speed_limits);
-        add_elements("signal.aspect", ctx_.signal_aspects);
-        add_elements("signal.put", ctx_.signal_puts);
-        add_elements("beacon.put", ctx_.beacons);
-        add_elements("preTrain.pass", ctx_.pretrains);
-        size_t sound_index = 0;
-        size_t sound_3d_index = 0;
-        for (const SoundListEntry& row : ctx_.sound_list) {
-            const bool is_3d = row.is_3d;
-            add_element(is_3d ? "sound3D.list" : "sound.list",
-                        is_3d ? sound_3d_index++ : sound_index++, row.edit_ref);
-        }
-        add_elements("mapSound.play", ctx_.map_sounds);
-        add_elements("mapSound3D.put", ctx_.map_sound_3d);
-        add_elements("rollingNoise.change", ctx_.rolling_noises);
-        add_elements("flangeNoise.change", ctx_.flange_noises);
-        add_elements("jointNoise.play", ctx_.joint_noises);
-        add_elements("repeater", ctx_.repeaters);
-        add_elements("irregularity.change", ctx_.irregularities);
-        add_elements("background.change", ctx_.backgrounds);
-        add_elements("adhesion.change", ctx_.adhesions);
-        add_elements("cabIlluminance.change", ctx_.cab_illuminance);
-        add_elements("fog.change", ctx_.fogs);
-        add_elements("light.ambient", ctx_.light_ambient);
-        add_elements("creator.message", ctx_.creator_messages);
-        add_elements("light.diffuse", ctx_.light_diffuse);
-        add_elements("light.direction", ctx_.light_direction);
-        add_elements("legacyFog.change", ctx_.legacy_fogs);
-        add_elements("drawDistance.change", ctx_.draw_distances);
-        add_elements("speedlimit", ctx_.speedlimits);
+        visit_edit_row_families(ctx_, station_list_entries_,
+            [&](const char* kind, const auto& rows) { add_elements(kind, rows); });
     }
 
     template <typename T>
@@ -894,6 +843,7 @@ private:
 
     MapContext& ctx_;
     MapSnapshotStorage& storage_;
+    std::vector<const StationListEntry*> station_list_entries_;
     std::unordered_map<std::string, KvStringRef> strings_;
 };
 
@@ -926,7 +876,7 @@ const KvMapSnapshot& build_map_snapshot(MapContext& ctx) {
     }
     const auto started_at = SteadyClock::now();
     auto storage = std::make_unique<MapSnapshotStorage>();
-    kme::timing::MapTiming::Stage edit_timing("typed.snapshot_build");
+    kme::timing::MapTiming::Stage edit_timing(kme::timing::MapStage::TypedSnapshotBuild);
     MapSnapshotBuilder(ctx, *storage).build();
     const double elapsed = elapsed_seconds_since(started_at);
     storage->view.build_seconds = elapsed;

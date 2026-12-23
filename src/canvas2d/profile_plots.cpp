@@ -6,9 +6,14 @@
  */
 
 #include "kme.h"
+#include "canvas2d_alignment.h"
+#include "canvas2d_marker_cache.h"
+#include "canvas2d_primitives.h"
+#include "map_marker_visuals.h"
 #include "touch_input.h"
 
 #include "imgui.h"
+#include "imgui_internal.h"
 #include "implot.h"
 
 #include <windows.h>
@@ -296,14 +301,130 @@ void App::reset_plot_axes() {
     profile_x_zoom_pending_ = false;
     profile_y_zoom_pending_ = false;
     radius_x_zoom_pending_ = false;
+    profile_plot_rect_valid_ = false;
 }
 
-void App::render_profile_plot(const ProfileData& data, ImVec2 size) {
-    if (!show_profile_graph_) return;
-    ScopedImPlotFitButton disable_fit(mode_ == Mode::Measure);
+void App::render_plot_mileage(ImGuiID plot_id, bool include_profile, bool include_radius) {
+    if (!is_2d_mileage_mode()) return;
+    const bool creating = mode_ == Mode::NewAtMileage;
+    // ImPlot defers hover for overlapping items until the next frame.
+    const bool hovered = ImPlot::IsPlotHovered() ||
+        (creating && ImGui::GetCurrentContext()->HoveredId == plot_id);
+    if (hovered && (!creating || (pick_slot_ == 0 && edit_actions_available()))) {
+        const double distance = ImPlot::GetPlotMousePos().x;
+        const bool in_range = distance >= dmin_ && distance <= dmax_;
+        if (!creating || in_range) set_crosshair_cursor();
+        if (in_range) {
+            update_measure(distance);
+            if (creating) {
+                if (measure_distance_ && is_canvas_left_click(plot_id)) {
+                    open_new_element_wizard(measure_distance_);
+                }
+            } else if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                center_plan_at_distance(distance);
+                request_plot_focus(distance, include_profile, include_radius);
+            }
+        }
+    }
+    if (measure_distance_) {
+        const double distance = *measure_distance_;
+        ImPlot::PlotInfLines("##measure_mileage", &distance, 1, {
+            ImPlotProp_LineColor, ImVec4(1, 0.2f, 0.2f, 1),
+            ImPlotProp_LineWeight, 2.0f,
+            ImPlotProp_Flags, ImPlotItemFlags_NoLegend});
+    }
+}
+
+void App::render_profile_plot(const ProfileData& data, ImVec2 size, const ChartImageView* image) {
+    if (!image && !view_2d_.show_profile_graph) return;
+    using canvas2d::AlignmentDragSurface;
+    ScopedImPlotFitButton disable_fit(is_2d_mileage_mode());
     ImGuiIO& io = ImGui::GetIO();
-    bool mouse_in_profile_plot = profile_plot_rect_valid_ && point_in_rect(io.MousePos, profile_plot_pos_, profile_plot_size_);
+    const bool mouse_in_profile_plot = profile_plot_rect_valid_ &&
+        point_in_rect(io.MousePos, profile_plot_pos_, profile_plot_size_);
     ScopedImPlotWheelZoomDisabled disable_default_wheel_zoom(mouse_in_profile_plot);
+    const float marker_scale = marker_size_scale_from_percent(marker_size_percent_);
+    const auto nearest_marker = [&](ImVec2 pos, ImVec2 plot_size, const auto& to_pixels, bool editable_only) {
+        const OwnTrackEditMarker* nearest = nullptr;
+        const float hit_radius = std::max(12.0f, 12.0f * marker_scale);
+        float nearest_distance = hit_radius * hit_radius;
+        bool nearest_is_selected = false;
+        for (const auto& marker : data.gradient_edit_markers) {
+            if (editable_only && !plan_alignment_->target(marker.edit_id)) continue;
+            const ImVec2 point = to_pixels(marker);
+            if (!point_in_rect(point, pos, plot_size)) continue;
+            const float dx = io.MousePos.x - point.x;
+            const float dy = io.MousePos.y - point.y;
+            const float distance = dx * dx + dy * dy;
+            const bool selected = plan_marker_selection_.matches(PlanMarkerKind::Gradient, marker.row_index);
+            if (distance > hit_radius * hit_radius ||
+                !canvas2d::prefer_marker_hit(selected, distance, nearest_is_selected, nearest_distance, true)) continue;
+            nearest = &marker;
+            nearest_distance = distance;
+            nearest_is_selected = selected;
+        }
+        return nearest;
+    };
+    const auto visible_other_marker = [&](const OtherTrackChangeMarker& marker, double distance) {
+        const auto [first, last] = other_track_display_range(marker.track_index);
+        return model_.other_tracks[marker.track_index].visible &&
+            distance >= std::max(dmin_, first) && distance <= std::min(dmax_, last);
+    };
+    const auto nearest_other_marker = [&](ImVec2 pos, ImVec2 plot_size, const auto& to_pixels) {
+        const OtherTrackChangeMarker* nearest = nullptr;
+        const float hit_radius = std::max(12.0f, 12.0f * marker_scale);
+        float best = hit_radius * hit_radius;
+        bool selected = false;
+        for (const auto& marker : data.other_track_changes) {
+            const auto point = position_other_track_marker(marker);
+            if (!visible_other_marker(marker, point.d)) continue;
+            const ImVec2 screen = to_pixels(point.d, point.z - model_.height_origin);
+            if (!point_in_rect(screen, pos, plot_size)) continue;
+            const float dx = screen.x - io.MousePos.x;
+            const float dy = screen.y - io.MousePos.y;
+            const float squared = dx * dx + dy * dy;
+            const bool is_selected = marker.edit_id == other_track_selection_;
+            if (squared > hit_radius * hit_radius) continue;
+            if (!nearest || canvas2d::prefer_marker_hit(is_selected, squared, selected, best, false)) {
+                nearest = &marker;
+                best = squared;
+                selected = is_selected;
+            }
+        }
+        return nearest;
+    };
+    const bool can_edit = !image && mode_ == Mode::Edit && plan_alignment_actions_available();
+    if (can_edit && !other_track_drag_ && !plan_alignment_->dragging() && mouse_in_profile_plot &&
+        ImGui::IsWindowHovered() && !io.KeyCtrl && touch_input::current_frame().active_count == 0 &&
+        ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        const double xmin = profile_plot_limits_[0];
+        const double xmax = profile_plot_limits_[1];
+        const double ymin = profile_plot_limits_[2];
+        const double ymax = profile_plot_limits_[3];
+        const double metres_per_pixel = (xmax - xmin) / profile_plot_size_.x;
+        const auto to_pixels = [&](double distance, double height) {
+            return ImVec2(
+                profile_plot_pos_.x + static_cast<float>((distance - xmin) / metres_per_pixel),
+                profile_plot_pos_.y + profile_plot_size_.y *
+                    static_cast<float>((ymax - height) / (ymax - ymin)));
+        };
+        const auto* other = nearest_other_marker(profile_plot_pos_, profile_plot_size_, to_pixels);
+        if (other && begin_other_track_drag(other->row_index, OtherTrackDragSurface::Profile, io.MousePos)) {
+            other_track_drag_->distance_per_pixel = metres_per_pixel;
+            other_track_drag_->height_per_pixel = (ymax - ymin) / profile_plot_size_.y;
+        } else {
+            const auto* marker = nearest_marker(profile_plot_pos_, profile_plot_size_,
+                [&](const OwnTrackEditMarker& item) { return to_pixels(item.x, item.y); }, true);
+            if (marker && plan_alignment_->start_profile_drag(
+                    marker->edit_id, io.MousePos.x, metres_per_pixel, dmin_, dmax_)) {
+                plan_marker_selection_ = {PlanMarkerKind::Gradient, marker->row_index};
+            }
+        }
+    }
+    const bool profile_drag = plan_alignment_->dragging(AlignmentDragSurface::Profile);
+    const bool other_drag = other_track_drag_ && other_track_drag_->surface == OtherTrackDragSurface::Profile;
+    ImPlotFlags flags = ImPlotFlags_NoTitle | ImPlotFlags_NoLegend;
+    if (profile_drag || other_drag || image) flags |= ImPlotFlags_NoInputs;
     const CanvasLineWidthSettings line_widths = clamp_canvas_line_widths(canvas_line_widths_);
     const ImVec2 grid_line_size(line_widths.background_grid_px, line_widths.background_grid_px);
     ImPlot::PushStyleVar(ImPlotStyleVar_PlotPadding, ImVec2(4.0f, 4.0f));
@@ -313,12 +434,17 @@ void App::render_profile_plot(const ProfileData& data, ImVec2 size) {
     bool consumed_profile_x_zoom = false;
     bool consumed_profile_y_zoom = false;
     bool open_profile_marker_popup = false;
-    if (ImPlot::BeginPlot("##ProfilePlot", size, ImPlotFlags_NoTitle | ImPlotFlags_NoLegend)) {
+    const int first_index = begin_canvas_image_capture(CanvasImageView::Profile);
+    if (ImPlot::BeginPlot("##ProfilePlot", size, flags)) {
+        const ImGuiID plot_id = ImGui::GetItemID();
         ImVec2 frame_min = ImGui::GetItemRectMin();
         ImVec2 frame_max = ImGui::GetItemRectMax();
         ImPlot::SetupAxes(nullptr, nullptr, ImPlotAxisFlags_NoLabel, ImPlotAxisFlags_NoLabel);
         ImPlotCond reset_cond = reset_profile_axes_next_ ? ImPlotCond_Always : ImPlotCond_Once;
-        if (focus_profile_next_) {
+        if (image) {
+            ImPlot::SetupAxisLimits(ImAxis_X1, image->mileage_m - image->span_m * 0.5,
+                                    image->mileage_m + image->span_m * 0.5, ImPlotCond_Always);
+        } else if (focus_profile_next_) {
             double span = preserved_plot_span(profile_x_span_, dmin_, dmax_);
             ImPlot::SetupAxisLimits(ImAxis_X1, focus_profile_distance_ - span * 0.5, focus_profile_distance_ + span * 0.5, ImPlotCond_Always);
             profile_x_zoom_pending_ = false;
@@ -329,7 +455,9 @@ void App::render_profile_plot(const ProfileData& data, ImVec2 size) {
             ImPlot::SetupAxisLimits(ImAxis_X1, dmin_, dmax_, reset_cond);
             if (reset_profile_axes_next_) profile_x_zoom_pending_ = false;
         }
-        if (!reset_profile_axes_next_ && profile_y_zoom_pending_) {
+        if (image) {
+            ImPlot::SetupAxisLimits(ImAxis_Y1, data.ymin, data.ymax, ImPlotCond_Always);
+        } else if (!reset_profile_axes_next_ && profile_y_zoom_pending_) {
             ImPlot::SetupAxisLimits(ImAxis_Y1, profile_y_zoom_min_, profile_y_zoom_max_, ImPlotCond_Always);
             consumed_profile_y_zoom = true;
         } else {
@@ -337,37 +465,46 @@ void App::render_profile_plot(const ProfileData& data, ImVec2 size) {
             if (reset_profile_axes_next_) profile_y_zoom_pending_ = false;
         }
         plot_line_vec("Own", data.own_x, data.own_y, ImVec4(1, 1, 1, 1), line_widths.own_track_px);
-        for (const auto& t : data.other) plot_line_vec(t.key.c_str(), t.x, t.y, t.color, line_widths.other_track_px);
-        if (show_gradient_pos_) {
-            for (const auto& p : data.gradient_points) {
-                draw_profile_vertical_marker(p.x, p.y, ProfileMarkerDirection::Down,
-                                             IM_COL32(255, 255, 255, 140),
-                                             line_widths.chart_marker_px, false);
+        for (const auto& t : data.other) {
+            if (const auto* preview = other_track_preview(t.track_index)) {
+                const auto [first, last] = other_track_display_range(t.track_index);
+                const size_t start = canvas2d::matrix_lower_bound_distance(preview->points, std::max(dmin_, first));
+                const size_t end = canvas2d::matrix_upper_bound_distance(preview->points, std::min(dmax_, last));
+                if (end <= start + 1) continue;
+                struct ProfileSamples { const Matrix& points; size_t start; double height_origin; };
+                ProfileSamples samples{preview->points, start, model_.height_origin};
+                ImPlotSpec spec;
+                spec.LineColor = t.color;
+                spec.LineWeight = line_widths.other_track_px;
+                ImPlot::PlotLineG(t.key.c_str(), [](int index, void* context) {
+                    const auto& profile = *static_cast<ProfileSamples*>(context);
+                    const size_t row = profile.start + static_cast<size_t>(index);
+                    return ImPlotPoint(profile.points.at(row, 0), profile.points.at(row, 3) - profile.height_origin);
+                }, &samples, static_cast<int>(end - start), spec);
+            } else {
+                plot_line_vec(t.key.c_str(), t.x, t.y, t.color, line_widths.other_track_px);
+            }
+        }
+        if (view_2d_.show_gradient_pos || mode_ == Mode::Edit) {
+            if (view_2d_.show_gradient_pos) {
+                for (const auto& p : data.gradient_points) {
+                    draw_profile_vertical_marker(p.x, p.y, ProfileMarkerDirection::Down,
+                                                 IM_COL32(255, 255, 255, 140),
+                                                 line_widths.chart_marker_px, false);
+                }
             }
             if (edit_mode_enabled_) {
                 ImDrawList* draw = ImPlot::GetPlotDrawList();
-                const float marker_scale = marker_size_scale_from_percent(marker_size_percent_);
                 const ImVec2 plot_pos = ImPlot::GetPlotPos();
                 const ImVec2 plot_size = ImPlot::GetPlotSize();
                 const ImVec2 plot_max(plot_pos.x + plot_size.x, plot_pos.y + plot_size.y);
                 const OwnTrackEditMarker* hovered_marker = nullptr;
-                double best_distance_sq = 144.0;
-                if (ImPlot::IsPlotHovered()) {
-                    for (const OwnTrackEditMarker& marker : data.gradient_edit_markers) {
-                        const ImVec2 point = ImPlot::PlotToPixels(marker.x, marker.y);
-                        if (!std::isfinite(point.x) || !std::isfinite(point.y) ||
-                            point.x < plot_pos.x || point.x > plot_max.x ||
-                            point.y < plot_pos.y || point.y > plot_max.y) {
-                            continue;
-                        }
-                        const double dx = static_cast<double>(io.MousePos.x - point.x);
-                        const double dy = static_cast<double>(io.MousePos.y - point.y);
-                        const double distance_sq = dx * dx + dy * dy;
-                        if (distance_sq <= best_distance_sq) {
-                            best_distance_sq = distance_sq;
-                            hovered_marker = &marker;
-                        }
-                    }
+                if (!plan_alignment_->dragging() && !other_track_drag_ && ImPlot::IsPlotHovered()) {
+                    hovered_marker = nearest_marker(plot_pos, plot_size, [](const auto& marker) {
+                        return ImPlot::PlotToPixels(marker.x, marker.y);
+                    }, false);
+                    if (can_edit && hovered_marker && !io.KeyCtrl &&
+                        plan_alignment_->target(hovered_marker->edit_id)) set_move_cursor();
                 }
                 draw->PushClipRect(plot_pos, plot_max, true);
                 for (const OwnTrackEditMarker& marker : data.gradient_edit_markers) {
@@ -380,8 +517,9 @@ void App::render_profile_plot(const ProfileData& data, ImVec2 size) {
                     const ImU32 color = marker.transition
                         ? IM_COL32(38, 130, 66, 255)
                         : IM_COL32(62, 214, 102, 255);
-                    const float radius = (hovered_marker == &marker ? 7.5f : 6.0f) *
-                        marker_scale;
+                    const bool active = hovered_marker == &marker ||
+                        (profile_drag && plan_marker_selection_.matches(PlanMarkerKind::Gradient, marker.row_index));
+                    const float radius = (active ? 7.5f : 6.0f) * marker_scale;
                     const ImVec2 a(point.x, point.y - radius);
                     const ImVec2 b(point.x - radius, point.y + radius);
                     const ImVec2 c(point.x + radius, point.y + radius);
@@ -418,11 +556,59 @@ void App::render_profile_plot(const ProfileData& data, ImVec2 size) {
                     }
                 }
             }
-            if (show_gradient_values_) {
+            if (view_2d_.show_gradient_pos && view_2d_.show_gradient_values) {
                 draw_bottom_locked_plot_labels(data.gradient_labels);
             }
         }
-        if (show_stations_) {
+        if (!image && edit_actions_available() && !data.other_track_changes.empty()) {
+            const auto to_pixels = [](double distance, double height) {
+                return ImPlot::PlotToPixels(distance, height);
+            };
+            const ImVec2 plot_pos = ImPlot::GetPlotPos();
+            const ImVec2 plot_size = ImPlot::GetPlotSize();
+            const auto* hovered = !other_track_drag_ && ImPlot::IsPlotHovered()
+                ? nearest_other_marker(plot_pos, plot_size, to_pixels) : nullptr;
+            ImDrawList* draw = ImPlot::GetPlotDrawList();
+            ImPlot::PushPlotClipRect();
+            for (const auto& marker : data.other_track_changes) {
+                const auto point = position_other_track_marker(marker);
+                if (!visible_other_marker(marker, point.d)) continue;
+                const auto pixel = to_pixels(point.d, point.z - model_.height_origin);
+                if (!point_in_rect(pixel, plot_pos, plot_size)) continue;
+                const auto& color = model_.other_tracks[marker.track_index].color;
+                const bool active = marker.edit_id == other_track_selection_ || hovered == &marker;
+                draw_map_marker_icon(draw, MapMarkerVisualKind::OtherTrackChange, pixel,
+                    (active ? 12.0f : 10.0f) * marker_scale, 0.0f, &color);
+                if (other_track_drag_ && marker.edit_id == other_track_drag_->edit_id) {
+                    canvas2d::draw_plan_small_text(draw, pixel, ImGui::ColorConvertFloat4ToU32(color),
+                                                   other_track_marker_label(marker));
+                }
+            }
+            ImPlot::PopPlotClipRect();
+            if (hovered) {
+                if (can_edit && !io.KeyCtrl) set_move_cursor();
+                if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+                    const auto selected = position_other_track_marker(*hovered);
+                    if (!open_profile_marker_popup) profile_context_menu_entries_.clear();
+                    for (const auto& marker : data.other_track_changes) {
+                        const auto point = position_other_track_marker(marker);
+                        if (point.d == selected.d && std::abs(point.z - selected.z) < 1e-6 &&
+                            visible_other_marker(marker, point.d)) {
+                            PlanContextMenuEntry entry;
+                            entry.kind = PlanMarkerKind::OtherTrackChange;
+                            entry.row_index = marker.row_index;
+                            entry.edit_id = marker.edit_id;
+                            entry.row_kind = "otherTrack.change";
+                            profile_context_menu_entries_.push_back(std::move(entry));
+                        }
+                    }
+                    open_profile_marker_popup = true;
+                } else if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                    ImGui::SetTooltip("%s", other_track_marker_label(*hovered).c_str());
+                }
+            }
+        }
+        if (view_2d_.show_stations) {
             const float station_marker_radius =
                 k_default_station_marker_size * marker_size_scale_from_percent(marker_size_percent_);
             for (size_t station_index = 0;
@@ -432,73 +618,85 @@ void App::render_profile_plot(const ProfileData& data, ImVec2 size) {
                 double y = s.z - model_.height_origin;
                 draw_profile_vertical_marker(x, y, ProfileMarkerDirection::Up,
                                              IM_COL32(255, 255, 255, 191), line_widths.chart_marker_px, true, station_marker_radius);
-                if (show_station_names_) draw_plot_point_right_text(x, y, s.name, IM_COL32(255, 255, 255, 255));
-                if (show_station_mileage_) {
+                if (view_2d_.show_station_names) draw_plot_point_right_text(x, y, s.name, IM_COL32(255, 255, 255, 255));
+                if (view_2d_.show_station_mileage) {
                     draw_fixed_y_plot_text(
                         x, data.station_mileage_labels[station_index],
                         IM_COL32(255, 216, 77, 255), FixedPlotY::Top);
                 }
             }
         }
-        if (mode_ == Mode::Measure && ImPlot::IsPlotHovered()) {
-            set_crosshair_cursor();
-            ImPlotPoint p = ImPlot::GetPlotMousePos();
-            if (p.x >= dmin_ && p.x <= dmax_) update_measure(p.x);
+        const ImVec2 plot_pos = ImPlot::GetPlotPos();
+        const ImVec2 plot_size = ImPlot::GetPlotSize();
+        if (!image) {
+            render_plot_mileage(plot_id, false, true);
+            const ImPlotRect limits = ImPlot::GetPlotLimits();
+            profile_x_span_ = std::abs(limits.X.Size());
+            profile_plot_pos_ = plot_pos;
+            profile_plot_size_ = plot_size;
+            profile_plot_rect_valid_ = plot_size.x > 0.0f && plot_size.y > 0.0f;
+            profile_plot_limits_ = {limits.X.Min, limits.X.Max, limits.Y.Min, limits.Y.Max};
+            bool queued_profile_x_zoom = false;
+            PlotTouchZoom touch_zoom;
+            if (other_drag) {
+                const auto& drag = *other_track_drag_;
+                update_other_track_mouse_drag((io.MousePos.x - drag.mouse.x) * drag.distance_per_pixel,
+                    0.0, (drag.mouse.y - io.MousePos.y) * drag.height_per_pixel);
+            } else if (profile_drag) {
+                plan_alignment_->process_profile_drag(io.MousePos.x);
+                ImPlot::PushPlotClipRect();
+                plan_alignment_->draw_drag_label(
+                    AlignmentDragSurface::Profile, ImPlot::GetPlotDrawList(), io.MousePos, marker_scale);
+                ImPlot::PopPlotClipRect();
+            } else {
+                if (auto zoom_limits = plot_x_wheel_zoom_limits(limits)) {
+                    profile_x_zoom_min_ = zoom_limits->first;
+                    profile_x_zoom_max_ = zoom_limits->second;
+                    profile_x_zoom_pending_ = true;
+                    queued_profile_x_zoom = true;
+                }
+                touch_zoom = plot_touch_zoom_limits(limits, true);
+            }
+            if (touch_zoom.x) {
+                profile_x_zoom_min_ = touch_zoom.x_min;
+                profile_x_zoom_max_ = touch_zoom.x_max;
+                profile_x_zoom_pending_ = true;
+                queued_profile_x_zoom = true;
+            }
+            if (touch_zoom.y) {
+                profile_y_zoom_min_ = touch_zoom.y_min;
+                profile_y_zoom_max_ = touch_zoom.y_max;
+                profile_y_zoom_pending_ = true;
+            }
+            if (!queued_profile_x_zoom && consumed_profile_x_zoom) {
+                profile_x_zoom_pending_ = false;
+            }
+            if (!touch_zoom.y && consumed_profile_y_zoom) {
+                profile_y_zoom_pending_ = false;
+            }
+            focus_profile_next_ = false;
+            reset_profile_axes_next_ = false;
         }
-        handle_measure_plot_double_click(false, true);
-        if (mode_ == Mode::Measure && measure_distance_) {
-            double x = *measure_distance_;
-            ImPlot::PlotInfLines("##measure_profile", &x, 1, {ImPlotProp_LineColor, ImVec4(1, 0.2f, 0.2f, 1), ImPlotProp_LineWeight, 2.0f, ImPlotProp_Flags, ImPlotItemFlags_NoLegend});
-        }
-        ImPlotRect limits = ImPlot::GetPlotLimits();
-        profile_x_span_ = std::abs(limits.X.Size());
-        profile_plot_pos_ = ImPlot::GetPlotPos();
-        profile_plot_size_ = ImPlot::GetPlotSize();
-        profile_plot_rect_valid_ = profile_plot_size_.x > 0.0f && profile_plot_size_.y > 0.0f;
-        bool queued_profile_x_zoom = false;
-        if (auto zoom_limits = plot_x_wheel_zoom_limits(limits)) {
-            profile_x_zoom_min_ = zoom_limits->first;
-            profile_x_zoom_max_ = zoom_limits->second;
-            profile_x_zoom_pending_ = true;
-            queued_profile_x_zoom = true;
-        }
-        PlotTouchZoom touch_zoom = plot_touch_zoom_limits(limits, true);
-        if (touch_zoom.x) {
-            profile_x_zoom_min_ = touch_zoom.x_min;
-            profile_x_zoom_max_ = touch_zoom.x_max;
-            profile_x_zoom_pending_ = true;
-            queued_profile_x_zoom = true;
-        }
-        if (touch_zoom.y) {
-            profile_y_zoom_min_ = touch_zoom.y_min;
-            profile_y_zoom_max_ = touch_zoom.y_max;
-            profile_y_zoom_pending_ = true;
-        }
-        if (!queued_profile_x_zoom && consumed_profile_x_zoom) {
-            profile_x_zoom_pending_ = false;
-        }
-        if (!touch_zoom.y && consumed_profile_y_zoom) {
-            profile_y_zoom_pending_ = false;
-        }
-        ImVec2 plot_pos = profile_plot_pos_;
-        ImVec2 plot_size = profile_plot_size_;
         mask_plot_axis_tick_edges(frame_min, frame_max, plot_pos, plot_size);
         draw_plot_overlay_labels(tr("plot.profile"), tr("unit.m"));
-        focus_profile_next_ = false;
-        reset_profile_axes_next_ = false;
         ImPlot::EndPlot();
+        end_canvas_image_capture(first_index, frame_min, frame_max);
+    } else if (!image) {
+        profile_plot_rect_valid_ = false;
+        if (profile_drag) plan_alignment_->cancel_drag();
+        if (other_drag) cancel_other_track_drag();
     }
     ImPlot::PopStyleVar(4);
-    if (open_profile_marker_popup) {
-        ImGui::OpenPopup("profile_own_track_edit_marker_context");
+    if (!image) {
+        if (open_profile_marker_popup) ImGui::OpenPopup("profile_own_track_edit_marker_context");
+        render_plan_marker_context_menu("profile_own_track_edit_marker_context",
+                                        profile_context_menu_entries_);
     }
-    render_plan_marker_context_menu("profile_own_track_edit_marker_context",
-                                    profile_context_menu_entries_);
 }
 
-void App::render_radius_plot(const ProfileData& data, ImVec2 size) {
-    if (!show_radius_graph_) return;
-    ScopedImPlotFitButton disable_fit(mode_ == Mode::Measure);
+void App::render_radius_plot(const ProfileData& data, ImVec2 size, const ChartImageView* image) {
+    if (!image && !view_2d_.show_radius_graph) return;
+    ScopedImPlotFitButton disable_fit(is_2d_mileage_mode());
     const CanvasLineWidthSettings line_widths = clamp_canvas_line_widths(canvas_line_widths_);
     const ImVec2 grid_line_size(line_widths.background_grid_px, line_widths.background_grid_px);
     ImPlot::PushStyleVar(ImPlotStyleVar_PlotPadding, ImVec2(4.0f, 4.0f));
@@ -506,13 +704,20 @@ void App::render_radius_plot(const ProfileData& data, ImVec2 size) {
     ImPlot::PushStyleVar(ImPlotStyleVar_MajorGridSize, grid_line_size);
     ImPlot::PushStyleVar(ImPlotStyleVar_MinorGridSize, grid_line_size);
     bool consumed_radius_x_zoom = false;
-    if (ImPlot::BeginPlot("##RadiusPlot", size, ImPlotFlags_NoTitle | ImPlotFlags_NoLegend)) {
+    ImPlotFlags flags = ImPlotFlags_NoTitle | ImPlotFlags_NoLegend;
+    if (image) flags |= ImPlotFlags_NoInputs;
+    const int first_index = begin_canvas_image_capture(CanvasImageView::Radius);
+    if (ImPlot::BeginPlot("##RadiusPlot", size, flags)) {
+        const ImGuiID plot_id = ImGui::GetItemID();
         ImVec2 frame_min = ImGui::GetItemRectMin();
         ImVec2 frame_max = ImGui::GetItemRectMax();
         ImPlot::SetupAxis(ImAxis_X1, nullptr, ImPlotAxisFlags_NoLabel);
         ImPlot::SetupAxis(ImAxis_Y1, nullptr, ImPlotAxisFlags_NoLabel | ImPlotAxisFlags_NoTickMarks | ImPlotAxisFlags_NoTickLabels | ImPlotAxisFlags_NoHighlight | ImPlotAxisFlags_Lock);
         ImPlotCond reset_cond = reset_radius_axes_next_ ? ImPlotCond_Always : ImPlotCond_Once;
-        if (focus_radius_next_) {
+        if (image) {
+            ImPlot::SetupAxisLimits(ImAxis_X1, image->mileage_m - image->span_m * 0.5,
+                                    image->mileage_m + image->span_m * 0.5, ImPlotCond_Always);
+        } else if (focus_radius_next_) {
             double span = preserved_plot_span(radius_x_span_, dmin_, dmax_);
             ImPlot::SetupAxisLimits(ImAxis_X1, focus_radius_distance_ - span * 0.5, focus_radius_distance_ + span * 0.5, ImPlotCond_Always);
             radius_x_zoom_pending_ = false;
@@ -526,75 +731,92 @@ void App::render_radius_plot(const ProfileData& data, ImVec2 size) {
         ImPlot::SetupAxisLimits(ImAxis_Y1, -2.2, 2.2, ImPlotCond_Always);
         plot_line_vec("RadiusSign", data.curve_x, data.curve_y, ImVec4(1, 1, 1, 1), line_widths.own_track_px);
         for (const auto& label : data.radius_labels) ImPlot::PlotText(label.text.c_str(), label.x, label.y, ImVec2(-6, 0), {ImPlotProp_Flags, ImPlotTextFlags_Vertical});
-        if (show_stations_) {
+        if (view_2d_.show_stations) {
             for (size_t station_index = 0;
                  station_index < data.stations.size(); ++station_index) {
                 const Station& s = data.stations[station_index];
                 double x = s.distance;
                 ImPlot::PlotInfLines(("##rst" + s.key).c_str(), &x, 1, {ImPlotProp_LineColor, ImVec4(1, 1, 1, 0.55f), ImPlotProp_LineWeight, line_widths.chart_marker_px, ImPlotProp_Flags, ImPlotItemFlags_NoLegend});
-                if (show_station_names_) draw_fixed_y_plot_text(x, s.name, IM_COL32(255, 255, 255, 255), FixedPlotY::Top);
-                if (show_station_mileage_) {
+                if (view_2d_.show_station_names) draw_fixed_y_plot_text(x, s.name, IM_COL32(255, 255, 255, 255), FixedPlotY::Top);
+                if (view_2d_.show_station_mileage) {
                     draw_fixed_y_plot_text(
                         x, data.station_mileage_labels[station_index],
                         IM_COL32(255, 216, 77, 255), FixedPlotY::Bottom);
                 }
             }
         }
-        if (mode_ == Mode::Measure && ImPlot::IsPlotHovered()) {
-            set_crosshair_cursor();
-            ImPlotPoint p = ImPlot::GetPlotMousePos();
-            if (p.x >= dmin_ && p.x <= dmax_) update_measure(p.x);
-        }
-        handle_measure_plot_double_click(true, false);
-        if (mode_ == Mode::Measure && measure_distance_) {
-            double x = *measure_distance_;
-            ImPlot::PlotInfLines("##measure_radius", &x, 1, {ImPlotProp_LineColor, ImVec4(1, 0.2f, 0.2f, 1), ImPlotProp_LineWeight, 2.0f, ImPlotProp_Flags, ImPlotItemFlags_NoLegend});
-        }
-        ImPlotRect limits = ImPlot::GetPlotLimits();
-        radius_x_span_ = std::abs(limits.X.Size());
-        ImVec2 plot_pos = ImPlot::GetPlotPos();
-        ImVec2 plot_size = ImPlot::GetPlotSize();
-        PlotTouchZoom touch_zoom = plot_touch_zoom_limits(limits, false);
-        if (touch_zoom.x) {
-            radius_x_zoom_min_ = touch_zoom.x_min;
-            radius_x_zoom_max_ = touch_zoom.x_max;
-            radius_x_zoom_pending_ = true;
-        } else if (consumed_radius_x_zoom) {
-            radius_x_zoom_pending_ = false;
+        const ImVec2 plot_pos = ImPlot::GetPlotPos();
+        const ImVec2 plot_size = ImPlot::GetPlotSize();
+        if (!image) {
+            render_plot_mileage(plot_id, true, false);
+            const ImPlotRect limits = ImPlot::GetPlotLimits();
+            radius_x_span_ = std::abs(limits.X.Size());
+            const PlotTouchZoom touch_zoom = plot_touch_zoom_limits(limits, false);
+            if (touch_zoom.x) {
+                radius_x_zoom_min_ = touch_zoom.x_min;
+                radius_x_zoom_max_ = touch_zoom.x_max;
+                radius_x_zoom_pending_ = true;
+            } else if (consumed_radius_x_zoom) {
+                radius_x_zoom_pending_ = false;
+            }
+            focus_radius_next_ = false;
+            reset_radius_axes_next_ = false;
         }
         mask_plot_axis_tick_edges(frame_min, frame_max, plot_pos, plot_size);
         draw_radius_side_markers();
         draw_plot_overlay_labels(tr("plot.radius"), tr("unit.m"));
-        focus_radius_next_ = false;
-        reset_radius_axes_next_ = false;
         ImPlot::EndPlot();
+        end_canvas_image_capture(first_index, frame_min, frame_max);
     }
     ImPlot::PopStyleVar(4);
 }
 
 void App::render_plots() {
-    if (!show_plots_window_) {
+    const auto cancel_other_track_2d_drag = [&] {
+        if (other_track_drag_ && other_track_drag_->surface != OtherTrackDragSurface::Scene) {
+            cancel_other_track_drag();
+        }
+    };
+    if (!window_visibility_.show_plots_window) {
+        profile_plot_rect_valid_ = false;
+        plan_alignment_->cancel_drag();
+        cancel_other_track_2d_drag();
+        cancel_background_drag();
         finish_pending_load_timing_after_plan_data_ready();
         return;
     }
     std::string title = tr("frame.plots") + "###Plots";
     if (dock_main_id_) ImGui::SetNextWindowDockID(dock_main_id_, ImGuiCond_FirstUseEver);
     if (focus_plots_next_) ImGui::SetNextWindowFocus();
-    if (!ImGui::Begin(title.c_str(), &show_plots_window_)) {
+    if (!ImGui::Begin(title.c_str(), &window_visibility_.show_plots_window)) {
+        profile_plot_rect_valid_ = false;
+        plan_alignment_->cancel_drag();
+        cancel_other_track_2d_drag();
+        cancel_background_drag();
         focus_plots_next_ = false;
         finish_pending_load_timing_after_plan_data_ready();
         ImGui::End();
         return;
     }
+    if (!view_2d_.show_profile_graph) {
+        profile_plot_rect_valid_ = false;
+        if (plan_alignment_->dragging(canvas2d::AlignmentDragSurface::Profile)) {
+            plan_alignment_->cancel_drag();
+        }
+        if (other_track_drag_ && other_track_drag_->surface == OtherTrackDragSurface::Profile) {
+            cancel_other_track_drag();
+        }
+    }
     render_mode_grid_controls();
+    const auto displayed_mileage = measure_distance_;
     if (pick_slot_ != 0) ImGui::TextUnformatted(tr("hint.pick_bg_station").c_str());
-    else if (mode_ == Mode::Measure && !measure_text_.empty()) ImGui::TextUnformatted(measure_text_.c_str());
+    else if (is_2d_mileage_mode() && !measure_text_.empty()) ImGui::TextUnformatted(measure_text_.c_str());
     else ImGui::TextDisabled("%s", has_model_ ? "" : tr("status.no_map").c_str());
 
     ImVec2 avail = ImGui::GetContentRegionAvail();
     float splitter_h = 6.0f;
     float plan_h = avail.y;
-    bool any_graph = show_profile_graph_ || show_radius_graph_;
+    bool any_graph = view_2d_.show_profile_graph || view_2d_.show_radius_graph;
     if (any_graph) plan_h = std::max(80.0f, avail.y * static_cast<float>(plan_height_) - splitter_h);
     render_plan_canvas(ImVec2(avail.x, plan_h));
 
@@ -606,7 +828,7 @@ void App::render_plots() {
         }
         const ProfileData& profile = current_profile_data();
         ImVec2 graph_avail = ImGui::GetContentRegionAvail();
-        if (show_profile_graph_ && show_radius_graph_) {
+        if (view_2d_.show_profile_graph && view_2d_.show_radius_graph) {
             float left_w = graph_avail.x * static_cast<float>(graph_split_);
             render_profile_plot(profile, ImVec2(left_w - 3.0f, graph_avail.y));
             ImGui::SameLine();
@@ -617,12 +839,13 @@ void App::render_plots() {
             }
             ImGui::SameLine();
             render_radius_plot(profile, ImVec2(-1.0f, graph_avail.y));
-        } else if (show_profile_graph_) {
+        } else if (view_2d_.show_profile_graph) {
             render_profile_plot(profile, graph_avail);
-        } else if (show_radius_graph_) {
+        } else if (view_2d_.show_radius_graph) {
             render_radius_plot(profile, graph_avail);
         }
     }
+    if (mode_ == Mode::NewAtMileage && displayed_mileage != measure_distance_) wake_main_window();
     if (has_model_) finish_pending_load_timing(std::chrono::steady_clock::now());
     focus_plots_next_ = false;
     ImGui::End();

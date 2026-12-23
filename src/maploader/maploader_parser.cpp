@@ -9,6 +9,9 @@
  */
 
 #include "maploader_internal.h"
+#include "other_track_geometry.h"
+
+#include <tuple>
 
 namespace kme::maploader::detail {
 
@@ -26,7 +29,6 @@ struct MapFunction {
     std::string label;
     std::vector<Value> args;
     std::string raw_arguments;
-    size_t explicit_argument_count = 0;
 };
 
 struct ParsedMapElement {
@@ -36,9 +38,10 @@ struct ParsedMapElement {
 
 class Parser {
 public:
-    Parser(MapContext& context, LoadedText loaded)
-        : ctx_(context), loaded_(std::move(loaded)), src_(loaded_.body), file_path_(loaded_.path) {
-        register_source_file(ctx_, loaded_);
+    Parser(MapContext& context, LoadedText loaded, const SourceTextOverrides& overrides)
+        : ctx_(context), source_overrides_(overrides), loaded_(std::move(loaded)), src_(loaded_.body) {
+        if (loaded_.line_starts.empty()) loaded_.line_starts = build_line_starts(src_);
+        register_source_file_index(ctx_, loaded_);
         ctx_.current_file_path = loaded_.normalized_path;
         if (ctx_.include_stack.empty()) {
             ctx_.include_stack.push_back(ctx_.current_file_path);
@@ -103,6 +106,7 @@ private:
 
     struct PendingInclude {
         std::filesystem::path path;
+        std::string source_path;
         std::string include_path;
         std::string include_invocation_key;
         std::uint64_t random_seed = 0;
@@ -112,12 +116,11 @@ private:
     };
 
     MapContext& ctx_;
+    const SourceTextOverrides& source_overrides_;
     LoadedText loaded_;
     const std::string& src_;
-    std::filesystem::path file_path_;
     size_t pos_ = 0;
     size_t current_statement_start_ = 0;
-    std::vector<size_t> diagnostic_line_starts_ = build_line_starts(src_);
     std::vector<PendingInclude> pending_includes_;
     std::unordered_map<std::string, size_t> include_call_occurrences_;
     size_t include_random_ordinal_ = 0;
@@ -134,8 +137,8 @@ private:
         constexpr std::string_view prefix(k_creator_message_prefix);
         if (std::string_view(src_).substr(comment_start, prefix.size()) != prefix) return;
         const auto line_it = std::upper_bound(
-            diagnostic_line_starts_.begin(), diagnostic_line_starts_.end(), comment_start);
-        const size_t line_start = line_it == diagnostic_line_starts_.begin()
+            loaded_.line_starts.begin(), loaded_.line_starts.end(), comment_start);
+        const size_t line_start = line_it == loaded_.line_starts.begin()
             ? 0 : *std::prev(line_it);
         for (size_t i = line_start; i < comment_start; ++i) {
             if (src_[i] != ' ' && src_[i] != '\t') return;
@@ -157,24 +160,7 @@ private:
     }
 
     void skip() {
-        while (!eof()) {
-            unsigned char c = static_cast<unsigned char>(src_[pos_]);
-            if (std::isspace(c) || c == '\\' || c == '"') {
-                ++pos_;
-            } else if (c == '#') {
-                pos_ = text_line_span(src_, pos_).next_begin;
-            } else if (starts_with(pos_, "//")) {
-                collect_creator_message(pos_);
-                pos_ += 2;
-                pos_ = text_line_span(src_, pos_).next_begin;
-            } else if (starts_with(pos_, "\xC2\xA0")) {
-                pos_ += 2;
-            } else if (starts_with(pos_, "\xE3\x80\x80")) {
-                pos_ += 3;
-            } else {
-                break;
-            }
-        }
+        scan_skipped_tokens(pos_, [this](size_t offset) { collect_creator_message(offset); });
     }
 
     bool accept(char ch) {
@@ -195,13 +181,13 @@ private:
     }
 
     std::pair<int, int> diagnostic_line_column(size_t position) const {
-        const auto it = std::upper_bound(diagnostic_line_starts_.begin(),
-                                         diagnostic_line_starts_.end(), position);
+        const auto it = std::upper_bound(loaded_.line_starts.begin(),
+                                         loaded_.line_starts.end(), position);
         const size_t line_index =
-            it == diagnostic_line_starts_.begin()
+            it == loaded_.line_starts.begin()
                 ? 0
-                : static_cast<size_t>(std::distance(diagnostic_line_starts_.begin(), it) - 1);
-        const size_t line_start = diagnostic_line_starts_[line_index];
+                : static_cast<size_t>(std::distance(loaded_.line_starts.begin(), it) - 1);
+        const size_t line_start = loaded_.line_starts[line_index];
         return {loaded_.body_start_line + static_cast<int>(line_index),
                 utf8_column_count(src_, line_start, position) + 1};
     }
@@ -253,14 +239,27 @@ private:
         return std::isalnum(c) || c == '_' || c >= 0x80;
     }
 
+    size_t wide_space_size(size_t cursor) const {
+        if (starts_with(cursor, "\xC2\xA0")) return 2;
+        if (starts_with(cursor, "\xE3\x80\x80")) return 3;
+        return 0;
+    }
+
+    void skip_identifier_at(size_t& cursor) const {
+        while (cursor < src_.size()) {
+            const auto ch = static_cast<unsigned char>(src_[cursor]);
+            if (!is_ident_part(ch) || (ch >= 0x80 && wide_space_size(cursor) != 0)) return;
+            ++cursor;
+        }
+    }
+
     std::string parse_label() {
         skip();
         if (eof() || !is_ident_start(static_cast<unsigned char>(peek()))) {
             throw std::runtime_error("Expected label at byte " + std::to_string(pos_));
         }
         size_t start = pos_;
-        ++pos_;
-        while (!eof() && is_ident_part(static_cast<unsigned char>(peek()))) ++pos_;
+        skip_identifier_at(pos_);
         return src_.substr(start, pos_ - start);
     }
 
@@ -270,8 +269,7 @@ private:
             throw std::runtime_error("Expected variable name at byte " + std::to_string(pos_));
         }
         size_t start = pos_;
-        ++pos_;
-        while (!eof() && is_ident_part(static_cast<unsigned char>(peek()))) ++pos_;
+        skip_identifier_at(pos_);
         return src_.substr(start, pos_ - start);
     }
 
@@ -279,7 +277,7 @@ private:
         size_t p = pos_;
         skip_at(p);
         if (p >= src_.size() || !is_ident_start(static_cast<unsigned char>(src_[p]))) return false;
-        skip_label_at(p);
+        skip_identifier_at(p);
         skip_at(p);
         if (p < src_.size() && src_[p] == '[') {
             int depth = 1;
@@ -300,26 +298,27 @@ private:
         return p < src_.size() && src_[p] == '.';
     }
 
-    void skip_at(size_t& p) const {
-        while (p < src_.size()) {
-            unsigned char c = static_cast<unsigned char>(src_[p]);
-            if (std::isspace(c) || c == '\\' || c == '"') {
-                ++p;
-            } else if (c == '#') {
-                p = text_line_span(src_, p).next_begin;
-            } else if (src_.compare(p, 2, "//") == 0) {
-                p += 2;
-                p = text_line_span(src_, p).next_begin;
-            } else {
-                break;
-            }
-        }
+    void skip_at(size_t& cursor) const {
+        scan_skipped_tokens(cursor, [](size_t) {});
     }
 
-    void skip_label_at(size_t& p) const {
-        if (p < src_.size() && is_ident_start(static_cast<unsigned char>(src_[p]))) {
-            ++p;
-            while (p < src_.size() && is_ident_part(static_cast<unsigned char>(src_[p]))) ++p;
+    template <typename OnComment>
+    void scan_skipped_tokens(size_t& cursor, OnComment on_comment) const {
+        while (cursor < src_.size()) {
+            unsigned char c = static_cast<unsigned char>(src_[cursor]);
+            if (std::isspace(c) || c == '\\' || c == '"') {
+                ++cursor;
+            } else if (c == '#') {
+                cursor = text_line_span(src_, cursor).next_begin;
+            } else if (starts_with(cursor, "//")) {
+                on_comment(cursor);
+                cursor += 2;
+                cursor = text_line_span(src_, cursor).next_begin;
+            } else {
+                const size_t wide_space = wide_space_size(cursor);
+                if (wide_space == 0) return;
+                cursor += wide_space;
+            }
         }
     }
 
@@ -352,7 +351,7 @@ private:
                 add_parsed_statement(ctx_, "Variable.Assign",
                                      make_source_span(ctx_, loaded_, statement_start, pos_, ctx_.include_stack),
                                      src_.substr(statement_start, pos_ - statement_start),
-                                     trim_field_copy(src_.substr(args_start, args_end - args_start)),
+                                     ctx_.variable_assignments.back().expression,
                                      {value}, ctx_.distance_expression, ctx_.distance);
             }
             ctx_.variables[name] = value;
@@ -430,7 +429,7 @@ private:
 
     bool include_path_is_simple_string(size_t include_pos) const {
         size_t p = include_pos;
-        skip_label_at(p);
+        skip_identifier_at(p);
         skip_at(p);
         if (p >= src_.size() || src_[p] != '\'') return false;
         ++p;
@@ -440,7 +439,7 @@ private:
         return p < src_.size() && src_[p] == ';';
     }
 
-    MapContext make_child_seed(const std::filesystem::path& child,
+    MapContext make_child_seed(const std::string& child_path,
                                const std::string& include_path,
                                const std::string& include_invocation_key,
                                std::uint64_t random_seed) {
@@ -448,19 +447,14 @@ private:
         seed.rootpath = ctx_.rootpath;
         seed.rootpath_utf8 = ctx_.rootpath_utf8;
         seed.entry_file_path = ctx_.entry_file_path;
-        seed.current_file_path = normalized_source_path(child);
+        seed.current_file_path = child_path;
         seed.include_stack = ctx_.include_stack;
         seed.current_include_invocation_key = include_invocation_key;
-        seed.source_overrides = ctx_.source_overrides;
         seed.parse_options = ctx_.parse_options;
         seed.parse_options.random_seed = random_seed;
         seed.unit_distance = ctx_.unit_distance;
-        std::string child_path = normalized_source_path(child);
         seed.file_structure.push_back({k_no_source_ref, include_path, child_path});
-        if (seed.include_stack.empty() ||
-            normalized_source_key(seed.include_stack.back()) != normalized_source_key(child_path)) {
-            seed.include_stack.push_back(child_path);
-        }
+        seed.include_stack.push_back(child_path);
         // Each Map file owns its distance; only ordinary variables cross Includes.
         // Keep the fresh context's zero distance and empty distance expression.
         seed.variables = ctx_.variables;
@@ -470,20 +464,22 @@ private:
         return seed;
     }
 
-    static IncludeResult parse_include_context(MapContext seed, std::filesystem::path child) {
+    static IncludeResult parse_include_context(MapContext seed, const std::filesystem::path& child,
+                                               const SourceTextOverrides& overrides) {
         IncludeResult result;
         result.context = std::move(seed);
         bool child_header_loaded = false;
         try {
             ActiveTimingScope active(result.context.timing);
-            LoadedText loaded = load_header_text(result.context, child, "BveTs Map ", 2.0);
+            LoadedText loaded = load_header_text(child, "BveTs Map ", 2.0, &overrides,
+                                                 result.context.parse_options.collect_edit_metadata);
             child_header_loaded = true;
-            register_source_file(result.context, loaded);
+            register_source_file_index(result.context, loaded);
             result.context.current_file_path = loaded.normalized_path;
             if (!result.context.file_structure.empty()) {
                 result.context.file_structure.front().absolute_path = loaded.normalized_path;
             }
-            Parser nested(result.context, std::move(loaded));
+            Parser nested(result.context, std::move(loaded), overrides);
             nested.parse();
         } catch (const FatalParseError& e) {
             result.error = e.what();
@@ -499,7 +495,7 @@ private:
     }
 
     void queue_include(const std::string& path_text, size_t body_start, size_t body_end) {
-        std::filesystem::path child = join_path(ctx_.rootpath, path_text);
+        std::filesystem::path child = join_utf8_path(ctx_.rootpath, path_text);
         const std::string child_path = normalized_source_path(child);
         const std::string child_key = normalized_source_key(child_path);
         for (const std::string& ancestor : ctx_.include_stack) {
@@ -529,17 +525,18 @@ private:
             loaded_.normalized_key + "\n" +
             std::to_string(include_random_ordinal_++));
         MapContext seed = make_child_seed(
-            child, path_text, include_invocation_key, random_seed);
+            child_path, path_text, include_invocation_key, random_seed);
         PendingInclude pending;
         pending.path = child;
+        pending.source_path = child_path;
         pending.include_path = path_text;
         pending.include_invocation_key = std::move(include_invocation_key);
         pending.random_seed = random_seed;
         pending.seed_variables = seed.variables;
         pending.source = diagnostic_source(body_start, "Include");
         pending.future = launch_bounded_maploader_task(
-            [seed = std::move(seed), child]() mutable {
-                return parse_include_context(std::move(seed), child);
+            [seed = std::move(seed), child, &overrides = source_overrides_]() mutable {
+                return parse_include_context(std::move(seed), child, overrides);
             });
         pending_includes_.push_back(std::move(pending));
     }
@@ -617,99 +614,7 @@ private:
             }
         }
         ctx_.edit_order += child.edit_order;
-        offset_row_edit_refs(child.own_track, statement_index_base);
-        offset_row_edit_refs(child.curves, statement_index_base);
-        offset_row_edit_refs(child.gradients, statement_index_base);
-        offset_row_edit_refs(child.other_track_changes, statement_index_base);
-        for (auto& row : child.station_list) offset_edit_ref(row.edit_ref, statement_index_base);
-        for (auto& row : child.station_puts) offset_row_edit_ref(row, statement_index_base);
-        for (auto& kv : child.othertrack) offset_row_edit_refs(kv.second, statement_index_base);
-        offset_row_edit_refs(child.structure_loads, statement_index_base);
-        offset_row_edit_refs(child.structure_models, statement_index_base);
-        offset_row_edit_refs(child.sound_list, statement_index_base);
-        offset_row_edit_refs(child.other_trains, statement_index_base);
-        offset_row_edit_refs(child.other_train_enables, statement_index_base);
-        offset_row_edit_refs(child.other_train_stops, statement_index_base);
-        offset_row_edit_refs(child.other_train_structure_keys, statement_index_base);
-        offset_row_edit_refs(child.other_train_sound_3d_keys, statement_index_base);
-        offset_row_edit_refs(child.map_sounds, statement_index_base);
-        offset_row_edit_refs(child.map_sound_3d, statement_index_base);
-        offset_row_edit_refs(child.rolling_noises, statement_index_base);
-        offset_row_edit_refs(child.flange_noises, statement_index_base);
-        offset_row_edit_refs(child.joint_noises, statement_index_base);
-        offset_row_edit_refs(child.structure_puts, statement_index_base);
-        offset_row_edit_refs(child.structure_betweens, statement_index_base);
-        offset_row_edit_refs(child.repeaters, statement_index_base);
-        offset_row_edit_refs(child.section_begins, statement_index_base);
-        offset_row_edit_refs(child.section_speed_limits, statement_index_base);
-        offset_row_edit_refs(child.signal_aspects, statement_index_base);
-        offset_row_edit_refs(child.signal_puts, statement_index_base);
-        offset_row_edit_refs(child.beacons, statement_index_base);
-        offset_row_edit_refs(child.pretrains, statement_index_base);
-        offset_row_edit_refs(child.irregularities, statement_index_base);
-        offset_row_edit_refs(child.backgrounds, statement_index_base);
-        offset_row_edit_refs(child.adhesions, statement_index_base);
-        offset_row_edit_refs(child.cab_illuminance, statement_index_base);
-        offset_row_edit_refs(child.fogs, statement_index_base);
-        offset_row_edit_refs(child.legacy_fogs, statement_index_base);
-        offset_row_edit_refs(child.light_ambient, statement_index_base);
-        offset_row_edit_refs(child.creator_messages, statement_index_base);
-        offset_row_edit_refs(child.light_diffuse, statement_index_base);
-        offset_row_edit_refs(child.light_direction, statement_index_base);
-        offset_row_edit_refs(child.draw_distances, statement_index_base);
-        offset_row_edit_refs(child.speedlimits, statement_index_base);
-        auto remap_source_file_index = [&](size_t& index) {
-            if (index < source_file_index_map.size()) {
-                index = source_file_index_map[index];
-            }
-        };
-        for (auto& row : child.structure_models) {
-            remap_source_file_index(row.source_file_index);
-        }
-        for (auto& row : child.sound_list) {
-            remap_source_file_index(row.source_file_index);
-        }
-
-        int order_base = ctx_.parse_order;
-        auto offset_order = [order_base](int& order) {
-            if (order > 0) order += order_base;
-        };
-        for (auto& row : child.station_puts) offset_order(row.order);
-        for (auto& row : child.curves) offset_order(row.order);
-        for (auto& row : child.gradients) offset_order(row.order);
-        for (auto& row : child.other_track_changes) offset_order(row.order);
-        for (auto& row : child.station_list) offset_order(row.order);
-        for (auto& row : child.structure_loads) offset_order(row.order);
-        for (auto& row : child.structure_puts) offset_order(row.order);
-        for (auto& row : child.structure_betweens) offset_order(row.order);
-        for (auto& row : child.other_trains) offset_order(row.order);
-        for (auto& row : child.other_train_enables) offset_order(row.order);
-        for (auto& row : child.other_train_stops) offset_order(row.order);
-        for (auto& row : child.repeaters) offset_order(row.order);
-        for (auto& row : child.section_begins) offset_order(row.order);
-        for (auto& row : child.section_speed_limits) offset_order(row.order);
-        for (auto& row : child.signal_puts) offset_order(row.order);
-        for (auto& row : child.beacons) offset_order(row.order);
-        for (auto& row : child.pretrains) offset_order(row.order);
-        for (auto& row : child.map_sounds) offset_order(row.order);
-        for (auto& row : child.map_sound_3d) offset_order(row.order);
-        for (auto& row : child.rolling_noises) offset_order(row.order);
-        for (auto& row : child.flange_noises) offset_order(row.order);
-        for (auto& row : child.joint_noises) offset_order(row.order);
-        for (auto& row : child.irregularities) offset_order(row.order);
-        for (auto& row : child.backgrounds) offset_order(row.order);
-        for (auto& row : child.adhesions) offset_order(row.order);
-        for (auto& row : child.cab_illuminance) offset_order(row.order);
-        for (auto& row : child.fogs) offset_order(row.order);
-        for (auto& row : child.legacy_fogs) offset_order(row.order);
-        for (auto& row : child.light_ambient) offset_order(row.order);
-        for (auto& row : child.creator_messages) offset_order(row.order);
-        for (auto& row : child.light_diffuse) offset_order(row.order);
-        for (auto& row : child.light_direction) offset_order(row.order);
-        for (auto& row : child.draw_distances) offset_order(row.order);
-        for (auto& row : child.speedlimits) offset_order(row.order);
-        for (auto& row : child.variable_assignments) offset_order(row.order);
-        for (auto& row : child.resource_list_loads) offset_order(row.order);
+        const int order_base = ctx_.parse_order;
         ctx_.parse_order += child.parse_order;
 
         bool parent_variable_environment_changed = false;
@@ -724,65 +629,65 @@ private:
             rebuild_variable_environment_snapshot(ctx_);
         }
 
-        for (auto& statement : child.parsed_statements) {
-            ctx_.parsed_statements.push_back(std::move(statement));
-        }
+        auto merge_rows = [&](auto adjust, auto... members) {
+            auto merge_family = [&](auto member) {
+                auto& destination = ctx_.*member;
+                for (auto& row : child.*member) {
+                    adjust(row);
+                    destination.push_back(std::move(row));
+                }
+            };
+            (merge_family(members), ...);
+        };
+        const auto offset_order = [order_base](auto& row) {
+            if (row.order > 0) row.order += order_base;
+        };
+        const auto offset_edit = [statement_index_base](auto& row) {
+            offset_edit_ref(row.edit_ref, statement_index_base);
+        };
+        merge_rows([&](auto& row) {
+            offset_edit(row);
+            offset_order(row);
+        },
+            &MapContext::station_puts, &MapContext::curves, &MapContext::gradients,
+            &MapContext::other_track_changes, &MapContext::station_list, &MapContext::structure_loads,
+            &MapContext::structure_puts, &MapContext::structure_betweens, &MapContext::other_trains,
+            &MapContext::other_train_enables, &MapContext::other_train_stops, &MapContext::repeaters,
+            &MapContext::section_begins, &MapContext::section_speed_limits, &MapContext::signal_puts,
+            &MapContext::beacons, &MapContext::pretrains, &MapContext::map_sounds,
+            &MapContext::map_sound_3d, &MapContext::rolling_noises, &MapContext::flange_noises,
+            &MapContext::joint_noises, &MapContext::irregularities, &MapContext::backgrounds,
+            &MapContext::adhesions, &MapContext::cab_illuminance, &MapContext::fogs,
+            &MapContext::legacy_fogs, &MapContext::light_ambient, &MapContext::creator_messages,
+            &MapContext::light_diffuse, &MapContext::light_direction, &MapContext::draw_distances,
+            &MapContext::speedlimits);
+        merge_rows(offset_edit,
+            &MapContext::own_track, &MapContext::other_train_structure_keys,
+            &MapContext::other_train_sound_3d_keys, &MapContext::signal_aspects);
+        merge_rows(offset_order,
+            &MapContext::variable_assignments, &MapContext::resource_list_loads);
+        merge_rows([&](auto& row) {
+            offset_edit(row);
+            if (row.source_file_index < source_file_index_map.size()) {
+                row.source_file_index = source_file_index_map[row.source_file_index];
+            }
+        },
+            &MapContext::structure_models, &MapContext::sound_list);
+
+        ctx_.parsed_statements.insert(ctx_.parsed_statements.end(),
+            std::make_move_iterator(child.parsed_statements.begin()),
+            std::make_move_iterator(child.parsed_statements.end()));
         ctx_.controlpoints.insert(ctx_.controlpoints.end(), child.controlpoints.begin(), child.controlpoints.end());
-        for (auto& row : child.own_track) ctx_.own_track.push_back(std::move(row));
-        for (auto& row : child.curves) ctx_.curves.push_back(std::move(row));
-        for (auto& row : child.gradients) ctx_.gradients.push_back(std::move(row));
-        for (auto& row : child.other_track_changes) ctx_.other_track_changes.push_back(std::move(row));
         for (auto& kv : child.station_position) ctx_.station_position[kv.first] = std::move(kv.second);
         for (auto& kv : child.station_key) ctx_.station_key[kv.first] = std::move(kv.second);
-        for (auto& row : child.station_list) ctx_.station_list.push_back(std::move(row));
-        for (auto& row : child.station_puts) ctx_.station_puts.push_back(std::move(row));
         for (const std::string& key : child.othertrack_order) {
-            ensure_othertrack(ctx_, key);
-            auto& dest = ctx_.othertrack[key];
-            auto& src = child.othertrack[key];
-            for (auto& row : src) dest.push_back(std::move(row));
+            auto& destination = ensure_othertrack(ctx_, key);
+            for (auto& row : child.othertrack.at(key)) {
+                offset_edit(row);
+                destination.push_back(std::move(row));
+            }
         }
-        for (auto& row : child.structure_loads) ctx_.structure_loads.push_back(std::move(row));
-        for (auto& row : child.structure_models) ctx_.structure_models.push_back(std::move(row));
-        for (auto& row : child.sound_list) ctx_.sound_list.push_back(std::move(row));
-        for (auto& row : child.other_trains) ctx_.other_trains.push_back(std::move(row));
-        for (auto& row : child.other_train_enables) ctx_.other_train_enables.push_back(std::move(row));
-        for (auto& row : child.other_train_stops) ctx_.other_train_stops.push_back(std::move(row));
-        for (auto& row : child.other_train_structure_keys) ctx_.other_train_structure_keys.push_back(std::move(row));
-        for (auto& row : child.other_train_sound_3d_keys) ctx_.other_train_sound_3d_keys.push_back(std::move(row));
-        ctx_.parsed_other_train_files.insert(child.parsed_other_train_files.begin(), child.parsed_other_train_files.end());
-        for (auto& row : child.map_sounds) ctx_.map_sounds.push_back(std::move(row));
-        for (auto& row : child.map_sound_3d) ctx_.map_sound_3d.push_back(std::move(row));
-        for (auto& row : child.rolling_noises) ctx_.rolling_noises.push_back(std::move(row));
-        for (auto& row : child.flange_noises) ctx_.flange_noises.push_back(std::move(row));
-        for (auto& row : child.joint_noises) ctx_.joint_noises.push_back(std::move(row));
-        for (auto& row : child.structure_puts) ctx_.structure_puts.push_back(std::move(row));
-        for (auto& row : child.structure_betweens) ctx_.structure_betweens.push_back(std::move(row));
-        for (auto& row : child.repeaters) ctx_.repeaters.push_back(std::move(row));
-        for (auto& row : child.section_begins) ctx_.section_begins.push_back(std::move(row));
-        for (auto& row : child.section_speed_limits) ctx_.section_speed_limits.push_back(std::move(row));
-        for (auto& row : child.signal_aspects) ctx_.signal_aspects.push_back(std::move(row));
-        for (auto& row : child.signal_puts) ctx_.signal_puts.push_back(std::move(row));
-        for (auto& row : child.beacons) ctx_.beacons.push_back(std::move(row));
-        for (auto& row : child.pretrains) ctx_.pretrains.push_back(std::move(row));
-        for (auto& row : child.irregularities) ctx_.irregularities.push_back(std::move(row));
-        for (auto& row : child.backgrounds) ctx_.backgrounds.push_back(std::move(row));
-        for (auto& row : child.adhesions) ctx_.adhesions.push_back(std::move(row));
-        for (auto& row : child.cab_illuminance) ctx_.cab_illuminance.push_back(std::move(row));
-        for (auto& row : child.fogs) ctx_.fogs.push_back(std::move(row));
-        for (auto& row : child.legacy_fogs) ctx_.legacy_fogs.push_back(std::move(row));
-        for (auto& row : child.light_ambient) ctx_.light_ambient.push_back(std::move(row));
-        for (auto& row : child.creator_messages) ctx_.creator_messages.push_back(std::move(row));
-        for (auto& row : child.light_diffuse) ctx_.light_diffuse.push_back(std::move(row));
-        for (auto& row : child.light_direction) ctx_.light_direction.push_back(std::move(row));
-        for (auto& row : child.draw_distances) ctx_.draw_distances.push_back(std::move(row));
-        for (auto& row : child.speedlimits) ctx_.speedlimits.push_back(std::move(row));
-        for (auto& row : child.variable_assignments) {
-            ctx_.variable_assignments.push_back(std::move(row));
-        }
-        for (auto& row : child.resource_list_loads) {
-            ctx_.resource_list_loads.push_back(std::move(row));
-        }
+        ctx_.parsed_other_train_files.merge(child.parsed_other_train_files);
         for (auto& diagnostic : child.diagnostics) {
             ctx_.diagnostics.push_back(std::move(diagnostic));
         }
@@ -796,7 +701,7 @@ private:
 
     void flush_pending_includes() {
         if (pending_includes_.empty()) return;
-        kme::timing::MapTiming::Stage timing("parse.include_join_merge");
+        kme::timing::MapTiming::Stage timing(kme::timing::MapStage::ParseIncludeJoinMerge);
 
         std::string first_fatal_error;
         for (auto& pending : pending_includes_) {
@@ -809,9 +714,9 @@ private:
             }
             if (include_result_is_stale(pending, result.context)) {
                 result = parse_include_context(
-                    make_child_seed(pending.path, pending.include_path,
+                    make_child_seed(pending.source_path, pending.include_path,
                                     pending.include_invocation_key,
-                                    pending.random_seed), pending.path);
+                                    pending.random_seed), pending.path, source_overrides_);
             }
             if (!result.error.empty()) {
                 for (auto& diagnostic : result.context.diagnostics) {
@@ -862,7 +767,7 @@ private:
         size_t p = pos_;
         skip_at(p);
         if (p >= src_.size() || !is_ident_start(static_cast<unsigned char>(src_[p]))) return false;
-        skip_label_at(p);
+        skip_identifier_at(p);
         skip_at(p);
         return p < src_.size() && src_[p] == '(';
     }
@@ -884,11 +789,6 @@ private:
         expect('(');
         size_t args_start = pos_;
         parse_map_args(function.args);
-        function.explicit_argument_count =
-            function.args.size() == 1 && function.args.front().is_null() &&
-                    trim_field_copy(src_.substr(args_start, pos_ - args_start - 1)).empty()
-                ? 0
-                : function.args.size();
         size_t args_end = pos_ > args_start ? pos_ - 1 : args_start;
         function.raw_arguments = src_.substr(args_start, args_end - args_start);
         return function;
@@ -896,10 +796,7 @@ private:
 
     void parse_map_args(std::vector<Value>& args) {
         skip();
-        if (accept(')')) {
-            args.push_back(Value::null());
-            return;
-        }
+        if (accept(')')) return;
         while (true) {
             skip();
             if (peek() == ',' || peek() == ')') {
@@ -996,8 +893,7 @@ private:
         ++p;
         skip_at(p);
         if (p >= src_.size() || !is_ident_part(static_cast<unsigned char>(src_[p]))) return false;
-        ++p;
-        while (p < src_.size() && is_ident_part(static_cast<unsigned char>(src_[p]))) ++p;
+        skip_identifier_at(p);
         skip_at(p);
         return p < src_.size() && src_[p] == '=';
     }
@@ -1048,23 +944,30 @@ private:
 
     Value call_function(const std::string& label, const std::vector<Value>& args) {
         if (label == "rand") {
-            if (args.empty()) {
-                return Value::num(
-                    std::uniform_real_distribution<double>(0.0, 1.0)(random_engine_));
+            if (args.size() > 1) throw std::runtime_error("rand expects zero or one argument");
+            const double upper = args.empty() ? 1.0 : as_number(args.front());
+            if (!std::isfinite(upper) || upper <= 0.0) {
+                throw std::runtime_error("rand upper bound must be positive and finite");
             }
-            return Value::num(std::uniform_real_distribution<double>(
-                0.0, as_number(args[0]))(random_engine_));
+            const double sample = std::uniform_real_distribution<double>(0.0, upper)(random_engine_);
+            // Rounding can reach the upper endpoint for subnormal bounds.
+            return Value::num(sample < upper ? sample : std::nextafter(upper, 0.0));
         }
-        if (label == "abs") return Value::num(std::fabs(as_number(args.at(0))));
-        if (label == "sin") return Value::num(std::sin(as_number(args.at(0))));
-        if (label == "cos") return Value::num(std::cos(as_number(args.at(0))));
-        if (label == "atan2") return Value::num(std::atan2(as_number(args.at(0)), as_number(args.at(1))));
-        if (label == "sqrt") return Value::num(std::sqrt(as_number(args.at(0))));
-        if (label == "exp") return Value::num(std::exp(as_number(args.at(0))));
-        if (label == "log") return Value::num(std::log(as_number(args.at(0))));
-        if (label == "floor") return Value::num(std::floor(as_number(args.at(0))));
-        if (label == "ceil") return Value::num(std::ceil(as_number(args.at(0))));
-        if (label == "pow") return Value::num(std::pow(as_number(args.at(0)), as_number(args.at(1))));
+        static constexpr std::pair<std::string_view, double (*)(double)> unary[] = {
+            {"abs", std::fabs}, {"sin", std::sin}, {"cos", std::cos}, {"sqrt", std::sqrt},
+            {"exp", std::exp}, {"log", std::log}, {"floor", std::floor}, {"ceil", std::ceil},
+        };
+        for (const auto& [name, function] : unary) {
+            if (name != label) continue;
+            if (args.size() != 1) throw std::runtime_error(label + " expects one argument");
+            return Value::num(function(as_number(args.front())));
+        }
+        if (label == "atan2" || label == "pow") {
+            if (args.size() != 2) throw std::runtime_error(label + " expects two arguments");
+            const double a = as_number(args[0]);
+            const double b = as_number(args[1]);
+            return Value::num(label == "atan2" ? std::atan2(a, b) : std::pow(a, b));
+        }
         throw std::runtime_error("Unknown function: " + label);
     }
 
@@ -1075,9 +978,10 @@ private:
     };
 
     enum class RuleKeyUse {
-        Any,
-        Required,
         Forbidden,
+        Required,
+        KeyOrFirstArgument,
+        IgnoredLegacyKey,
     };
 
     struct MethodRule {
@@ -1086,13 +990,13 @@ private:
         size_t maximum_count = 0;
         std::vector<RuleArgumentKind> argument_kinds;
         RuleArgumentKind tail_kind = RuleArgumentKind::Any;
-        RuleKeyUse key_use = RuleKeyUse::Any;
+        RuleKeyUse key_use;
 
         MethodRule(std::vector<size_t> counts = {}, size_t minimum = 0,
                    size_t maximum = 0,
                    std::vector<RuleArgumentKind> kinds = {},
                    RuleArgumentKind tail = RuleArgumentKind::Any,
-                   RuleKeyUse key = RuleKeyUse::Any)
+                   RuleKeyUse key = RuleKeyUse::Forbidden)
             : allowed_counts(std::move(counts)),
               minimum_count(minimum),
               maximum_count(maximum),
@@ -1105,29 +1009,29 @@ private:
         using A = RuleArgumentKind;
         using K = RuleKeyUse;
         static const std::unordered_map<std::string, MethodRule> rules = {
-            {"curve.gauge", {{1}, 0, 0, {A::Number}}},
-            {"curve.setgauge", {{1}, 0, 0, {A::Number}}},
-            {"curve.setcenter", {{1}, 0, 0, {A::Number}}},
-            {"curve.setfunction", {{1}, 0, 0, {A::Number}}},
+            {"curve.gauge", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"curve.setgauge", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"curve.setcenter", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"curve.setfunction", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
             {"curve.begintransition", {{0}}},
-            {"curve.begin", {{1, 2}, 0, 0, {A::Number, A::Number}}},
-            {"curve.begincircular", {{2}, 0, 0, {A::Number, A::Number}}},
-            {"curve.change", {{1, 2}, 0, 0, {A::Number, A::Number}}},
+            {"curve.begin", {{1, 2}, 0, 0, {A::Number, A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"curve.begincircular", {{2}, 0, 0, {A::Number, A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"curve.change", {{1, 2}, 0, 0, {A::Number, A::Number}, A::Any, K::IgnoredLegacyKey}},
             {"curve.end", {{0}}},
-            {"curve.interpolate", {{0, 1, 2}, 0, 0, {A::Number, A::Number}}},
+            {"curve.interpolate", {{0, 1, 2}, 0, 0, {A::Number, A::Number}, A::Any, K::IgnoredLegacyKey}},
             {"gradient.begintransition", {{0}}},
-            {"gradient.begin", {{1}, 0, 0, {A::Number}}},
-            {"gradient.beginconst", {{1}, 0, 0, {A::Number}}},
+            {"gradient.begin", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"gradient.beginconst", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
             {"gradient.end", {{0}}},
-            {"gradient.interpolate", {{0, 1}, 0, 0, {A::Number}}},
-            {"legacy.turn", {{1}, 0, 0, {A::Number}}},
-            {"legacy.curve", {{1, 2}, 0, 0, {A::Number, A::Number}}},
-            {"legacy.pitch", {{1}, 0, 0, {A::Number}}},
+            {"gradient.interpolate", {{0, 1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"legacy.turn", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"legacy.curve", {{1, 2}, 0, 0, {A::Number, A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"legacy.pitch", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
             {"legacy.fog", {{5}, 0, 0,
                             {A::Number, A::Number, A::Number, A::Number, A::Number}}},
             {"station.load", {{1}, 0, 0, {A::Text}, A::Any, K::Forbidden}},
             {"station.put", {{1, 2, 3, 4}, 0, 0,
-                             {A::Any, A::Number, A::Number, A::Number}}},
+                             {A::Any, A::Number, A::Number, A::Number}, A::Any, K::KeyOrFirstArgument}},
             {"track.position", {{3, 4, 5}, 0, 0,
                                 {A::Any, A::Number, A::Number, A::Number, A::Number},
                                 A::Any, K::Required}},
@@ -1144,14 +1048,14 @@ private:
             {"track.cant.begin", {{2}, 0, 0, {A::Any, A::Number}, A::Any, K::Required}},
             {"track.cant.end", {{1}, 0, 0, {}, A::Any, K::Required}},
             {"track.cant.interpolate", {{1, 2}, 0, 0, {A::Any, A::Number}, A::Any, K::Required}},
-            {"speedlimit.begin", {{1}, 0, 0, {A::Number}}},
+            {"speedlimit.begin", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
             {"speedlimit.end", {{0}}},
             {"section.begin", {{}, 1, std::numeric_limits<size_t>::max(), {},
-                               A::Number}},
+                                A::Number, K::IgnoredLegacyKey}},
             {"section.beginnew", {{}, 1, std::numeric_limits<size_t>::max(), {},
-                                  A::Number}},
+                                   A::Number, K::IgnoredLegacyKey}},
             {"section.setspeedlimit", {{}, 1, std::numeric_limits<size_t>::max(), {},
-                                       A::Number}},
+                                        A::Number, K::IgnoredLegacyKey}},
             {"signal.load", {{1}, 0, 0, {A::Text}, A::Any, K::Forbidden}},
             {"signal.speedlimit", {{}, 1, std::numeric_limits<size_t>::max(), {},
                                    A::Number, K::Forbidden}},
@@ -1163,13 +1067,14 @@ private:
             {"structure.load", {{1}, 0, 0, {A::Text}, A::Any, K::Forbidden}},
             {"structure.put", {{10}, 0, 0,
                                {A::Any, A::Any, A::Number, A::Number, A::Number,
-                                A::Number, A::Number, A::Number, A::Number, A::Number}}},
+                                 A::Number, A::Number, A::Number, A::Number, A::Number},
+                               A::Any, K::KeyOrFirstArgument}},
             {"structure.put0", {{4}, 0, 0,
-                                {A::Any, A::Any, A::Number, A::Number}}},
+                                 {A::Any, A::Any, A::Number, A::Number}, A::Any, K::KeyOrFirstArgument}},
             {"structure.putbetween", {{3, 4}, 0, 0,
-                                      {A::Any, A::Any, A::Any, A::Number}}},
+                                       {A::Any, A::Any, A::Any, A::Number}, A::Any, K::KeyOrFirstArgument}},
             {"beacon.put", {{3}, 0, 0, {A::Number, A::Number, A::Number}}},
-            {"pretrain.pass", {{1}}},
+            {"pretrain.pass", {{1}, 0, 0, {}, A::Any, K::IgnoredLegacyKey}},
             {"sound.load", {{1}, 0, 0, {A::Text}, A::Any, K::Forbidden}},
             {"sound.play", {{1}, 0, 0, {}, A::Any, K::Required}},
             {"sound3d.load", {{1}, 0, 0, {A::Text}, A::Any, K::Forbidden}},
@@ -1184,9 +1089,9 @@ private:
             {"train.stop", {{5}, 0, 0,
                             {A::Any, A::Number, A::Number, A::Number, A::Number},
                             A::Any, K::Required}},
-            {"rollingnoise.change", {{1}, 0, 0, {A::Number}}},
-            {"flangenoise.change", {{1}, 0, 0, {A::Number}}},
-            {"jointnoise.play", {{1}, 0, 0, {A::Number}}},
+            {"rollingnoise.change", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"flangenoise.change", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"jointnoise.play", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
             {"repeater.begin", {{}, 12, std::numeric_limits<size_t>::max(),
                                 {A::Any, A::Any, A::Number, A::Number, A::Number,
                                  A::Number, A::Number, A::Number, A::Number, A::Number,
@@ -1199,16 +1104,16 @@ private:
             {"irregularity.change", {{6}, 0, 0,
                                      {A::Number, A::Number, A::Number, A::Number,
                                       A::Number, A::Number}}},
-            {"background.change", {{1}}},
+            {"background.change", {{1}, 0, 0, {}, A::Any, K::IgnoredLegacyKey}},
             {"adhesion.change", {{1, 3}, 0, 0,
-                                 {A::Number, A::Number, A::Number}}},
-            {"cabilluminance.interpolate", {{0, 1}, 0, 0, {A::Number}}},
-            {"cabilluminance.set", {{1}, 0, 0, {A::Number}}},
+                                 {A::Number, A::Number, A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"cabilluminance.interpolate", {{0, 1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"cabilluminance.set", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
             {"fog.interpolate", {{0, 1, 4}, 0, 0,
-                                 {A::Number, A::Number, A::Number, A::Number}}},
+                                 {A::Number, A::Number, A::Number, A::Number}, A::Any, K::IgnoredLegacyKey}},
             {"fog.set", {{4}, 0, 0,
-                         {A::Number, A::Number, A::Number, A::Number}}},
-            {"drawdistance.change", {{1}, 0, 0, {A::Number}}},
+                          {A::Number, A::Number, A::Number, A::Number}, A::Any, K::IgnoredLegacyKey}},
+            {"drawdistance.change", {{1}, 0, 0, {A::Number}, A::Any, K::IgnoredLegacyKey}},
             {"light.ambient", {{3}, 0, 0, {A::Number, A::Number, A::Number}}},
             {"light.diffuse", {{3}, 0, 0, {A::Number, A::Number, A::Number}}},
             {"light.direction", {{2}, 0, 0, {A::Number, A::Number}}},
@@ -1225,12 +1130,30 @@ private:
         return path;
     }
 
-    bool validate_statement(const std::vector<MapObject>& objects,
-                            const MapFunction& function,
-                            const std::vector<std::string>& labels,
-                            std::string& rule_key) {
+    struct StatementArguments {
+        const MapFunction& function;
+        const Value* key;
+        const std::vector<Value>& parameters;
+
+        size_t size() const {
+            return parameters.size() + (key != nullptr);
+        }
+
+        const Value& operator[](size_t index) const {
+            if (!key) return parameters[index];
+            return index == 0 ? *key : parameters[index - 1];
+        }
+
+        const Value& or_null(size_t index) const {
+            static const Value null = Value::null();
+            return index < size() ? (*this)[index] : null;
+        }
+    };
+
+    std::optional<StatementArguments> validate_statement(
+        const StatementArguments& arguments, const std::string& method,
+        const std::vector<std::string>& labels, bool has_nested_key, std::string& rule_key) {
         const std::string path = object_path(labels);
-        const std::string method = ascii_lower(function.label);
         rule_key = path + "." + method;
         const auto& rules = method_rules();
         const auto rule_it = rules.find(rule_key);
@@ -1245,34 +1168,28 @@ private:
             }
             if (known_path) {
                 add_warning(current_statement_start_, rule_key,
-                            "Unknown submethod '" + function.label + "' for '" + path + "'.");
+                            "Unknown submethod '" + arguments.function.label + "' for '" + path + "'.");
             } else {
                 add_warning(current_statement_start_, rule_key,
                             "Unknown element name '" + path + "'.");
             }
-            return false;
+            return std::nullopt;
         }
 
         const MethodRule& rule = rule_it->second;
-        const bool has_key = !objects.empty() && objects.front().has_key;
+        const bool has_key = arguments.key != nullptr;
         if (rule.key_use == RuleKeyUse::Required && !has_key) {
             add_warning(current_statement_start_, rule_key,
                         "An element key is required.");
-            return false;
+            return std::nullopt;
         }
         if (rule.key_use == RuleKeyUse::Forbidden && has_key) {
             add_warning(current_statement_start_, rule_key,
                         "An element key is not allowed.");
-            return false;
+            return std::nullopt;
         }
 
-        const size_t key_argument_count = has_key ? 1 : 0;
-        const size_t count = function.explicit_argument_count + key_argument_count;
-        auto argument_at = [&](size_t argument_index) -> const Value& {
-            return has_key && argument_index == 0
-                       ? objects.front().key
-                       : function.args[argument_index - key_argument_count];
-        };
+        const size_t count = arguments.size();
         bool count_is_valid = rule.allowed_counts.empty()
                                   ? count >= rule.minimum_count && count <= rule.maximum_count
                                   : std::find(rule.allowed_counts.begin(), rule.allowed_counts.end(),
@@ -1294,11 +1211,11 @@ private:
                 throw FatalParseError("Curve.SetFunction " + message);
             }
             add_warning(current_statement_start_, rule_key, message);
-            return false;
+            return std::nullopt;
         }
 
         for (size_t i = 0; i < count; ++i) {
-            const Value& argument = argument_at(i);
+            const Value& argument = arguments[i];
             if (argument.is_null()) continue;
             const RuleArgumentKind kind =
                 i < rule.argument_kinds.size() ? rule.argument_kinds[i] : rule.tail_kind;
@@ -1316,10 +1233,29 @@ private:
                 }
                 add_warning(
                     current_statement_start_, rule_key, message);
-                return false;
+                return std::nullopt;
             }
         }
-        return true;
+
+        const bool ignored_key = has_key && rule.key_use == RuleKeyUse::IgnoredLegacyKey;
+        const bool positional_key = !has_key && rule.key_use == RuleKeyUse::KeyOrFirstArgument;
+        const bool null_curve_value = !arguments.parameters.empty() &&
+            arguments.parameters.front().is_null() &&
+            (rule_key == "curve.gauge" || rule_key == "curve.setgauge" || rule_key == "curve.setcenter");
+        if (ignored_key || has_nested_key) {
+            add_warning(current_statement_start_, rule_key, "Ignoring an element key retained for compatibility.");
+        } else if (positional_key) {
+            add_warning(current_statement_start_, rule_key, "The first argument supplies the element key for compatibility.");
+        } else if (null_curve_value) {
+            add_warning(current_statement_start_, rule_key, "A null curve parameter is accepted for compatibility.");
+        }
+        // These legacy rules have defined handler behavior for an empty argument list.
+        const std::vector<Value>* parameters = &arguments.parameters;
+        if (ignored_key && parameters->empty()) {
+            static const std::vector<Value> legacy_empty_arguments{Value::null()};
+            parameters = &legacy_empty_arguments;
+        }
+        return StatementArguments{arguments.function, ignored_key ? nullptr : arguments.key, *parameters};
     }
 
     void add_deferred_key(DeferredKeyKind kind, const Value& value,
@@ -1353,23 +1289,12 @@ private:
         ctx_.deferred_key_references.push_back(std::move(reference));
     }
 
-    void record_deferred_semantics(const std::vector<MapObject>& objects,
-                                   const MapFunction& function,
+    void record_deferred_semantics(const StatementArguments& arguments,
                                    const std::string& kind) {
-        const bool has_key = !objects.empty() && objects.front().has_key;
-        const size_t key_argument_count = has_key ? 1 : 0;
-        const size_t argument_count =
-            function.explicit_argument_count + key_argument_count;
-        auto argument_at = [&](size_t argument_index) -> const Value& {
-            return has_key && argument_index == 0
-                       ? objects.front().key
-                       : function.args[argument_index - key_argument_count];
-        };
-
         auto add_transition = [&](TransitionEventKind event_kind) {
             TransitionEvent event;
             event.kind = event_kind;
-            event.argument_count = static_cast<int>(function.explicit_argument_count);
+            event.argument_count = static_cast<int>(arguments.function.args.size());
             event.source = diagnostic_source(current_statement_start_, kind);
             ctx_.transition_events.push_back(std::move(event));
         };
@@ -1384,29 +1309,24 @@ private:
             add_transition(TransitionEventKind::GradientEnd);
         }
 
-        if ((kind == "structure.put" || kind == "structure.put0" ||
-             kind == "structure.putbetween" || kind == "background.change") &&
-            argument_count != 0) {
-            add_deferred_key(DeferredKeyKind::Structure, argument_at(0), kind);
-        } else if (kind == "repeater.begin" && argument_count > 11) {
-            for (size_t i = 11; i < argument_count; ++i) {
-                add_deferred_key(DeferredKeyKind::Structure, argument_at(i), kind);
+        if (kind == "structure.put" || kind == "structure.put0" ||
+            kind == "structure.putbetween" || kind == "background.change") {
+            add_deferred_key(DeferredKeyKind::Structure, arguments[0], kind);
+        } else if (kind == "repeater.begin" || kind == "repeater.begin0") {
+            const size_t first_key = kind == "repeater.begin" ? 11 : 5;
+            for (size_t i = first_key; i < arguments.size(); ++i) {
+                add_deferred_key(DeferredKeyKind::Structure, arguments[i], kind);
             }
-        } else if (kind == "repeater.begin0" && argument_count > 5) {
-            for (size_t i = 5; i < argument_count; ++i) {
-                add_deferred_key(DeferredKeyKind::Structure, argument_at(i), kind);
-            }
-        } else if (kind == "station.put" && argument_count != 0) {
-            add_deferred_key(DeferredKeyKind::Station, argument_at(0), kind);
-        } else if (kind == "signal.put" && argument_count != 0) {
-            add_deferred_key(DeferredKeyKind::SignalAspect, argument_at(0), kind);
-        } else if (kind == "sound.play" && argument_count != 0) {
-            add_deferred_key(DeferredKeyKind::Sound, argument_at(0), kind);
-        } else if (kind == "sound3d.put" && argument_count != 0) {
-            add_deferred_key(DeferredKeyKind::Sound3D, argument_at(0), kind);
-        } else if ((kind == "train.enable" || kind == "train.stop") &&
-                   argument_count != 0) {
-            add_deferred_key(DeferredKeyKind::Train, argument_at(0), kind);
+        } else if (kind == "station.put") {
+            add_deferred_key(DeferredKeyKind::Station, arguments[0], kind);
+        } else if (kind == "signal.put") {
+            add_deferred_key(DeferredKeyKind::SignalAspect, arguments[0], kind);
+        } else if (kind == "sound.play") {
+            add_deferred_key(DeferredKeyKind::Sound, arguments[0], kind);
+        } else if (kind == "sound3d.put") {
+            add_deferred_key(DeferredKeyKind::Sound3D, arguments[0], kind);
+        } else if (kind == "train.enable" || kind == "train.stop") {
+            add_deferred_key(DeferredKeyKind::Train, arguments[0], kind);
         }
     }
 
@@ -1414,80 +1334,71 @@ private:
         std::vector<std::string> labels;
         labels.reserve(objects.size());
         for (const auto& object : objects) labels.push_back(ascii_lower(object.label));
+        const auto& object = objects.front();
+        const StatementArguments parsed{function, object.has_key ? &object.key : nullptr, function.args};
+        const bool has_nested_key = std::any_of(objects.begin() + 1, objects.end(),
+                                               [](const auto& part) { return part.has_key; });
+        const std::string fn = ascii_lower(function.label);
         std::string statement_kind;
-        if (!validate_statement(objects, function, labels, statement_kind)) return;
+        const auto arguments = validate_statement(parsed, fn, labels, has_nested_key, statement_kind);
+        if (!arguments) return;
+        const auto& a = arguments->parameters;
         const std::string& first = labels.front();
         if (first == "curve" || first == "gradient" || first == "structure" ||
             first == "background" || first == "repeater" || first == "station" ||
             first == "signal" || first == "sound" || first == "sound3d" ||
             first == "train") {
-            record_deferred_semantics(objects, function, statement_kind);
+            record_deferred_semantics(*arguments, statement_kind);
         }
-        std::string fn = ascii_lower(function.label);
 
         if (first == "curve") {
-            dispatch_curve(fn, function.args, function.explicit_argument_count);
+            dispatch_curve(fn, a, function.args.size());
         } else if (first == "gradient") {
-            dispatch_gradient(fn, function.args, function.explicit_argument_count);
+            dispatch_gradient(fn, a, function.args.size());
         } else if (first == "legacy") {
-            dispatch_legacy(fn, function.args);
+            dispatch_legacy(fn, a);
         } else if (first == "station") {
-            std::vector<Value> args = function.args;
-            if (objects.front().has_key) args.insert(args.begin(), objects.front().key);
-            dispatch_station(fn, args, function.raw_arguments);
+            dispatch_station(fn, *arguments, function.raw_arguments);
         } else if (first == "track") {
-            if (!objects.front().has_key) throw std::runtime_error("Track key is required");
-            dispatch_track(objects.front().key, labels, fn, function.args,
-                           function.explicit_argument_count);
+            dispatch_track(*arguments->key, labels, fn, a);
         } else if (first == "speedlimit") {
-            dispatch_speedlimit(fn, function.args);
+            dispatch_speedlimit(fn, a);
         } else if (first == "section") {
-            dispatch_section(fn, function.args);
+            dispatch_section(fn, a);
         } else if (first == "signal") {
-            std::vector<Value> args = function.args;
-            if (objects.front().has_key) args.insert(args.begin(), objects.front().key);
-            dispatch_signal(fn, args, objects.front().has_key,
-                            function.raw_arguments);
+            dispatch_signal(fn, *arguments, function.raw_arguments);
         } else if (first == "structure") {
-            std::vector<Value> args = function.args;
-            if (objects.front().has_key) args.insert(args.begin(), objects.front().key);
-            dispatch_structure(fn, args, function.raw_arguments);
+            dispatch_structure(fn, *arguments, function.raw_arguments);
         } else if (first == "beacon") {
-            dispatch_beacon(fn, function.args);
+            dispatch_beacon(a);
         } else if (first == "pretrain") {
-            dispatch_pretrain(fn, function.args);
+            dispatch_pretrain(a);
         } else if (first == "sound" || first == "sound3d") {
-            dispatch_sound(fn, function.args, first == "sound3d",
-                           objects.front().has_key, objects.front().key,
-                           function.raw_arguments);
+            dispatch_sound(fn, *arguments, first == "sound3d", function.raw_arguments);
         } else if (first == "train") {
-            std::vector<Value> args = function.args;
-            if (objects.front().has_key) args.insert(args.begin(), objects.front().key);
-            dispatch_train(fn, args, objects.front().has_key);
+            dispatch_train(fn, *arguments);
         } else if (first == "rollingnoise") {
-            dispatch_rolling_noise(fn, function.args);
+            dispatch_rolling_noise(a);
         } else if (first == "flangenoise") {
-            dispatch_flange_noise(fn, function.args);
+            dispatch_flange_noise(a);
         } else if (first == "jointnoise") {
-            dispatch_joint_noise(fn, function.args);
+            dispatch_joint_noise(a);
         } else if (first == "repeater") {
-            std::vector<Value> args = function.args;
-            if (objects.front().has_key) args.insert(args.begin(), objects.front().key);
-            dispatch_repeater(fn, args);
+            dispatch_repeater(fn, *arguments->key, a);
         } else if (first == "irregularity") {
-            dispatch_irregularity(fn, function.args);
+            dispatch_irregularity(a);
         } else if (first == "background") {
-            dispatch_background(fn, function.args);
+            dispatch_background(a);
         } else if (first == "adhesion") {
-            dispatch_adhesion(fn, function.args);
+            dispatch_adhesion(a);
         } else if (first == "cabilluminance") {
-            dispatch_cab_illuminance(fn, function.args);
+            dispatch_cab_illuminance(fn, a);
         } else if (first == "fog") {
-            dispatch_fog(fn, function.args);
+            dispatch_fog(fn, a);
         } else if (first == "light") {
-            dispatch_light(fn, function.args);
+            dispatch_light(fn, a);
         } else if (first == "drawdistance") {
-            dispatch_draw_distance(fn, function.args);
+            dispatch_draw_distance(fn, a);
         }
     }
 
@@ -1560,8 +1471,10 @@ private:
         } else if (fn == "end") {
             add_edit_row("Gradient.End");
             put_own(ctx_, "gradient", Value::num(0.0));
+        } else if (fn == "interpolate") {
+            add_edit_row("Gradient.Interpolate");
+            put_own(ctx_, "gradient", arg_or_null(a), "i");
         }
-        else if (fn == "interpolate") put_own(ctx_, "gradient", arg_or_null(a), "i");
     }
 
     void dispatch_legacy(const std::string& fn, const std::vector<Value>& a) {
@@ -1598,14 +1511,15 @@ private:
 
     template <typename ParseCallback>
     void load_resource_list(const std::string& path_text,
-                            const std::string& header,
-                            double minimum_version,
+                            ResourceListLoadKind kind,
                             const std::string& statement_kind,
                             ParseCallback&& parse_callback) {
         if (path_text.empty()) return;
         try {
-            const std::filesystem::path path = join_path(ctx_.rootpath, path_text);
-            LoadedText loaded = load_header_text(ctx_, path, header, minimum_version);
+            const std::filesystem::path path = join_utf8_path(ctx_.rootpath, path_text);
+            const auto& header = resource_list_header(kind);
+            LoadedText loaded = load_header_text(path, header.prefix, header.minimum_version,
+                                                 &source_overrides_, ctx_.parse_options.collect_edit_metadata);
             parse_callback(loaded);
         } catch (const std::exception& e) {
             add_warning(current_statement_start_, statement_kind,
@@ -1621,7 +1535,7 @@ private:
         row.kind = kind;
         row.evaluated_path = path_text;
         row.raw_argument = trim_field_copy(raw_argument);
-        const std::filesystem::path joined = join_path(ctx_.rootpath, path_text);
+        const std::filesystem::path joined = join_utf8_path(ctx_.rootpath, path_text);
         std::error_code ec;
         std::filesystem::path resolved = std::filesystem::absolute(joined, ec);
         if (ec) resolved = joined;
@@ -1633,41 +1547,43 @@ private:
         ctx_.resource_list_loads.push_back(std::move(row));
     }
 
-    void dispatch_station(const std::string& fn, const std::vector<Value>& a,
+    void dispatch_station(const std::string& fn, const StatementArguments& a,
                           const std::string& raw_arguments) {
-        if (fn == "put" && !a.empty()) {
-            std::string key = key_text(a.at(0));
+        if (fn == "put") {
+            std::string key = key_text(a[0]);
             ctx_.station_position[ctx_.distance] = key;
             StationPut row;
             row.distance = ctx_.distance;
             row.station_key = Value::str(key);
-            row.door = arg_or_null(a, 1);
-            row.margin1 = arg_or_null(a, 2);
-            row.margin2 = arg_or_null(a, 3);
+            row.door = a.or_null(1);
+            row.margin1 = a.or_null(2);
+            row.margin2 = a.or_null(3);
             row.file_path = ctx_.current_file_path;
             row.order = ctx_.next_parse_order();
             row.source = diagnostic_source(current_statement_start_, "Station.Put");
             attach_active_edit_ref(ctx_, row);
             ctx_.station_puts.push_back(std::move(row));
-        } else if (fn == "load" && !a.empty()) {
+        } else {
+            const std::string list_path = as_text(a[0]);
             record_resource_list_load(ResourceListLoadKind::Station,
-                                      as_text(a.at(0)), raw_arguments,
+                                      list_path, raw_arguments,
                                       "station.load");
-            load_resource_list(as_text(a.at(0)), "BveTs Station List ", 0.04,
+            load_resource_list(list_path, ResourceListLoadKind::Station,
                                "station.load",
                                [&](const LoadedText& loaded) { parse_station_list(loaded); });
         }
     }
 
     void parse_station_list(const LoadedText& loaded) {
-        register_source_file(ctx_, loaded);
+        register_source_file_index(ctx_, loaded);
         std::vector<std::string> stack = include_stack_for_file(ctx_, loaded.path);
         for_each_loaded_body_line(loaded, [&](const std::string& line, size_t line_start,
                                               size_t line_end, int line_number) {
-            std::vector<std::string> fields = parse_comma_separated_fields(line, true);
+            auto [fields, comment] = parse_resource_list_line(line);
             if (fields.size() < 2) return;
 
             StationListEntry row;
+            row.comment = std::move(comment);
             for (size_t i = 0; i < row.fields.size() && i < fields.size(); ++i) row.fields[i] = fields[i];
             row.order = ctx_.next_parse_order();
             row.edit_ref = add_loaded_line_statement(ctx_, loaded, stack, "StationList.Row",
@@ -1690,11 +1606,12 @@ private:
             std::string trimmed = trim_field_copy(line);
             if (trimmed.empty() || trimmed[0] == '#') return;
 
-            std::vector<std::string> fields = parse_comma_separated_fields(line, true);
+            auto [fields, comment] = parse_resource_list_line(line);
             if (fields.empty()) return;
 
             StructureModel row;
             row.structure_key = fields[0];
+            row.comment = std::move(comment);
             if (fields.size() > 1) row.file_path = fields[1];
             row.source_file_index = source_file_index;
             row.edit_ref = add_loaded_line_statement(ctx_, loaded, stack, "StructureList.Row",
@@ -1704,7 +1621,7 @@ private:
     }
 
     void parse_signal_aspect_list(const LoadedText& loaded) {
-        register_source_file(ctx_, loaded);
+        register_source_file_index(ctx_, loaded);
         std::vector<std::string> stack = include_stack_for_file(ctx_, loaded.path);
         SignalAspect* current_aspect = nullptr;
         for_each_loaded_body_line(loaded, [&](const std::string& line, size_t line_start,
@@ -1712,7 +1629,7 @@ private:
             std::string trimmed = trim_field_copy(line);
             if (trimmed.empty() || trimmed[0] == '#') return;
 
-            std::vector<std::string> fields = parse_comma_separated_fields(line, true);
+            auto [fields, comment] = parse_resource_list_line(line);
             if (fields.empty()) return;
             const bool starts_glare_row = fields[0].empty();
             if (starts_glare_row && !current_aspect) return;
@@ -1720,6 +1637,7 @@ private:
             if (!starts_glare_row) {
                 SignalAspect row;
                 row.signal_aspect_key = fields[0];
+                row.comment = std::move(comment);
                 row.edit_ref = add_loaded_line_statement(ctx_, loaded, stack, "SignalList.Row",
                                                          line_start, line_end, line, fields, true);
                 ctx_.signal_aspects.push_back(std::move(row));
@@ -1735,6 +1653,7 @@ private:
                     current_aspect->structure_keys.size();
             }
             if (starts_glare_row) {
+                current_aspect->glare_comments.push_back(std::move(comment));
                 std::vector<std::string> flattened_fields;
                 flattened_fields.reserve(
                     current_aspect->structure_keys.size() + 1);
@@ -1753,24 +1672,31 @@ private:
     void parse_sound_list(const LoadedText& loaded, bool is_3d) {
         const size_t source_file_index = register_source_file_index(ctx_, loaded);
         std::vector<std::string> stack = include_stack_for_file(ctx_, loaded.path);
+        const char* row_kind = is_3d ? "Sound3DList.Row" : "SoundList.Row";
         for_each_loaded_body_line(loaded, [&](const std::string& line, size_t line_start,
-                                              size_t line_end, int) {
+                                              size_t line_end, int line_number) {
             std::string trimmed = trim_field_copy(line);
             if (trimmed.empty() || trimmed[0] == '#') return;
 
-            std::vector<std::string> fields = parse_comma_separated_fields(line, true);
+            auto [fields, comment] = parse_resource_list_line(line);
             if (fields.empty()) return;
 
             SoundListEntry row;
             row.sound_key = fields[0];
+            row.comment = std::move(comment);
             row.is_3d = is_3d;
             if (fields.size() > 1) row.file_path = fields[1];
             if (fields.size() > 2) {
-                row.buffer_count = parse_sound_buffer_count(fields[2]);
+                const auto count = parse_sound_buffer_count(fields[2]);
+                row.buffer_count = count.value;
+                if (count.kind == SoundBufferCountKind::Invalid) {
+                    ctx_.diagnostics.push_back({loaded.normalized_path, line_number, 1, row_kind,
+                        "bufferCount must be a positive integer. Preview uses 1."});
+                }
             }
             row.source_file_index = source_file_index;
             row.edit_ref = add_loaded_line_statement(ctx_, loaded, stack,
-                                                     is_3d ? "Sound3DList.Row" : "SoundList.Row",
+                                                     row_kind,
                                                      line_start, line_end, line, fields, true);
             ctx_.sound_list.push_back(std::move(row));
         });
@@ -1784,8 +1710,9 @@ private:
         std::string path_key = path_to_utf8(abs);
         if (!ctx_.parsed_other_train_files.insert(path_key).second) return;
 
-        LoadedText loaded = load_header_text(ctx_, abs, "BveTs Train ", 0.0);
-        register_source_file(ctx_, loaded);
+        LoadedText loaded = load_header_text(abs, "BveTs Train ", 0.0, &source_overrides_,
+                                             ctx_.parse_options.collect_edit_metadata);
+        register_source_file_index(ctx_, loaded);
         std::vector<std::string> stack = include_stack_for_file(ctx_, loaded.path);
         std::string section;
         for_each_loaded_body_line(loaded, [&](const std::string& line, size_t line_start,
@@ -1820,91 +1747,51 @@ private:
     }
 
     void dispatch_track(const Value& track_key, const std::vector<std::string>& labels,
-                        const std::string& fn, const std::vector<Value>& a,
-                        size_t explicit_argument_count) {
-        auto add_change = [&](const std::string& method) {
-            OtherTrackChange row;
-            row.distance = ctx_.distance;
-            row.track_key = track_key;
-            row.method = method;
-            row.parameters.assign(
-                a.begin(), a.begin() + static_cast<std::ptrdiff_t>(
-                    std::min(explicit_argument_count, a.size())));
-            row.file_path = ctx_.current_file_path;
-            row.order = ctx_.next_parse_order();
-            attach_active_edit_ref(ctx_, row);
-            ctx_.other_track_changes.push_back(std::move(row));
-        };
-        if (labels.size() == 1 && fn == "position") {
-            add_change("Track.Position");
-            track_position(track_key, a);
-            return;
-        }
-        if (labels.size() == 1 && fn == "cant") {
-            add_change("Track.Cant");
-            put_other(ctx_, track_key, "cant", arg_or_null(a), "i");
-            return;
-        }
-        if (labels.size() == 1 && fn == "gauge") {
-            add_change("Track.Gauge");
-            put_other(ctx_, track_key, "gauge", arg_or_null(a));
-            return;
-        }
-        if (labels.size() >= 2 && (labels[1] == "x" || labels[1] == "y") && fn == "interpolate") {
-            add_change(labels[1] == "x" ? "Track.X.Interpolate" : "Track.Y.Interpolate");
-            setposition_interpolate(track_key, labels[1], a);
-            return;
-        }
-        if (labels.size() >= 2 && labels[1] == "cant") {
-            const std::string suffix =
+                        const std::string& fn, const std::vector<Value>& a) {
+        OtherTrackChange row;
+        row.distance = ctx_.distance;
+        row.track_key = track_key;
+        if (labels.size() == 1) {
+            row.method = fn == "position" ? "Track.Position" :
+                         fn == "cant" ? "Track.Cant" : "Track.Gauge";
+        } else if (labels[1] == "x" || labels[1] == "y") {
+            row.method = labels[1] == "x" ? "Track.X.Interpolate" : "Track.Y.Interpolate";
+        } else {
+            const char* suffix =
                 fn == "setgauge" ? "SetGauge" :
                 fn == "setcenter" ? "SetCenter" :
                 fn == "setfunction" ? "SetFunction" :
                 fn == "begintransition" ? "BeginTransition" :
                 fn == "begin" ? "Begin" :
                 fn == "end" ? "End" : "Interpolate";
-            add_change("Track.Cant." + suffix);
-            if (fn == "setgauge") put_other(ctx_, track_key, "gauge", arg_or_null(a));
-            else if (fn == "setcenter") put_other(ctx_, track_key, "center", arg_or_null(a));
-            else if (fn == "setfunction") put_other(ctx_, track_key, "interpolate_func", Value::str(as_number(arg_or_null(a)) == 0.0 ? "sin" : "line"));
-            else if (fn == "begintransition") put_other(ctx_, track_key, "cant", Value::null(), "bt");
-            else if (fn == "begin") put_other(ctx_, track_key, "cant", arg_or_null(a), "i");
-            else if (fn == "end") put_other(ctx_, track_key, "cant", Value::num(0.0), "i");
-            else if (fn == "interpolate") put_other(ctx_, track_key, "cant", arg_or_null(a), "i");
+            row.method = std::string("Track.Cant.") + suffix;
         }
-    }
+        row.parameters = a;
+        row.file_path = ctx_.current_file_path;
+        row.order = ctx_.next_parse_order();
+        attach_active_edit_ref(ctx_, row);
 
-    void setposition_interpolate(const Value& track_key, const std::string& dim, const std::vector<Value>& a) {
-        if (a.empty()) {
-            put_other(ctx_, track_key, dim + ".position", Value::null());
-            put_other(ctx_, track_key, dim + ".radius", Value::null());
-        } else if (a.size() == 1) {
-            put_other(ctx_, track_key, dim + ".position", a.at(0));
-            put_other(ctx_, track_key, dim + ".radius", Value::null());
-        } else {
-            put_other(ctx_, track_key, dim + ".position", a.at(0));
-            put_other(ctx_, track_key, dim + ".radius", a.at(1));
+        other_track_geometry::Arguments arguments;
+        for (size_t i = 0; i < a.size(); ++i) {
+            if (!a[i].is_null()) arguments[i] = a[i].number;
         }
-    }
-
-    void track_position(const Value& track_key, const std::vector<Value>& a) {
-        if (a.size() == 2) {
-            setposition_interpolate(track_key, "x", {a[0].is_null() ? Value::num(0.0) : a[0], Value::num(0.0)});
-            setposition_interpolate(track_key, "y", {a[1].is_null() ? Value::num(0.0) : a[1], Value::num(0.0)});
-        } else if (a.size() == 3) {
-            setposition_interpolate(track_key, "x", {a[0].is_null() ? Value::num(0.0) : a[0], a[2].is_null() ? Value::num(0.0) : a[2]});
-            setposition_interpolate(track_key, "y", {a[1].is_null() ? Value::num(0.0) : a[1], Value::num(0.0)});
-        } else if (a.size() >= 4) {
-            setposition_interpolate(track_key, "x", {a[0].is_null() ? Value::num(0.0) : a[0], a[2].is_null() ? Value::num(0.0) : a[2]});
-            setposition_interpolate(track_key, "y", {a[1].is_null() ? Value::num(0.0) : a[1], a[3].is_null() ? Value::num(0.0) : a[3]});
+        for (const auto& event : other_track_geometry::statement_events(
+                 row.method, arguments, row.distance)) {
+            const auto number = event.value.number;
+            Value value = number ? Value::num(*number) : Value::null();
+            if (event.key == "interpolate_func") {
+                value = Value::str(*number == 0.0 ? "sin" : "line");
+            }
+            put_other(ctx_, track_key, std::string(event.key), value, std::string(event.flag));
         }
+        ctx_.other_track_changes.push_back(std::move(row));
     }
 
     void dispatch_speedlimit(const std::string& fn, const std::vector<Value>& a) {
         if (fn == "begin") {
             SpeedLimitEvent row;
             row.distance = ctx_.distance;
-            row.speed = a.empty() ? Value::num(0.0) : a[0];
+            row.speed = a[0];
             row.file_path = ctx_.current_file_path;
             row.order = ctx_.next_parse_order();
             attach_active_edit_ref(ctx_, row);
@@ -1942,35 +1829,34 @@ private:
         }
     }
 
-    void dispatch_signal(const std::string& fn, const std::vector<Value>& a,
-                         bool has_signal_key,
+    void dispatch_signal(const std::string& fn, const StatementArguments& a,
                          const std::string& raw_arguments) {
-        if (fn == "load" && !has_signal_key && !a.empty()) {
-            std::string list_path_text = as_text(a.at(0));
+        if (fn == "load") {
+            std::string list_path_text = as_text(a[0]);
             record_resource_list_load(ResourceListLoadKind::Signal,
                                       list_path_text, raw_arguments,
                                       "signal.load");
-            load_resource_list(list_path_text, "BveTs Signal Aspects List ", 2.0,
+            load_resource_list(list_path_text, ResourceListLoadKind::Signal,
                                "signal.load",
                                [&](const LoadedText& loaded) { parse_signal_aspect_list(loaded); });
-        } else if (fn == "speedlimit" && !has_signal_key) {
+        } else if (fn == "speedlimit") {
             SectionSpeedLimit row;
             row.distance = ctx_.distance;
             row.method = "Signal.SpeedLimit";
-            row.speeds = a;
+            row.speeds = a.parameters;
             row.file_path = ctx_.current_file_path;
             row.order = ctx_.next_parse_order();
             attach_active_edit_ref(ctx_, row);
             ctx_.section_speed_limits.push_back(std::move(row));
-        } else if (fn == "put" && has_signal_key && a.size() >= 4) {
+        } else {
             SignalPut row;
             row.distance = ctx_.distance;
             row.signal_aspect_key = a[0];
             row.section = a[1];
             row.track_key = a[2];
             row.x = as_number(a[3]);
-            row.y = a.size() > 4 ? as_number(a[4]) : 0.0;
-            if (a.size() >= 11) {
+            row.y = as_number(a[4]);
+            if (a.size() == 11) {
                 row.z = as_number(a[5]);
                 row.rx = as_number(a[6]);
                 row.ry = as_number(a[7]);
@@ -1985,8 +1871,7 @@ private:
         }
     }
 
-    void dispatch_beacon(const std::string& fn, const std::vector<Value>& a) {
-        if (fn != "put" || a.size() < 3) return;
+    void dispatch_beacon(const std::vector<Value>& a) {
         BeaconPut row;
         row.distance = ctx_.distance;
         row.type = a[0];
@@ -1998,8 +1883,7 @@ private:
         ctx_.beacons.push_back(std::move(row));
     }
 
-    void dispatch_pretrain(const std::string& fn, const std::vector<Value>& a) {
-        if (fn != "pass" || a.empty()) return;
+    void dispatch_pretrain(const std::vector<Value>& a) {
         PreTrainPass row;
         row.distance = ctx_.distance;
         row.pass_time = a[0];
@@ -2009,13 +1893,13 @@ private:
         ctx_.pretrains.push_back(std::move(row));
     }
 
-    void dispatch_structure(const std::string& fn, const std::vector<Value>& a,
+    void dispatch_structure(const std::string& fn, const StatementArguments& a,
                             const std::string& raw_arguments) {
         if (fn == "load") {
             StructureLoad row;
             row.distance = ctx_.distance;
             row.method = "Load";
-            row.load_file_path = a.empty() ? Value::str("") : a[0];
+            row.load_file_path = a[0];
             row.file_path = ctx_.current_file_path;
             row.order = ctx_.next_parse_order();
             attach_active_noneditable_ref(ctx_, row);
@@ -2024,10 +1908,10 @@ private:
             record_resource_list_load(ResourceListLoadKind::Structure,
                                       list_path_text, raw_arguments,
                                       "structure.load");
-            load_resource_list(list_path_text, "BveTs Structure List ", 1.0,
+            load_resource_list(list_path_text, ResourceListLoadKind::Structure,
                                "structure.load",
                                [&](const LoadedText& loaded) { parse_structure_list(loaded); });
-        } else if (fn == "put" && a.size() >= 10) {
+        } else if (fn == "put") {
             StructurePut row;
             row.distance = ctx_.distance;
             row.method = "Put";
@@ -2040,7 +1924,7 @@ private:
             row.order = ctx_.next_parse_order();
             attach_active_edit_ref(ctx_, row);
             ctx_.structure_puts.push_back(row);
-        } else if (fn == "put0" && a.size() >= 4) {
+        } else if (fn == "put0") {
             StructurePut row;
             row.distance = ctx_.distance;
             row.method = "Put0";
@@ -2051,14 +1935,14 @@ private:
             row.order = ctx_.next_parse_order();
             attach_active_edit_ref(ctx_, row);
             ctx_.structure_puts.push_back(row);
-        } else if (fn == "putbetween" && a.size() >= 3) {
+        } else {
             StructurePut row;
             row.distance = ctx_.distance;
             row.method = "PutBetween";
             row.structure_key = a[0];
             row.track_key1 = a[1];
             row.track_key2 = a[2];
-            row.flag = a.size() > 3 ? as_number(a[3]) : 0.0;
+            row.flag = as_number(a.or_null(3));
             row.file_path = ctx_.current_file_path;
             row.order = ctx_.next_parse_order();
             attach_active_edit_ref(ctx_, row);
@@ -2066,33 +1950,32 @@ private:
         }
     }
 
-    void dispatch_sound(const std::string& fn, const std::vector<Value>& a,
-                        bool is_3d, bool has_key, const Value& sound_key,
-                        const std::string& raw_arguments) {
-        if (fn == "load" && !has_key && !a.empty()) {
-            std::string list_path_text = as_text(a.at(0));
+    void dispatch_sound(const std::string& fn, const StatementArguments& a,
+                        bool is_3d, const std::string& raw_arguments) {
+        if (fn == "load") {
+            std::string list_path_text = as_text(a[0]);
             record_resource_list_load(
                 is_3d ? ResourceListLoadKind::Sound3D : ResourceListLoadKind::Sound,
                 list_path_text, raw_arguments,
                 is_3d ? "sound3d.load" : "sound.load");
             load_resource_list(
-                list_path_text, "BveTs Sound List ", 2.0,
+                list_path_text, is_3d ? ResourceListLoadKind::Sound3D : ResourceListLoadKind::Sound,
                 is_3d ? "sound3d.load" : "sound.load",
                 [&](const LoadedText& loaded) { parse_sound_list(loaded, is_3d); });
-        } else if (!is_3d && fn == "play" && has_key) {
+        } else if (fn == "play") {
             MapSoundPlay row;
             row.distance = ctx_.distance;
-            row.sound_key = sound_key;
+            row.sound_key = a[0];
             row.file_path = ctx_.current_file_path;
             row.order = ctx_.next_parse_order();
             attach_active_edit_ref(ctx_, row);
             ctx_.map_sounds.push_back(std::move(row));
-        } else if (is_3d && fn == "put" && has_key && a.size() >= 2) {
+        } else {
             MapSound3DPut row;
             row.distance = ctx_.distance;
-            row.sound_key = sound_key;
-            row.x = as_number(a[0]);
-            row.y = as_number(a[1]);
+            row.sound_key = a[0];
+            row.x = as_number(a[1]);
+            row.y = as_number(a[2]);
             row.file_path = ctx_.current_file_path;
             row.order = ctx_.next_parse_order();
             attach_active_edit_ref(ctx_, row);
@@ -2118,7 +2001,7 @@ private:
 
         std::string path_text = as_text(file_path);
         if (!path_text.empty()) {
-            std::filesystem::path path = join_path(ctx_.rootpath, path_text);
+            std::filesystem::path path = join_utf8_path(ctx_.rootpath, path_text);
             std::error_code ec;
             std::filesystem::path abs = std::filesystem::absolute(path, ec);
             if (!ec) path = abs;
@@ -2135,12 +2018,12 @@ private:
         ctx_.other_trains.push_back(std::move(row));
     }
 
-    void dispatch_train(const std::string& fn, const std::vector<Value>& a, bool has_train_key) {
-        if (fn == "add" && !has_train_key && a.size() >= 4) {
+    void dispatch_train(const std::string& fn, const StatementArguments& a) {
+        if (fn == "add") {
             add_other_train_definition("Add", a[0], a[1], a[2], a[3]);
-        } else if (fn == "load" && has_train_key && a.size() >= 4) {
+        } else if (fn == "load") {
             add_other_train_definition("Load", a[0], a[1], a[2], a[3]);
-        } else if (fn == "enable" && has_train_key && a.size() >= 2) {
+        } else if (fn == "enable") {
             OtherTrainEnable row;
             row.distance = ctx_.distance;
             row.train_key = a[0];
@@ -2148,9 +2031,9 @@ private:
             row.file_path = ctx_.current_file_path;
             row.order = ctx_.next_parse_order();
             row.source = diagnostic_source(current_statement_start_, "train.enable");
-            attach_active_noneditable_ref(ctx_, row);
+            attach_active_edit_ref(ctx_, row);
             ctx_.other_train_enables.push_back(std::move(row));
-        } else if (fn == "stop" && has_train_key && a.size() >= 5) {
+        } else {
             OtherTrainStop row;
             row.distance = ctx_.distance;
             row.train_key = a[0];
@@ -2160,13 +2043,12 @@ private:
             row.speed = a[4];
             row.file_path = ctx_.current_file_path;
             row.order = ctx_.next_parse_order();
-            attach_active_noneditable_ref(ctx_, row);
+            attach_active_edit_ref(ctx_, row);
             ctx_.other_train_stops.push_back(std::move(row));
         }
     }
 
-    void dispatch_rolling_noise(const std::string& fn, const std::vector<Value>& a) {
-        if (fn != "change" || a.empty()) return;
+    void dispatch_rolling_noise(const std::vector<Value>& a) {
         RollingNoiseChange row;
         row.distance = ctx_.distance;
         row.index = a[0];
@@ -2176,8 +2058,7 @@ private:
         ctx_.rolling_noises.push_back(std::move(row));
     }
 
-    void dispatch_flange_noise(const std::string& fn, const std::vector<Value>& a) {
-        if (fn != "change" || a.empty()) return;
+    void dispatch_flange_noise(const std::vector<Value>& a) {
         FlangeNoiseChange row;
         row.distance = ctx_.distance;
         row.index = a[0];
@@ -2187,8 +2068,7 @@ private:
         ctx_.flange_noises.push_back(std::move(row));
     }
 
-    void dispatch_joint_noise(const std::string& fn, const std::vector<Value>& a) {
-        if (fn != "play" || a.empty()) return;
+    void dispatch_joint_noise(const std::vector<Value>& a) {
         JointNoisePlay row;
         row.distance = ctx_.distance;
         row.index = a[0];
@@ -2198,46 +2078,35 @@ private:
         ctx_.joint_noises.push_back(std::move(row));
     }
 
-    void dispatch_repeater(const std::string& fn, const std::vector<Value>& a) {
-        if (fn == "begin" && a.size() >= 11) {
-            RepeaterEvent row;
-            row.distance = ctx_.distance;
-            row.method = "Begin";
-            row.repeater_key = a[0]; row.track_key = a[1];
-            row.x = as_number(a[2]); row.y = as_number(a[3]); row.z = as_number(a[4]);
-            row.rx = as_number(a[5]); row.ry = as_number(a[6]); row.rz = as_number(a[7]);
-            row.tilt = as_number(a[8]); row.span = as_number(a[9]); row.interval = as_number(a[10]);
-            row.structure_keys.assign(a.begin() + 11, a.end());
-            row.file_path = ctx_.current_file_path;
-            row.order = ctx_.next_parse_order();
-            attach_active_edit_ref(ctx_, row);
-            ctx_.repeaters.push_back(row);
-        } else if (fn == "begin0" && a.size() >= 5) {
-            RepeaterEvent row;
-            row.distance = ctx_.distance;
-            row.method = "Begin0";
-            row.repeater_key = a[0]; row.track_key = a[1];
-            row.tilt = as_number(a[2]); row.span = as_number(a[3]); row.interval = as_number(a[4]);
-            row.structure_keys.assign(a.begin() + 5, a.end());
-            row.file_path = ctx_.current_file_path;
-            row.order = ctx_.next_parse_order();
-            attach_active_edit_ref(ctx_, row);
-            ctx_.repeaters.push_back(row);
-        } else if (fn == "end" && !a.empty()) {
-            RepeaterEvent row;
-            row.distance = ctx_.distance;
+    void dispatch_repeater(const std::string& fn, const Value& key,
+                           const std::vector<Value>& a) {
+        RepeaterEvent row;
+        row.distance = ctx_.distance;
+        row.repeater_key = key;
+        if (fn == "end") {
             row.method = "End";
-            row.repeater_key = a[0];
             row.track_key = Value::str("");
-            row.file_path = ctx_.current_file_path;
-            row.order = ctx_.next_parse_order();
-            attach_active_edit_ref(ctx_, row);
-            ctx_.repeaters.push_back(row);
+        } else {
+            const bool full = fn == "begin";
+            row.method = full ? "Begin" : "Begin0";
+            row.track_key = a[0];
+            if (full) {
+                row.x = as_number(a[1]); row.y = as_number(a[2]); row.z = as_number(a[3]);
+                row.rx = as_number(a[4]); row.ry = as_number(a[5]); row.rz = as_number(a[6]);
+            }
+            const size_t first_common = full ? 7 : 1;
+            row.tilt = as_number(a[first_common]);
+            row.span = as_number(a[first_common + 1]);
+            row.interval = as_number(a[first_common + 2]);
+            row.structure_keys.assign(a.begin() + first_common + 3, a.end());
         }
+        row.file_path = ctx_.current_file_path;
+        row.order = ctx_.next_parse_order();
+        attach_active_edit_ref(ctx_, row);
+        ctx_.repeaters.push_back(std::move(row));
     }
 
-    void dispatch_irregularity(const std::string& fn, const std::vector<Value>& a) {
-        if (fn != "change" || a.size() < 6) return;
+    void dispatch_irregularity(const std::vector<Value>& a) {
         IrregularityChange row;
         row.distance = ctx_.distance;
         row.x = as_number(a[0]);
@@ -2252,8 +2121,8 @@ private:
         ctx_.irregularities.push_back(row);
     }
 
-    void dispatch_background(const std::string& fn, const std::vector<Value>& a) {
-        if (fn != "change" || a.empty() || a[0].is_null()) return;
+    void dispatch_background(const std::vector<Value>& a) {
+        if (a[0].is_null()) return;
         BackgroundChange row;
         row.distance = ctx_.distance;
         row.structure_key = a[0];
@@ -2263,12 +2132,11 @@ private:
         ctx_.backgrounds.push_back(std::move(row));
     }
 
-    void dispatch_adhesion(const std::string& fn, const std::vector<Value>& a) {
-        if (fn != "change" || a.empty()) return;
+    void dispatch_adhesion(const std::vector<Value>& a) {
         AdhesionChange row;
         row.distance = ctx_.distance;
         row.a = a[0];
-        if (a.size() >= 3) {
+        if (a.size() == 3) {
             row.b = a[1];
             row.c = a[2];
         }
@@ -2580,45 +2448,18 @@ void append_station_sound_load_order_diagnostic(
 }
 
 void append_transition_diagnostics(MapContext& ctx) {
-    bool curve_transition_pending = false;
-    bool gradient_transition_pending = false;
-    for (const TransitionEvent& event : ctx.transition_events) {
-        auto warn = [&](const char* method) {
-            MapDiagnostic diagnostic = event.source;
-            diagnostic.message =
-                std::string("'BeginTransition' is required before '") + method + "'.";
-            ctx.diagnostics.push_back(std::move(diagnostic));
-        };
-        switch (event.kind) {
-        case TransitionEventKind::CurveBeginTransition:
-            curve_transition_pending = true;
-            break;
-        case TransitionEventKind::CurveBegin:
-            if (event.argument_count == 2) {
-                if (!curve_transition_pending) warn("Begin");
-                curve_transition_pending = false;
-            }
-            break;
-        case TransitionEventKind::CurveBeginCircular:
-            if (!curve_transition_pending) warn("Begin");
-            curve_transition_pending = false;
-            break;
-        case TransitionEventKind::CurveEnd:
-            if (!curve_transition_pending) warn("End");
-            curve_transition_pending = false;
-            break;
-        case TransitionEventKind::GradientBeginTransition:
-            gradient_transition_pending = true;
-            break;
-        case TransitionEventKind::GradientBegin:
-            if (!gradient_transition_pending) warn("Begin");
-            gradient_transition_pending = false;
-            break;
-        case TransitionEventKind::GradientEnd:
-            if (!gradient_transition_pending) warn("End");
-            gradient_transition_pending = false;
-            break;
-        }
+    using own_track_transition_linkage::PairingState;
+    PairingState state;
+    for (size_t index = 0; index < ctx.transition_events.size(); ++index) {
+        const TransitionEvent& event = ctx.transition_events[index];
+        const auto step = state.advance({index, 0, event.argument_count, event.kind});
+        if (step.action != PairingState::Action::Consume || step.previous) continue;
+        const bool end = event.kind == TransitionEventKind::CurveEnd ||
+                         event.kind == TransitionEventKind::GradientEnd;
+        MapDiagnostic diagnostic = event.source;
+        diagnostic.message = end ? "'BeginTransition' is required before 'End'."
+                                 : "'BeginTransition' is required before 'Begin'.";
+        ctx.diagnostics.push_back(std::move(diagnostic));
     }
 }
 
@@ -2658,23 +2499,21 @@ void append_deferred_key_diagnostics(MapContext& ctx) {
     }
 }
 
-void emit_diagnostics(MapContext& ctx) {
-    auto source_order = [&](const MapDiagnostic& diagnostic) {
+void emit_diagnostics(const MapContext& ctx) {
+    std::vector<std::pair<size_t, const MapDiagnostic*>> ordered;
+    ordered.reserve(ctx.diagnostics.size());
+    for (const MapDiagnostic& diagnostic : ctx.diagnostics) {
         const auto it =
             ctx.source_file_indices.find(normalized_source_key(diagnostic.file_path));
-        return it == ctx.source_file_indices.end() ? k_no_source_ref : it->second;
-    };
-    std::stable_sort(
-        ctx.diagnostics.begin(), ctx.diagnostics.end(),
-        [&](const MapDiagnostic& left, const MapDiagnostic& right) {
-            const size_t left_source = source_order(left);
-            const size_t right_source = source_order(right);
-            if (left_source != right_source) return left_source < right_source;
-            if (left.line != right.line) return left.line < right.line;
-            return left.column < right.column;
-        });
-    for (const MapDiagnostic& diagnostic : ctx.diagnostics) {
-        KME_MAPLOADER_LOG_WARN(format_diagnostic(diagnostic));
+        ordered.emplace_back(
+            it == ctx.source_file_indices.end() ? k_no_source_ref : it->second, &diagnostic);
+    }
+    std::stable_sort(ordered.begin(), ordered.end(), [](const auto& left, const auto& right) {
+        return std::tie(left.first, left.second->line, left.second->column) <
+            std::tie(right.first, right.second->line, right.second->column);
+    });
+    for (const auto& entry : ordered) {
+        KME_MAPLOADER_LOG_WARN(format_diagnostic(*entry.second));
     }
 }
 
@@ -2692,13 +2531,13 @@ std::unique_ptr<MapContext> parse_map_context(std::filesystem::path map_path,
         options.has_random_seed = true;
     }
     auto ctx = std::make_unique<MapContext>();
-    kme::timing::MapTiming::Stage edit_timing("parse.setup");
+    kme::timing::MapTiming::Stage edit_timing(kme::timing::MapStage::ParseSetup);
     ctx->source_overrides = std::move(overrides);
     ctx->parse_options = options;
     ActiveTimingScope active(ctx->timing);
     KME_MAPLOADER_LOG_INFO("loading map " + path_to_utf8(map_path));
     LoadedText loaded = load_header_text(*ctx, map_path, "BveTs Map ", 2.0);
-    register_source_file(*ctx, loaded);
+    register_source_file_index(*ctx, loaded);
     ctx->rootpath = loaded.root;
     ctx->rootpath_utf8 = path_to_utf8(loaded.root);
     ctx->entry_file_path = loaded.normalized_path;
@@ -2707,10 +2546,10 @@ std::unique_ptr<MapContext> parse_map_context(std::filesystem::path map_path,
     ctx->file_structure.push_back({k_no_source_ref, {}, ctx->entry_file_path});
 
     KME_MAPLOADER_LOG_INFO("parsing syntax tree");
-    edit_timing.next("parse.syntax_diagnostics");
+    edit_timing.next(kme::timing::MapStage::ParseSyntaxDiagnostics);
     try {
         ScopedTimer timer(&ctx->timing.parse_seconds);
-        Parser parser(*ctx, std::move(loaded));
+        Parser parser(*ctx, std::move(loaded), ctx->source_overrides);
         parser.parse();
         {
             std::unordered_map<std::string, size_t> physical_messages;
@@ -2743,12 +2582,12 @@ std::unique_ptr<MapContext> parse_map_context(std::filesystem::path map_path,
     emit_diagnostics(*ctx);
 
     KME_MAPLOADER_LOG_INFO("sorting parsed IR");
-    edit_timing.next("parse.relocate");
+    edit_timing.next(kme::timing::MapStage::ParseRelocate);
     {
         ScopedTimer timer(&ctx->timing.relocate_seconds);
         relocate(*ctx);
     }
-    edit_timing.next("parse.geometry");
+    edit_timing.next(kme::timing::MapStage::ParseGeometry);
     generate_geometry(*ctx, unit_distance, has_arbitrary_distribution,
                       arbitrary_distribution[0], arbitrary_distribution[1],
                       arbitrary_distribution[2]);

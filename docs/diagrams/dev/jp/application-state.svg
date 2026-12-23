@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="ja" viewBox="0 0 960 570" width="960" height="570" role="img" aria-labelledby="title desc">
+<title id="title">App によるバックグラウンド処理とメインスレッドの連携</title>
+<desc id="desc">バックグラウンドで読み込みと編集の結果を準備し、App が有効な結果を反映して新しい下書きをキューに送ります。</desc>
+<rect x="1" y="1" width="958" height="568" rx="18" fill="#FAFCFF" stroke="#CAD6E5" stroke-width="1.5"/>
+<rect x="27" y="21" width="52" height="34" rx="8" fill="#152B46" stroke="none" stroke-width="1.5"/>
+<text x="53" y="45" text-anchor="middle" fill="white" font-family="Arial, sans-serif" font-size="21" font-weight="700">05</text>
+<text x="95" y="47" text-anchor="start" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="26" font-weight="700">App によるバックグラウンド処理とメインスレッドの連携</text>
+<path d="M28 73H932" fill="none" stroke="#D6DFEA" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="29" y="96" width="825" height="150" rx="15" fill="#FFFFFF" stroke="#80C9BB" stroke-width="1.5"/>
+<text x="46" y="124" text-anchor="start" fill="#006C61" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="700">バックグラウンドスレッド</text>
+<rect x="49" y="144" width="370" height="80" rx="12" fill="#E2F6F0" stroke="#80C9BB" stroke-width="1.5"/>
+<g transform="translate(64 156)">
+<path d="M5 2H17L23 8V26H5Z M17 2V8H23M9 13H18M9 18H18M9 22H15" fill="none" stroke="#006C61" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="102" y="177" text-anchor="start" fill="#006C61" font-family="Arial, sans-serif" font-size="20" font-weight="700">map_load_pipeline.cpp</text>
+<text x="234" y="206" text-anchor="middle" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="16" font-weight="400">マップを読み込み、スナップショットをコピー</text>
+<rect x="464" y="144" width="370" height="80" rx="12" fill="#FFF1DE" stroke="#E9B677" stroke-width="1.5"/>
+<g transform="translate(479 156)">
+<path d="M4 19L19 4L24 9L9 24L3 25Z M15 8L20 13M4 19L9 24M15 24H25" fill="none" stroke="#984308" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="517" y="177" text-anchor="start" fill="#984308" font-family="Arial, sans-serif" font-size="20" font-weight="700">edit_ledger.cpp</text>
+<text x="649" y="206" text-anchor="middle" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="400">独立した編集候補を準備</text>
+<rect x="29" y="308" width="825" height="235" rx="15" fill="#FFFFFF" stroke="#9BBFEA" stroke-width="1.5"/>
+<text x="46" y="336" text-anchor="start" fill="#1757AA" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="700">メインスレッド   /   App</text>
+<path d="M234 246 L234 300" fill="none" stroke="#006C61" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M234 308l6 -12l-12 0Z" fill="#006C61"/>
+<path d="M649 246 L649 300" fill="none" stroke="#984308" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M649 308l6 -12l-12 0Z" fill="#984308"/>
+<text x="316" y="283" text-anchor="middle" fill="#006C61" font-family="Arial, sans-serif" font-size="17" font-weight="700">LoadResult</text>
+<text x="548" y="283" text-anchor="middle" fill="#984308" font-family="Arial, sans-serif" font-size="17" font-weight="700">PreparedMapEdit</text>
+<rect x="49" y="371" width="240" height="106" rx="12" fill="#EAF3FF" stroke="#9BBFEA" stroke-width="1.5"/>
+<g transform="translate(64 383)">
+<path d="M2 9L14 3L26 9L14 15Z M2 14L14 20L26 14M2 19L14 25L26 19" fill="none" stroke="#1757AA" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="102" y="404" text-anchor="start" fill="#1757AA" font-family="Arial, sans-serif" font-size="20" font-weight="700">MapModel</text>
+<text x="169" y="433" text-anchor="middle" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="400">有効な結果を反映</text>
+<text x="169" y="459" text-anchor="middle" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="400">関連データを更新</text>
+<rect x="331" y="371" width="220" height="106" rx="12" fill="#EAF3FF" stroke="#9BBFEA" stroke-width="1.5"/>
+<g transform="translate(346 383)">
+<path d="M2 4H26V24H2Z M2 10H26M6 7H7M11 7H12M10 10V24" fill="none" stroke="#1757AA" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="384" y="404" text-anchor="start" fill="#1757AA" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="20" font-weight="700">ビュー</text>
+<text x="441" y="433" text-anchor="middle" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="400">テーブル・2D・3D</text>
+<text x="441" y="459" text-anchor="middle" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="400">ユーザー入力</text>
+<rect x="594" y="371" width="240" height="106" rx="12" fill="#FFF1DE" stroke="#E9B677" stroke-width="1.5"/>
+<g transform="translate(609 383)">
+<path d="M4 19L19 4L24 9L9 24L3 25Z M15 8L20 13M4 19L9 24M15 24H25" fill="none" stroke="#984308" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="647" y="404" text-anchor="start" fill="#984308" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="20" font-weight="700">下書き</text>
+<text x="714" y="433" text-anchor="middle" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="400">インスペクター・リスト</text>
+<text x="714" y="459" text-anchor="middle" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="400">編集をキューに追加</text>
+<path d="M289 424 L323 424" fill="none" stroke="#1757AA" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M331 424l-12 -6l0 12Z" fill="#1757AA"/>
+<path d="M551 424 L586 424" fill="none" stroke="#984308" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M594 424l-12 -6l0 12Z" fill="#984308"/>
+<path d="M834 424 L908 424 L908 184 L842 184" fill="none" stroke="#984308" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 6"/>
+<path d="M834 184l12 6l0 -12Z" fill="#984308"/>
+<text x="440" y="518" text-anchor="middle" fill="#1757AA" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="17" font-weight="700">map_edit_queue.cpp   /   編集の反映前にドキュメントの世代と作業コピーのリビジョンを照合</text>
+</svg>

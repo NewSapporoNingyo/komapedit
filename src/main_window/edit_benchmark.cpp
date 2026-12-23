@@ -37,11 +37,6 @@ bool benchmark_contains(const fs::path& root, const fs::path& path) {
 void require_benchmark(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
 }
-struct BenchmarkHandleGuard {
-    void*& handle;
-    ~BenchmarkHandleGuard() { if (handle) kv_free(handle); }
-};
-
 // Independent regular-file copies preserve every relative reference, including
 // model textures. Never create links to the protected originals.
 class BenchmarkCopy {
@@ -83,12 +78,8 @@ private:
 
 int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& options) {
     std::ofstream file;
-    std::ostream* out = &std::cout;
-    if (!options.output_path.empty()) {
-        file.open(benchmark_path(options.output_path), std::ios::binary | std::ios::trunc);
-        if (!file) return 1;
-        out = &file;
-    }
+    std::ostream* out = open_headless_output(file, options.output_path, HeadlessOutputMode::QuietBinary);
+    if (!out) return 1;
     *out << "command=debug-headless-edit-bench build=Debug scene=" << (options.scene ? "on" : "off")
          << " repeat=" << options.repeat << " unit_distance=" << options.unit_distance
          << " window_back_m=100 window_forward_m=1200 canvas=1260x680\n"
@@ -104,26 +95,20 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
     fs::path copy_root_used;
     try {
         require_benchmark(SUCCEEDED(apartment) || apartment == RPC_E_CHANGED_MODE, "COM initialization failed");
-        if (options.scene) {
+        if (options.scene || options.ui_frames) {
             D3D_FEATURE_LEVEL level{};
             require_benchmark(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &device, &level, &context)),
                 "hardware Direct3D device creation failed");
         }
-        ImGui::CreateContext();
-        ImPlot::CreateContext();
-        ImGuiIO& io = ImGui::GetIO();
-        io.IniFilename = nullptr;
-        io.DisplaySize = ImVec2(1280, 720);
-        io.DeltaTime = 1.0f / 60.0f;
-        io.Fonts->AddFontDefault();
-        io.Fonts->Build();
+        HeadlessGuiContext gui;
+        if (options.ui_frames) ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_DockingEnable;
 
         LoadResult initial = load_map_worker(options.path, options.unit_distance,
             false, 0, 0, options.unit_distance, LoadModelOptions{true});
-        BenchmarkHandleGuard initial_guard{initial.handle};
         require_benchmark(initial.ok, "input load failed: " + initial.error);
-        fs::path source_root = benchmark_path(options.path).parent_path().lexically_normal();
+        const fs::path input_map = benchmark_path(initial.model.file_structure.front().absolute_path);
+        fs::path source_root = input_map.parent_path();
         auto include_path = [&](const std::string& text) {
             if (text.empty()) return;
             const fs::path path = benchmark_path(text).lexically_normal();
@@ -138,34 +123,22 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
         }
         for (const auto& row : initial.model.structure_models) include_path(table_cell(row, "resolvedFilePath"));
         for (const auto& row : initial.model.sound_list) include_path(table_cell(row, "resolvedFilePath"));
-        protected_sources.emplace(options.path, benchmark_bytes(benchmark_path(options.path)));
-        kv_free(initial.handle);
-        initial.handle = nullptr;
+        initial.handle.reset();
         *out << "copy_source_root=" << wide_to_utf8(source_root.wstring()) << "\n";
         out->flush();
 
         auto run = [&](const std::string& map_path, const fs::path* writable_root, int iteration) {
             LoadResult loaded = load_map_worker(map_path, options.unit_distance,
                 false, 0, 0, options.unit_distance, LoadModelOptions{true});
-            BenchmarkHandleGuard loaded_guard{loaded.handle};
             require_benchmark(loaded.ok, "benchmark load failed: " + loaded.error);
             UserSettings settings;
             settings.language = Language::En;
             App app(device, settings, 1.0f, false, false);
-            app.handle_ = loaded.handle;
-            loaded.handle = nullptr;
-            app.model_ = std::move(loaded.model);
-            app.file_path_ = map_path;
-            app.has_model_ = true;
-            app.edit_mode_enabled_ = true;
-            app.edit_registry_loaded_ = true;
-            app.edit_memory_matches_pending_ledger_ = true;
-            app.unit_distance_ = options.unit_distance;
+            app.adopt_headless_map(loaded, options.unit_distance);
             app.cp_interval_ = options.unit_distance;
-            app.dmin_ = app.model_.default_min;
-            app.dmax_ = app.model_.default_max;
             app.rebuild_marker_overlay_cache();
             app.reset_marker_visibility();
+            const std::string map_source_path = app.model_.file_structure.front().absolute_path;
             std::map<std::string, std::string> disk_before;
             for (const auto& source : app.model_.edit_files) {
                 if (writable_root) require_benchmark(benchmark_contains(*writable_root, benchmark_path(source.file_path)),
@@ -175,7 +148,7 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
             auto render = [&]() {
                 ImGui::NewFrame();
                 ImGui::SetNextWindowPos(ImVec2(0, 0));
-                ImGui::SetNextWindowSize(io.DisplaySize);
+                ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
                 ImGui::Begin("EditBenchmark", nullptr, ImGuiWindowFlags_NoSavedSettings);
                 app.scene_preview_canvas_->render_scene_preview(ImVec2(1260, 680));
                 ImGui::End();
@@ -184,18 +157,15 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
             auto settle = [&]() {
                 if (!options.scene) return;
                 const auto started = std::chrono::steady_clock::now();
-                do {
-                    render();
-                    if (!app.scene_preview_canvas_->scene_stats().loading) break;
-                    require_benchmark(std::chrono::steady_clock::now() - started < std::chrono::seconds(120),
-                        "model loading timed out");
-                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                } while (true);
+                const auto warmup = warm_headless_scene(started, render, [&] {
+                    return !app.scene_preview_canvas_->scene_stats().loading;
+                });
+                require_benchmark(warmup.completed, "model loading timed out");
                 for (int frame = 0; frame < 5; ++frame) render();
             };
             if (options.scene) {
                 app.scene_preview_started_ = true;
-                app.show_scene_preview_window_ = true;
+                app.window_visibility_.show_scene_preview_window = true;
                 app.scene_preview_canvas_->set_scene_window(100, 1200);
                 ImGui::NewFrame();
                 app.rebuild_scene_preview(false, false);
@@ -250,6 +220,60 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
             *out << "targets structure=" << structure << " repeater=" << repeater << " gauge=" << gauge << "\n";
             const auto camera = app.scene_preview_canvas_->scene_camera_pose();
 
+            if (options.ui_frames) {
+                constexpr int warmup_frames = 5;
+                constexpr int measured_frames = 240;
+                constexpr auto period = std::chrono::microseconds(16667);
+                const auto frame = [&] {
+                    ImGui::NewFrame();
+                    app.render();
+                    ImGui::Render();
+                    app.on_frame_presented();
+                };
+                for (int i = 0; i < warmup_frames; ++i) frame();
+                require_benchmark(app.open_element_inspector({structure, "structure.put"}),
+                                  "frame benchmark could not open the Structure Inspector");
+                using GizmoMode = Canvas3DPlacementGizmoMode;
+                if (options.scene) {
+                    require_benchmark(app.sync_scene_placement_edit_from_inspector() &&
+                        app.scene_preview_canvas_->set_scene_placement_gizmo_mode(GizmoMode::Rotate),
+                        "could not select the rotation gizmo");
+                    app.inspector_.scene_gizmo_mode = GizmoMode::Rotate;
+                }
+                auto& x = *find_inspector_field(app.inspector_, "x");
+                set_edit_field_buffer(x, format_double(std::stod(edit_field_buffer_text(x)) + 0.125, 6));
+                const auto submitted = std::chrono::steady_clock::now();
+                app.enable_live_map_edits();
+                app.stage_inspector_hot_edit(true);
+                bool published = false;
+                for (int i = 0; i < measured_frames; ++i) {
+                    const auto start = std::chrono::steady_clock::now();
+                    frame();
+                    const auto end = std::chrono::steady_clock::now();
+                    measurements["ui_frame_cpu"].push_back(
+                        std::chrono::duration<double, std::milli>(end - start).count());
+                    if (!published && app.has_pending_edits()) {
+                        published = true;
+                        measurements["submit_to_publication"].push_back(
+                            std::chrono::duration<double, std::milli>(end - submitted).count());
+                    }
+                    std::this_thread::sleep_until(start + period);
+                }
+                require_benchmark(published && benchmark_bytes(benchmark_path(map_source_path)) ==
+                    disk_before.at(map_source_path), "frame benchmark did not publish a memory edit");
+                if (options.scene) {
+                    require_benchmark(app.sync_scene_placement_edit_from_inspector() &&
+                        app.scene_preview_canvas_->scene_placement_gizmo_mode() == GizmoMode::Rotate,
+                        "hot publication reset the active rotation gizmo");
+                    require_benchmark(app.open_element_inspector({repeater, "repeater"}) &&
+                        app.sync_scene_placement_edit_from_inspector() &&
+                        app.scene_preview_canvas_->scene_placement_gizmo_mode() == GizmoMode::Translate,
+                        "a new target did not start in translation mode");
+                    *out << "gizmo_mode_after_publication=PASS\n";
+                }
+                return;
+            }
+
             auto complete = [&](const char* name) {
                 app.process_pending_element_inspector();
                 if (options.scene && app.scene_preview_dirty_) {
@@ -258,8 +282,8 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
                     require_benchmark(!app.scene_preview_dirty_, "edit scene rebuild failed");
                 }
                 if (options.scene) {
-                    GuiTiming::Activation activation(app.edit_timing_.get());
-                    GuiTiming::Stage stage("scene.first_frame");
+                    GuiTiming::Activation activation(app.active_edit_timing());
+                    GuiTiming::Stage stage(kme::timing::GuiStage::SceneFirstFrame);
                     render();
                     app.edit_timing_wait_scene_frame_ = false;
                 }
@@ -275,7 +299,7 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
                 out->flush();
                 require_benchmark(!app.edit_timing_, "operation timing did not finish");
                 require_benchmark(app.edit_timing_outcome_ == "success", std::string("edit failed: ") + name +
-                    " outcome=" + app.edit_timing_outcome_ + " status=" + app.program_status_key_);
+                    " outcome=" + std::string(app.edit_timing_outcome_) + " status=" + app.program_status_key_);
                 require_benchmark(!app.program_status_elapsed_suffix_.empty(), "status elapsed time missing");
                 for (const char* stage : {"table.invalidate", "plan.markers", "snapshot.hydrate",
                                           "scene.map_content", "scene.dynamic_content", "scene.rebuild"}) {
@@ -354,8 +378,8 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
             app.process_pending_element_inspector();
             if (options.scene && app.scene_preview_dirty_) app.rebuild_scene_preview(true, true);
             if (options.scene) {
-                GuiTiming::Activation activation(app.edit_timing_.get());
-                GuiTiming::Stage stage("scene.first_frame");
+                GuiTiming::Activation activation(app.active_edit_timing());
+                GuiTiming::Stage stage(kme::timing::GuiStage::SceneFirstFrame);
                 render();
                 app.edit_timing_wait_scene_frame_ = false;
             }
@@ -363,7 +387,6 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
             require_benchmark(app.pending_edit_changes_.empty(), "Revert retained ledger");
             LoadResult reloaded = load_map_worker(map_path, options.unit_distance, false, 0, 0,
                 options.unit_distance, LoadModelOptions{true});
-            BenchmarkHandleGuard reloaded_guard{reloaded.handle};
             require_benchmark(reloaded.ok, "fresh reload failed");
             require_benchmark(reloaded.model.structures.size() == app.model_.structures.size(), "reload row count mismatch");
             for (const char* kind : {"structure.put", "repeater", "curve", "gradient", "otherTrack.change"}) {
@@ -385,10 +408,11 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
             *out << "reload=PASS\n";
         };
 
+        const auto run_lifecycle_contracts = [&] {
         run(options.path, nullptr, 0);
         BenchmarkCopy copy(source_root);
         copy_root_used = copy.root();
-        const fs::path copied_map = copy.root() / benchmark_path(options.path).lexically_normal().lexically_relative(source_root);
+        const fs::path copied_map = copy.root() / input_map.lexically_relative(source_root);
         const std::string copied_path = wide_to_utf8(copied_map.wstring());
         *out << "copy_root=" << wide_to_utf8(copy.root().wstring()) << "\n";
         for (int iteration = 1; iteration <= options.repeat; ++iteration) {
@@ -409,25 +433,29 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
         const fs::path fixture_path = copy.root() / "komapedit-refresh-contract.txt";
         require_benchmark(!fs::exists(fixture_path), "refresh fixture already exists");
         const std::string fixture_text = "BveTs Map 2.02:utf-8\r\n0;\r\nCurve.SetGauge(1.435);\r\n"
-            "Curve.Begin(300);\r\nGradient.Begin(0);\r\n100;\r\nCurve.End();\r\n";
+            "Curve.Begin(300);\r\nGradient.Begin(0);\r\n100;\r\nCurve.End();\r\n"
+            "300;\r\n300;\r\n400;\r\nDrawDistance.Change(500);\r\n500;\r\n"
+            "Structure.Load('komapedit-placement-models.csv');\r\n"
+            "600;\r\nRepeater['span'].Begin('0',0,0,7.25,0,0,0,0,0,10,'pole');\r\n"
+            "605;\r\nRepeater['other'].Begin0('0',0,0,10,'pole');\r\n611;\r\n"
+            "615;\r\nRepeater['other'].End();\r\n640;\r\nRepeater['span'].End();\r\n650;\r\n"
+            "693;\r\n700;\r\nStructure['pole'].Put('0',0,0,1,0,0,0,0,0);\r\n800;\r\n";
         {
             std::ofstream fixture(fixture_path, std::ios::binary);
             fixture << fixture_text;
             require_benchmark(static_cast<bool>(fixture), "refresh fixture creation failed");
+            std::ofstream models(copy.root() / "komapedit-placement-models.csv", std::ios::binary);
+            models << "BveTs Structure List 2.00:utf-8\r\npole,komapedit-placement-pole.obj\r\n";
+            std::ofstream pole(copy.root() / "komapedit-placement-pole.obj", std::ios::binary);
+            pole << "v -0.5 0 0\nv 0.5 0 0\nv 0 3 0\nf 1 2 3\n";
         }
         const std::string fixture_name = wide_to_utf8(fixture_path.wstring());
         LoadResult fixture_load = load_map_worker(fixture_name, options.unit_distance,
             false, 0, 0, options.unit_distance, LoadModelOptions{true});
-        BenchmarkHandleGuard fixture_guard{fixture_load.handle};
         require_benchmark(fixture_load.ok, "refresh fixture load failed");
         UserSettings fixture_settings;
-        App fixture_app(nullptr, fixture_settings, 1.0f, false, false);
-        fixture_app.handle_ = fixture_load.handle;
-        fixture_load.handle = nullptr;
-        fixture_app.model_ = std::move(fixture_load.model);
-        fixture_app.file_path_ = fixture_name;
-        fixture_app.has_model_ = fixture_app.edit_mode_enabled_ = fixture_app.edit_registry_loaded_ = true;
-        fixture_app.edit_memory_matches_pending_ledger_ = true;
+        App fixture_app(device, fixture_settings, 1.0f, false, false);
+        fixture_app.adopt_headless_map(fixture_load, options.unit_distance);
         const auto fixture_check = [&](bool condition, const char* message) {
             if (!condition) {
                 std::lock_guard<std::mutex> lock(fixture_app.log_mutex_);
@@ -452,6 +480,7 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
         insert.field_changes = {{"method", "Gradient.Begin"}, {"distance", "150"}, {"gradient", "5"}};
         std::map<std::string, MapElementPendingChange> mixed{{update.edit_id, update}, {insert.edit_id, insert}};
         fixture_check(fixture_app.apply_edit_ledger_to_preview(mixed, std::nullopt, false), "mixed fixture Apply failed");
+        fixture_app.finish_edit_timing();
         const auto& trace = fixture_app.last_edit_timing_;
         fixture_check(trace.count("snapshot.hydrate") == 1 && trace.count("snapshot.full_refresh") == 1 &&
             trace.count("snapshot.partial_refresh") == 0 && trace.count("table.invalidate") == 1 &&
@@ -460,7 +489,9 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
             "mixed insert missing from preview");
         auto invalid = mixed;
         invalid.at(update.edit_id).field_changes["radius"] = "invalid";
-        fixture_check(!fixture_app.apply_edit_ledger_to_preview(invalid, std::nullopt, false) &&
+        const bool applied_invalid = fixture_app.apply_edit_ledger_to_preview(invalid, std::nullopt, false);
+        fixture_app.finish_edit_timing();
+        fixture_check(!applied_invalid &&
             fixture_app.edit_timing_outcome_ == "failed" && !fixture_app.edit_timing_ &&
             fixture_app.edit_memory_matches_pending_ledger_, "failed Apply did not restore the validated ledger");
         fixture_check(fixture_app.pending_edit_changes_.at(update.edit_id).field_changes.at("radius") == "400" &&
@@ -469,10 +500,319 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
         fixture_check(fixture_app.discard_pending_edits() && fixture_app.pending_edit_changes_.empty() &&
             fixture_app.model_.gradient_rows.size() == gradient_count && benchmark_bytes(fixture_path) == fixture_text,
             "mixed insert Revert did not restore the baseline");
-        fixture_check(!fixture_app.save_pending_document_changes() &&
+        fixture_app.finish_edit_timing();
+        const bool saved_without_changes = fixture_app.save_pending_document_changes();
+        fixture_app.finish_edit_timing();
+        fixture_check(!saved_without_changes &&
             fixture_app.edit_timing_outcome_ == "no_changes" && !fixture_app.edit_timing_,
             "empty Save did not finish with no_changes");
         *out << "refresh_contract=PASS full_partial_exclusive=1 batched_refresh=1 failure_restore=1 revert=1 no_changes=1\n";
+
+        fixture_app.enable_live_map_edits();
+        bool rendered_saving_status = false;
+        const auto drain_queue = [&] {
+            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+            do {
+                fixture_app.poll_map_edit_queue();
+                if (fixture_app.map_commit_running_ && !rendered_saving_status) {
+                    ImGui::NewFrame();
+                    fixture_app.render_status_bar();
+                    ImGui::EndFrame();
+                    rendered_saving_status = true;
+                }
+                if (fixture_app.map_edit_future_.valid()) {
+                    fixture_app.map_edit_future_.wait_for(std::chrono::milliseconds(2));
+                }
+            } while ((!fixture_app.map_edit_queue_.empty() || fixture_app.map_edit_future_.valid() ||
+                      fixture_app.queued_document_save_) && !fixture_app.blocked_map_edit_ &&
+                      std::chrono::steady_clock::now() < end);
+            fixture_check(!fixture_app.map_edit_future_.valid() &&
+                          (!fixture_app.queued_document_save_ || fixture_app.blocked_map_edit_),
+                          "map edit queue did not reach its completion boundary");
+        };
+        const auto submit_radius = [&](const char* value) {
+            auto next = fixture_app.pending_edit_changes_;
+            auto change = update;
+            change.field_changes.at("radius") = value;
+            next[update.edit_id] = std::move(change);
+            fixture_check(fixture_app.apply_edit_ledger_to_preview(next, std::nullopt, false,
+                          "fixture-curve"), "could not queue the curve edit");
+        };
+        const auto radius_is = [&](double value) {
+            const auto& rows = fixture_app.model_.curve_rows;
+            const auto found = std::find_if(rows.begin(), rows.end(),
+                [&](const auto& row) { return row.edit_id == update.edit_id; });
+            return found != rows.end() && std::abs(table_cell_number(*found, "radius") - value) < 1e-6;
+        };
+        fixture_app.schedule_hot_edit(update.edit_id, [&] { submit_radius("380"); });
+        fixture_app.schedule_hot_edit(update.edit_id, [&] { submit_radius("390"); });
+        fixture_app.flush_hot_edit(false);
+        fixture_check(fixture_app.map_edit_queue_.empty(), "object debounce submitted before the deadline");
+        fixture_app.hot_edit_due_ = std::chrono::steady_clock::now();
+        fixture_app.flush_hot_edit(false);
+        fixture_app.poll_map_edit_queue();
+        fixture_check(radius_is(300.0) && fixture_app.map_edit_future_.valid() &&
+            benchmark_bytes(fixture_path) == fixture_text, "worker published before completion");
+        submit_radius("410");
+        drain_queue();
+        fixture_check(radius_is(410.0) && fixture_app.map_edit_history_cursor_ == 2,
+                      "same-object debounce and serial edits did not yield two transactions");
+        fixture_app.request_map_history_action(MapEditAction::Undo);
+        drain_queue();
+        fixture_check(radius_is(390.0), "Undo did not restore the previous edit");
+        fixture_app.request_map_history_action(MapEditAction::Undo);
+        drain_queue();
+        fixture_check(radius_is(300.0) && fixture_app.pending_edit_changes_.empty(),
+                      "second Undo did not restore the disk baseline");
+        fixture_app.request_map_history_action(MapEditAction::Redo);
+        drain_queue();
+        fixture_check(radius_is(390.0), "Redo did not replay the selected edit");
+        submit_radius("invalid");
+        fixture_app.queued_document_save_ = PendingEditUiOperation::Save;
+        drain_queue();
+        fixture_check(radius_is(390.0) && fixture_app.map_edit_history_.size() == 2 &&
+            benchmark_bytes(fixture_path) == fixture_text, "invalid edit changed the published branch or saved");
+        submit_radius("420");
+        drain_queue();
+        fixture_check(radius_is(420.0) && fixture_app.map_edit_history_.size() == 2 &&
+            fixture_app.map_edit_history_cursor_ == 2, "new successful edit retained the old redo branch");
+        fixture_app.request_map_history_action(MapEditAction::Revert);
+        drain_queue();
+        fixture_check(radius_is(300.0) && fixture_app.pending_edit_changes_.empty() &&
+            fixture_app.map_edit_history_.empty(), "Revert All did not clear the ledger and history");
+
+        MapElementPendingChange move;
+        move.edit_id = move.change_id = fixture_app.model_.draw_distances.front().edit_id;
+        move.row_kind = "drawDistance.change";
+        move.operation = "update";
+        move.field_changes = {{"distance", "300"}};
+        const auto submit_move = [&] {
+            fixture_check(fixture_app.apply_edit_ledger_to_preview(
+                {{move.edit_id, move}}, std::nullopt, false, move.edit_id), "could not queue the mileage edit");
+            fixture_app.queued_document_save_ = PendingEditUiOperation::Save;
+            drain_queue();
+            fixture_check(fixture_app.blocked_map_edit_ && fixture_app.queued_document_save_ &&
+                fixture_app.map_edit_history_.empty() && benchmark_bytes(fixture_path) == fixture_text,
+                "ambiguous mileage edit did not hold the Save request at the queue head");
+        };
+        submit_move();
+        fixture_app.cancel_distance_resolution_workflow();
+        fixture_check(!fixture_app.queued_document_save_ &&
+                      fixture_app.failed_map_edit_origins_.count(move.edit_id) == 1,
+                      "cancelling mileage selection did not end Save and retain the failed edit");
+        submit_move();
+        submit_radius("430");
+        fixture_app.poll_map_edit_queue();
+        fixture_check(radius_is(300.0) && fixture_app.map_edit_queue_.size() == 1 &&
+            benchmark_bytes(fixture_path) == fixture_text, "pending mileage selection released a later edit");
+        const auto& boundaries = fixture_app.distance_resolution_workflow_.request.allowed_boundaries;
+        fixture_check(!boundaries.empty() && fixture_app.apply_distance_resolution_choice(
+            DistanceResolutionChoice{boundaries.front().token, {}, false}), "mileage boundary choice failed");
+        fixture_app.process_distance_resolution_retry();
+        drain_queue();
+        const auto saved_source = benchmark_bytes(fixture_path);
+        fixture_check(saved_source.find("Curve.Begin(430)") != std::string::npos &&
+            table_cell_number(fixture_app.model_.draw_distances.front(), "distance") == 300.0 &&
+            fixture_app.pending_edit_changes_.empty() && fixture_app.map_edit_history_.empty(),
+            "Save did not wait and establish a new baseline");
+        fixture_check(rendered_saving_status, "background Save did not render its status bar");
+        submit_radius("440");
+        drain_queue();
+        {
+            std::ofstream external(fixture_path, std::ios::binary | std::ios::app);
+            external << "# external edit\r\n";
+        }
+        fixture_app.queued_document_save_ = PendingEditUiOperation::Save;
+        drain_queue();
+        fixture_check(radius_is(440.0) && fixture_app.map_edit_history_cursor_ == 1 &&
+            benchmark_bytes(fixture_path) == saved_source + "# external edit\r\n",
+            "external-change failure did not preserve the history and source bytes");
+        {
+            std::ofstream external(fixture_path, std::ios::binary | std::ios::trunc);
+            external << saved_source;
+        }
+        submit_radius("450");
+        fixture_app.poll_map_edit_queue();
+        fixture_check(fixture_app.map_edit_future_.valid(), "stale-result fixture did not start");
+        fixture_app.invalidate_map_edit_queue();
+        drain_queue();
+        fixture_check(radius_is(440.0) && fixture_app.map_edit_history_.empty() &&
+            benchmark_bytes(fixture_path) == saved_source, "obsolete candidate reached publication");
+        submit_radius("460");
+        drain_queue();
+        void* const working_handle = fixture_app.handle_;
+        const auto history_cursor = fixture_app.map_edit_history_cursor_;
+        fixture_app.debug_fail_map_commit_start_ = true;
+        fixture_app.queued_document_save_ = PendingEditUiOperation::Save;
+        drain_queue();
+        fixture_check(working_handle && fixture_app.handle_ == working_handle &&
+            radius_is(460.0) && fixture_app.has_pending_edits() &&
+            fixture_app.map_edit_history_cursor_ == history_cursor &&
+            !fixture_app.active_map_edit_ && !fixture_app.queued_document_save_ &&
+            benchmark_bytes(fixture_path) == saved_source,
+            "Save launch failure lost the working copy or edit history");
+        fixture_app.queued_document_save_ = PendingEditUiOperation::Save;
+        drain_queue();
+        fixture_check(radius_is(460.0) && !fixture_app.has_pending_edits() &&
+            fixture_app.map_edit_history_.empty() &&
+            benchmark_bytes(fixture_path).find("Curve.Begin(460)") != std::string::npos,
+            "Save retry after launch failure failed");
+        *out << "hot_edit_queue_contract=PASS debounce history branch validation mileage save_wait save_failure generation launch_retry\n";
+
+        if (options.scene) {
+            const std::string before_placement_edits = benchmark_bytes(fixture_path);
+            const std::string repeater = fixture_app.model_.repeaters.front().edit_id;
+            const std::string structure = fixture_app.model_.structures.front().edit_id;
+            ImGui::NewFrame();
+            fixture_app.start_scene_preview();
+            ImGui::EndFrame();
+            auto& canvas = *fixture_app.scene_preview_canvas_;
+            fixture_check(canvas.has_scene() && !fixture_app.scene_preview_dirty_ &&
+                          canvas.jump_scene_camera_to_distance(590.0),
+                          "placement fixture scene could not start");
+            const auto render_scene = [&] {
+                ImGui::NewFrame();
+                ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
+                ImGui::Begin("PlacementEditContract", nullptr, ImGuiWindowFlags_NoSavedSettings);
+                canvas.render_scene_preview(ImVec2(1260, 680));
+                ImGui::End();
+                ImGui::EndFrame();
+            };
+            const auto warmed = warm_headless_scene(std::chrono::steady_clock::now(), render_scene,
+                [&] { return !canvas.scene_stats().loading; });
+            fixture_check(warmed.completed && canvas.scene_stats().model_ready_count == 1,
+                          "placement fixture model could not load");
+            const auto drag_z = [&](Canvas3DSceneEditKind kind, double value,
+                                    Canvas3DSceneDragTarget target = Canvas3DSceneDragTarget::Placement) {
+                Canvas3DPlacementDragUpdate drag;
+                drag.kind = kind;
+                drag.edit_id = fixture_app.inspector_.edit_id;
+                drag.target = target;
+                drag.axis = Canvas3DSceneDragAxis::Z;
+                drag.z = value;
+                drag.repeater_end_distance = value;
+                drag.phase = Canvas3DSceneDragPhase::Begin;
+                fixture_app.apply_scene_placement_drag_update(drag);
+                drag.phase = Canvas3DSceneDragPhase::Finish;
+                fixture_app.apply_scene_placement_drag_update(drag);
+                fixture_app.flush_hot_edit(false);
+            };
+            const auto publish = [&] {
+                fixture_app.flush_hot_edit(false);
+                drain_queue();
+                fixture_check(!fixture_app.blocked_map_edit_ &&
+                    fixture_app.failed_map_edit_origins_.empty() &&
+                    !fixture_app.inspector_.pending_z_rebase, "placement edit did not publish");
+                fixture_app.sync_scene_placement_edit_from_inspector();
+                render_scene();
+                fixture_app.process_pending_element_inspector();
+            };
+            const auto check_repeater = [&](double begin, double end, double z, size_t count) {
+                const auto& model = fixture_app.model_;
+                const auto link = std::find_if(model.repeater_links.segments.begin(),
+                    model.repeater_links.segments.end(), [&](const auto& segment) {
+                        return model.repeaters[segment.begin_source_index].edit_id == repeater;
+                    });
+                fixture_check(link != model.repeater_links.segments.end(), "Repeater Begin lost its identity");
+                const auto& row = model.repeaters[link->begin_source_index];
+                auto target = scene_edit_target_from_row(row, Canvas3DSceneEditKind::Repeater);
+                target.has_repeater_end_distance = true;
+                target.repeater_end_distance = end;
+                fixture_check(link->begin_distance == begin && link->end_distance == end &&
+                    target.distance == begin && target.z == z &&
+                    fixture_app.repeater_row_visible_.at(link->display_index - 1) == 1 &&
+                    canvas.scene_stats().instance_count == count + 2 &&
+                    canvas.debug_check_scene_edit_target(target), "published Repeater scene differs from the edit");
+            };
+            const auto check_structure = [&](double distance, double z) {
+                const auto& row = fixture_app.model_.structures.front();
+                const auto target = scene_edit_target_from_row(row, Canvas3DSceneEditKind::Structure);
+                fixture_check(row.edit_id == structure && target.distance == distance && target.z == z &&
+                    canvas.debug_check_scene_edit_target(target), "published Structure scene differs from the edit");
+            };
+            const auto repeater_kind = Canvas3DSceneEditKind::Repeater;
+            const auto structure_kind = Canvas3DSceneEditKind::Structure;
+            const auto end_drag = Canvas3DSceneDragTarget::RepeaterEndDistance;
+            fixture_check(fixture_app.open_element_inspector(repeater, "repeater"), "Repeater Inspector did not open");
+            fixture_app.repeater_row_visible_ = {1, 0};
+            drag_z(repeater_kind, 650.0, end_drag);
+            publish();
+            check_repeater(600.0, 650.0, 7.25, 5);
+            fixture_check(fixture_app.pending_edit_changes_.size() == 1 &&
+                fixture_app.pending_edit_changes_.count(repeater) == 0,
+                "End drag edited the Begin statement");
+            fixture_app.request_map_history_action(MapEditAction::Undo);
+            publish();
+            check_repeater(600.0, 640.0, 7.25, 4);
+            fixture_app.request_map_history_action(MapEditAction::Redo);
+            publish();
+            check_repeater(600.0, 650.0, 7.25, 5);
+
+            drag_z(repeater_kind, -6.25);
+            fixture_check(fixture_app.inspector_.pending_z_rebase == -6.25, "Repeater Z prompt did not open");
+            fixture_app.resolve_inspector_z_rebase(false);
+            publish();
+            check_repeater(600.0, 650.0, -6.25, 5);
+            fixture_check(fixture_app.map_edit_history_cursor_ == 2, "Repeater No added more than one edit");
+            drag_z(repeater_kind, 640.0, end_drag);
+            publish();
+            check_repeater(600.0, 640.0, -6.25, 4);
+            fixture_app.request_map_history_action(MapEditAction::Revert);
+            publish();
+            check_repeater(600.0, 640.0, 7.25, 4);
+
+            drag_z(repeater_kind, 11.375);
+            fixture_check(fixture_app.inspector_.pending_z_rebase == 11.375, "Repeater rebase prompt did not open");
+            fixture_app.resolve_inspector_z_rebase(true);
+            publish();
+            check_repeater(611.0, 640.0, 0.375, 3);
+            fixture_check(fixture_app.map_edit_history_cursor_ == 1, "Repeater Yes added more than one edit");
+            fixture_app.request_map_history_action(MapEditAction::Undo);
+            publish();
+            check_repeater(600.0, 640.0, 7.25, 4);
+            fixture_app.request_map_history_action(MapEditAction::Redo);
+            publish();
+            check_repeater(611.0, 640.0, 0.375, 3);
+
+            fixture_check(fixture_app.open_element_inspector(structure, "structure.put"), "Structure Inspector did not open");
+            drag_z(structure_kind, 5.0);
+            publish();
+            check_structure(700.0, 5.0);
+            drag_z(structure_kind, -5.0);
+            publish();
+            check_structure(700.0, -5.0);
+            drag_z(structure_kind, 8.625);
+            fixture_check(fixture_app.inspector_.pending_z_rebase == 8.625, "Structure Z prompt did not open");
+            fixture_app.resolve_inspector_z_rebase(false);
+            publish();
+            check_structure(700.0, 8.625);
+
+            drag_z(structure_kind, -7.625);
+            fixture_check(fixture_app.inspector_.pending_z_rebase == -7.625, "Structure rebase prompt did not open");
+            fixture_app.queued_document_save_ = PendingEditUiOperation::Save;
+            fixture_app.poll_map_edit_queue();
+            fixture_check(fixture_app.queued_document_save_ && !fixture_app.map_commit_running_ &&
+                benchmark_bytes(fixture_path) == before_placement_edits, "pending Z choice did not hold Save");
+            fixture_app.resolve_inspector_z_rebase(true);
+            publish();
+            check_structure(693.0, -0.625);
+            auto reloaded = load_map_worker(fixture_name, options.unit_distance, false, 0, 0,
+                options.unit_distance, LoadModelOptions{true});
+            const auto& saved_span = reloaded.model.repeater_links.segments.at(1);
+            fixture_check(reloaded.ok && fixture_app.pending_edit_changes_.empty() &&
+                saved_span.begin_distance == 611.0 && saved_span.end_distance == 640.0 &&
+                table_cell_number(reloaded.model.repeaters[saved_span.begin_source_index], "z") == 0.375 &&
+                table_cell_number(reloaded.model.structures.front(), "distance") == 693.0 &&
+                table_cell_number(reloaded.model.structures.front(), "z") == -0.625,
+                "saved placement edits did not survive Reload");
+            *out << "placement_z_rebase_contract=PASS end_only yes no threshold scene undo redo revert save_wait reload\n";
+        }
+        };
+        if (options.ui_frames) {
+            for (int iteration = 0; iteration < options.repeat; ++iteration) run(options.path, nullptr, iteration);
+        } else {
+            run_lifecycle_contracts();
+        }
     } catch (const std::exception& error) {
         *out << "error=" << error.what() << "\n";
         result_code = 2;
@@ -498,8 +838,6 @@ int App::run_debug_headless_edit_benchmark(const HeadlessEditBenchmarkOptions& o
              << " median_ms=" << values[values.size() / 2] << " p95_ms=" << values[p95]
              << " max_ms=" << values.back() << "\n";
     }
-    if (ImPlot::GetCurrentContext()) ImPlot::DestroyContext();
-    if (ImGui::GetCurrentContext()) ImGui::DestroyContext();
     release_com(context);
     release_com(device);
     if (SUCCEEDED(apartment)) CoUninitialize();

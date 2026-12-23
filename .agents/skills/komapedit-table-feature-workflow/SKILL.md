@@ -28,6 +28,7 @@ Do not reintroduce `kv_get_ir_json()`, GUI-side source reparsing, a fallback dat
 4. Make the find input adapt to narrow widths while keeping button widths stable.
 5. Assign horizontal/vertical scroll ownership deliberately. Avoid nested vertical scrolling that hides rows or headers.
 6. Preserve current dynamic shapes such as Section parameter columns and Signal aspect structure/glare rows.
+7. Follow the [edit-mode control rule](../komapedit-trilingual-ui-menu-change/SKILL.md#preserve-behavior-and-layout) for table actions and inputs.
 
 ## Connect views through stable identity
 
@@ -40,4 +41,4 @@ Do not reintroduce `kv_get_ir_json()`, GUI-side source reparsing, a fallback dat
 
 ## Validate
 
-Build Debug, run `typed_snapshot_contract` for snapshot changes, `--debug-headless-table-find` for search semantics, and plan/scene headless modes for connected markers/navigation. When changing Apply-time hydration or invalidation, add `--debug-headless-edit-bench` to prove batched refresh behavior separately from performance timing. Update all five UI languages when visible text changes and document any manual table-layout checks still required.
+Build Debug, run `typed_snapshot_contract` for snapshot changes, `kme-cli.exe debug table-find` for search semantics, and the Debug CLI plan/scene commands for connected markers and navigation. When changing Apply-time hydration or invalidation, check batched refresh and timing with `kme-cli.exe debug edit-bench <map-path>`. Update all supported UI languages when visible text changes and document any manual table-layout checks still required.

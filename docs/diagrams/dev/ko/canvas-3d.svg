@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="ko" viewBox="0 0 960 563" width="960" height="563" role="img" aria-labelledby="title desc">
+<title id="title">3D 장면 구성</title>
+<desc id="desc">선로 경로에 인스턴스를 배치합니다. 작업 스레드가 모델을 준비하고 메인 스레드가 리소스를 업로드해 그립니다.</desc>
+<rect x="1" y="1" width="958" height="561" rx="18" fill="#FAFCFF" stroke="#CAD6E5" stroke-width="1.5"/>
+<rect x="27" y="21" width="52" height="34" rx="8" fill="#152B46" stroke="none" stroke-width="1.5"/>
+<text x="53" y="45" text-anchor="middle" fill="white" font-family="Arial, sans-serif" font-size="21" font-weight="700">07</text>
+<text x="95" y="47" text-anchor="start" fill="#152B46" font-family="Malgun Gothic, Noto Sans KR, sans-serif" font-size="26" font-weight="700">3D 장면 구성</text>
+<path d="M28 73H932" fill="none" stroke="#D6DFEA" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="29" y="101" width="412" height="80" rx="12" fill="#F1ECFF" stroke="#BDAAE8" stroke-width="1.5"/>
+<g transform="translate(44 113)">
+<path d="M2 23C14 23 7 4 24 4M6 26C19 26 12 9 26 9M5 19L10 22M10 10L16 14M18 3L20 10" fill="none" stroke="#6440A3" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="82" y="134" text-anchor="start" fill="#6440A3" font-family="Arial, sans-serif" font-size="20" font-weight="700">KvSceneGeometrySnapshot</text>
+<text x="235" y="163" text-anchor="middle" fill="#152B46" font-family="Malgun Gothic, Noto Sans KR, sans-serif" font-size="18" font-weight="400">선로의 적응형 샘플 우선 사용</text>
+<rect x="519" y="101" width="412" height="80" rx="12" fill="#EAF3FF" stroke="#9BBFEA" stroke-width="1.5"/>
+<g transform="translate(534 113)">
+<path d="M2 9L14 3L26 9L14 15Z M2 14L14 20L26 14M2 19L14 25L26 19" fill="none" stroke="#1757AA" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="572" y="134" text-anchor="start" fill="#1757AA" font-family="Arial, sans-serif" font-size="20" font-weight="700">MapModel</text>
+<text x="725" y="163" text-anchor="middle" fill="#152B46" font-family="Malgun Gothic, Noto Sans KR, sans-serif" font-size="18" font-weight="400">배치 정보와 기존 선로 행렬</text>
+<path d="M235 181 L235 238" fill="none" stroke="#6440A3" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M235 246l6 -12l-12 0Z" fill="#6440A3"/>
+<path d="M725 181 L725 238" fill="none" stroke="#1757AA" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M725 246l6 -12l-12 0Z" fill="#1757AA"/>
+<path d="M520 181 L520 212 L339 212 L339 238" fill="none" stroke="#1757AA" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 6"/>
+<path d="M339 246l6 -12l-12 0Z" fill="#1757AA"/>
+<text x="434" y="201" text-anchor="middle" fill="#1757AA" font-family="Malgun Gothic, Noto Sans KR, sans-serif" font-size="17" font-weight="700">사용 불가 시</text>
+<text x="817" y="221" text-anchor="middle" fill="#1757AA" font-family="Malgun Gothic, Noto Sans KR, sans-serif" font-size="17" font-weight="700">배치 정보</text>
+<rect x="29" y="246" width="412" height="80" rx="12" fill="#F1ECFF" stroke="#BDAAE8" stroke-width="1.5"/>
+<g transform="translate(44 258)">
+<path d="M14 26Q4 16 4 12A10 10 0 1 1 24 12Q24 16 14 26Z M18 12A4 4 0 1 1 10 12A4 4 0 1 1 18 12Z" fill="none" stroke="#6440A3" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="82" y="279" text-anchor="start" fill="#6440A3" font-family="Malgun Gothic, Noto Sans KR, sans-serif" font-size="20" font-weight="700">선로 경로</text>
+<text x="235" y="308" text-anchor="middle" fill="#152B46" font-family="Malgun Gothic, Noto Sans KR, sans-serif" font-size="18" font-weight="400">위치와 방향 샘플링</text>
+<path d="M441 286 L511 286" fill="none" stroke="#6440A3" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M519 286l-12 -6l0 12Z" fill="#6440A3"/>
+<rect x="519" y="246" width="412" height="80" rx="12" fill="#F1ECFF" stroke="#BDAAE8" stroke-width="1.5"/>
+<g transform="translate(534 258)">
+<path d="M3 8L14 2L25 8V20L14 26L3 20Z M3 8L14 14L25 8M14 14V26M9 5L20 11" fill="none" stroke="#6440A3" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="572" y="279" text-anchor="start" fill="#6440A3" font-family="Arial, sans-serif" font-size="20" font-weight="700">Canvas3DScene</text>
+<text x="725" y="308" text-anchor="middle" fill="#152B46" font-family="Malgun Gothic, Noto Sans KR, sans-serif" font-size="18" font-weight="400">Structure, Signal, Repeater 배치</text>
+<path d="M604 326 L604 365 L166 365 L166 409" fill="none" stroke="#6440A3" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M166 417l6 -12l-12 0Z" fill="#6440A3"/>
+<text x="377" y="353" text-anchor="middle" fill="#6440A3" font-family="Malgun Gothic, Noto Sans KR, sans-serif" font-size="17" font-weight="700">경로별로 모델 요청 묶기</text>
+<path d="M795 326 L795 409" fill="none" stroke="#6440A3" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M795 417l6 -12l-12 0Z" fill="#6440A3"/>
+<text x="866" y="375" text-anchor="middle" fill="#6440A3" font-family="Malgun Gothic, Noto Sans KR, sans-serif" font-size="17" font-weight="700">인스턴스</text>
+<rect x="29" y="417" width="274" height="106" rx="12" fill="#F1ECFF" stroke="#BDAAE8" stroke-width="1.5"/>
+<g transform="translate(44 429)">
+<path d="M6 6H22V22H6Z M10 10H18V18H10Z M10 2V6M18 2V6M10 22V26M18 22V26M2 10H6M2 18H6M22 10H26M22 18H26" fill="none" stroke="#6440A3" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="82" y="450" text-anchor="start" fill="#6440A3" font-family="Malgun Gothic, Noto Sans KR, sans-serif" font-size="20" font-weight="700">작업 스레드</text>
+<text x="166" y="479" text-anchor="middle" fill="#152B46" font-family="Arial, sans-serif" font-size="18" font-weight="400">CpuModelData</text>
+<text x="166" y="505" text-anchor="middle" fill="#152B46" font-family="Malgun Gothic, Noto Sans KR, sans-serif" font-size="18" font-weight="400">업로드 대기열에 추가</text>
+<rect x="343" y="417" width="274" height="106" rx="12" fill="#EAF3FF" stroke="#9BBFEA" stroke-width="1.5"/>
+<g transform="translate(358 429)">
+<path d="M2 9L14 3L26 9L14 15Z M2 14L14 20L26 14M2 19L14 25L26 19" fill="none" stroke="#1757AA" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="396" y="450" text-anchor="start" fill="#1757AA" font-family="Malgun Gothic, Noto Sans KR, sans-serif" font-size="20" font-weight="700">메인 스레드</text>
+<text x="480" y="479" text-anchor="middle" fill="#152B46" font-family="Malgun Gothic, Noto Sans KR, sans-serif" font-size="18" font-weight="400">GPU로 업로드</text>
+<text x="480" y="505" text-anchor="middle" fill="#152B46" font-family="Malgun Gothic, Noto Sans KR, sans-serif" font-size="18" font-weight="400">버퍼와 텍스처</text>
+<rect x="657" y="417" width="274" height="106" rx="12" fill="#F1ECFF" stroke="#BDAAE8" stroke-width="1.5"/>
+<g transform="translate(672 429)">
+<path d="M2 14Q14 -4 26 14Q14 32 2 14Z M18 14A4 4 0 1 1 10 14A4 4 0 1 1 18 14" fill="none" stroke="#6440A3" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="710" y="450" text-anchor="start" fill="#6440A3" font-family="Arial, sans-serif" font-size="20" font-weight="700">D3D11</text>
+<text x="794" y="479" text-anchor="middle" fill="#152B46" font-family="Malgun Gothic, Noto Sans KR, sans-serif" font-size="18" font-weight="400">컬링과 그리기</text>
+<text x="794" y="505" text-anchor="middle" fill="#152B46" font-family="Malgun Gothic, Noto Sans KR, sans-serif" font-size="18" font-weight="400">선택과 기즈모</text>
+<path d="M303 470 L335 470" fill="none" stroke="#6440A3" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M343 470l-12 -6l0 12Z" fill="#6440A3"/>
+<path d="M617 470 L649 470" fill="none" stroke="#1757AA" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M657 470l-12 -6l0 12Z" fill="#1757AA"/>
+</svg>

@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="zh-Hans" viewBox="0 0 960 554" width="960" height="554" role="img" aria-labelledby="title desc">
+<title id="title">源码模块如何协作</title>
+<desc id="desc">main_window 将 maploader 数据复制到 MapModel 供三类视图使用。用户操作回到 App。</desc>
+<rect x="1" y="1" width="958" height="552" rx="18" fill="#FAFCFF" stroke="#CAD6E5" stroke-width="1.5"/>
+<rect x="27" y="21" width="52" height="34" rx="8" fill="#152B46" stroke="none" stroke-width="1.5"/>
+<text x="53" y="45" text-anchor="middle" fill="white" font-family="Arial, sans-serif" font-size="21" font-weight="700">02</text>
+<text x="95" y="47" text-anchor="start" fill="#152B46" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="26" font-weight="700">源码模块如何协作</text>
+<path d="M28 73H932" fill="none" stroke="#D6DFEA" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="29" y="102" width="296" height="106" rx="12" fill="#E2F6F0" stroke="#80C9BB" stroke-width="1.5"/>
+<g transform="translate(44 114)">
+<path d="M3 6L10 3L18 6L25 3V22L18 25L10 22L3 25Z M10 3V22M18 6V25" fill="none" stroke="#006C61" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="82" y="135" text-anchor="start" fill="#006C61" font-family="Arial, sans-serif" font-size="20" font-weight="700">maploader</text>
+<text x="177" y="164" text-anchor="middle" fill="#152B46" font-family="Arial, sans-serif" font-size="18" font-weight="400">MapContext</text>
+<text x="177" y="190" text-anchor="middle" fill="#152B46" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="18" font-weight="400">源文件与编辑 ID</text>
+<rect x="387" y="102" width="544" height="106" rx="12" fill="#EAF3FF" stroke="#9BBFEA" stroke-width="1.5"/>
+<g transform="translate(402 114)">
+<path d="M2 4H26V24H2Z M2 10H26M6 7H7M11 7H12M10 10V24" fill="none" stroke="#1757AA" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="440" y="135" text-anchor="start" fill="#1757AA" font-family="Arial, sans-serif" font-size="20" font-weight="700">main_window   /   App</text>
+<text x="659" y="164" text-anchor="middle" fill="#152B46" font-family="Arial, sans-serif" font-size="18" font-weight="400">MapModel</text>
+<text x="659" y="190" text-anchor="middle" fill="#152B46" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="18" font-weight="400">协调加载、草稿和视图刷新</text>
+<path d="M325 132 L379 132" fill="none" stroke="#006C61" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M387 132l-12 -6l0 12Z" fill="#006C61"/>
+<path d="M387 184 L333 184" fill="none" stroke="#984308" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 6"/>
+<path d="M325 184l12 6l0 -12Z" fill="#984308"/>
+<text x="356" y="119" text-anchor="middle" fill="#006C61" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="17" font-weight="700">数据</text>
+<text x="356" y="169" text-anchor="middle" fill="#984308" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="17" font-weight="700">编辑</text>
+<path d="M550 208V261H166M550 261H895" fill="none" stroke="#1757AA" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M166 261 L166 292" fill="none" stroke="#1757AA" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M166 300l6 -12l-12 0Z" fill="#1757AA"/>
+<path d="M480 261 L480 292" fill="none" stroke="#1757AA" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M480 300l6 -12l-12 0Z" fill="#1757AA"/>
+<path d="M794 261 L794 292" fill="none" stroke="#1757AA" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M794 300l6 -12l-12 0Z" fill="#1757AA"/>
+<text x="318" y="249" text-anchor="middle" fill="#1757AA" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="17" font-weight="700">读取 MapModel</text>
+<path d="M211 300 L211 269" fill="none" stroke="#984308" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 6"/>
+<path d="M211 261l-6 12l12 0Z" fill="#984308"/>
+<path d="M525 300 L525 269" fill="none" stroke="#984308" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 6"/>
+<path d="M525 261l-6 12l12 0Z" fill="#984308"/>
+<path d="M839 300 L839 269" fill="none" stroke="#984308" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 6"/>
+<path d="M839 261l-6 12l12 0Z" fill="#984308"/>
+<path d="M895 261 L895 216" fill="none" stroke="#984308" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 6"/>
+<path d="M895 208l-6 12l12 0Z" fill="#984308"/>
+<text x="733" y="236" text-anchor="middle" fill="#984308" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="17" font-weight="700">视图操作回传</text>
+<rect x="29" y="300" width="274" height="106" rx="12" fill="#EAF3FF" stroke="#9BBFEA" stroke-width="1.5"/>
+<g transform="translate(44 312)">
+<path d="M2 4H26V24H2Z M2 10H26M2 17H26M10 10V24M19 10V24" fill="none" stroke="#1757AA" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="82" y="333" text-anchor="start" fill="#1757AA" font-family="Arial, sans-serif" font-size="20" font-weight="700">table</text>
+<text x="166" y="362" text-anchor="middle" fill="#152B46" font-family="Arial, sans-serif" font-size="18" font-weight="400">TableUiCache</text>
+<text x="166" y="388" text-anchor="middle" fill="#152B46" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="18" font-weight="400">表格行与跨视图定位</text>
+<rect x="343" y="300" width="274" height="106" rx="12" fill="#F1ECFF" stroke="#BDAAE8" stroke-width="1.5"/>
+<g transform="translate(358 312)">
+<path d="M2 23C14 23 7 4 24 4M6 26C19 26 12 9 26 9M5 19L10 22M10 10L16 14M18 3L20 10" fill="none" stroke="#6440A3" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="396" y="333" text-anchor="start" fill="#6440A3" font-family="Arial, sans-serif" font-size="20" font-weight="700">canvas2d</text>
+<text x="480" y="362" text-anchor="middle" fill="#152B46" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="18" font-weight="400">PlanData · ProfileData</text>
+<text x="480" y="388" text-anchor="middle" fill="#152B46" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="18" font-weight="400">平面图与纵断面图</text>
+<rect x="657" y="300" width="274" height="106" rx="12" fill="#F1ECFF" stroke="#BDAAE8" stroke-width="1.5"/>
+<g transform="translate(672 312)">
+<path d="M3 8L14 2L25 8V20L14 26L3 20Z M3 8L14 14L25 8M14 14V26M9 5L20 11" fill="none" stroke="#6440A3" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="710" y="333" text-anchor="start" fill="#6440A3" font-family="Arial, sans-serif" font-size="20" font-weight="700">canvas3d</text>
+<text x="794" y="362" text-anchor="middle" fill="#152B46" font-family="Arial, sans-serif" font-size="18" font-weight="400">Canvas3DScene</text>
+<text x="794" y="388" text-anchor="middle" fill="#152B46" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="18" font-weight="400">场景实例与拾取</text>
+<rect x="657" y="451" width="274" height="80" rx="12" fill="#F1ECFF" stroke="#BDAAE8" stroke-width="1.5"/>
+<g transform="translate(672 463)">
+<path d="M3 8L14 2L25 8V20L14 26L3 20Z M3 8L14 14L25 8M14 14V26M9 5L20 11" fill="none" stroke="#6440A3" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="710" y="484" text-anchor="start" fill="#6440A3" font-family="Arial, sans-serif" font-size="20" font-weight="700">model_loader</text>
+<text x="794" y="513" text-anchor="middle" fill="#152B46" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="18" font-weight="400">网格与材质</text>
+<path d="M794 451 L794 414" fill="none" stroke="#6440A3" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M794 406l-6 12l12 0Z" fill="#6440A3"/>
+<rect x="29" y="451" width="588" height="80" rx="12" fill="#EDF1F6" stroke="#BECBDC" stroke-width="1.5"/>
+<g transform="translate(44 463)">
+<path d="M10 17L18 9M9 10L5 14A6 6 0 0 0 14 23L18 19M10 8L14 4A6 6 0 0 1 23 13L19 17" fill="none" stroke="#43556F" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="82" y="484" text-anchor="start" fill="#43556F" font-family="Arial, sans-serif" font-size="20" font-weight="700">src/shared</text>
+<text x="323" y="513" text-anchor="middle" fill="#152B46" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="18" font-weight="400">主程序与 maploader 共同链接的轨道算法</text>
+</svg>

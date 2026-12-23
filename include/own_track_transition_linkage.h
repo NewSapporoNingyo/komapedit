@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <optional>
+#include <utility>
 #include <vector>
 
 // Curve/Gradient BeginTransition belongs to the next source-order statement
@@ -55,6 +56,33 @@ inline bool consumes_gradient_transition(const Event& event) {
         event.kind == EventKind::GradientEnd;
 }
 
+struct PairingState {
+    enum class Action { None, Begin, Consume };
+    struct Step {
+        Action action;
+        std::optional<size_t> previous;
+    };
+
+    Step advance(const Event& event) {
+        if (event.kind == EventKind::CurveBeginTransition) {
+            return {Action::Begin, std::exchange(curve, event.source_index)};
+        }
+        if (event.kind == EventKind::GradientBeginTransition) {
+            return {Action::Begin, std::exchange(gradient, event.source_index)};
+        }
+        if (consumes_curve_transition(event)) {
+            return {Action::Consume, std::exchange(curve, std::nullopt)};
+        }
+        if (consumes_gradient_transition(event)) {
+            return {Action::Consume, std::exchange(gradient, std::nullopt)};
+        }
+        return {Action::None, std::nullopt};
+    }
+
+    std::optional<size_t> curve;
+    std::optional<size_t> gradient;
+};
+
 inline Linkage pair_transitions(std::vector<Event> events) {
     std::stable_sort(events.begin(), events.end(), [](const Event& left, const Event& right) {
         if (left.order != right.order) return left.order < right.order;
@@ -62,31 +90,18 @@ inline Linkage pair_transitions(std::vector<Event> events) {
     });
 
     Linkage result;
-    std::optional<size_t> curve_pending;
-    std::optional<size_t> gradient_pending;
-    auto replace_pending = [&](std::optional<size_t>& pending, size_t source_index) {
-        if (pending) result.orphan_transition_source_indices.push_back(*pending);
-        pending = source_index;
-    };
-    auto consume = [&](std::optional<size_t>& pending, size_t primary_source_index) {
-        if (!pending) return;
-        result.pairs.push_back(Pair{*pending, primary_source_index});
-        pending.reset();
-    };
-
+    PairingState state;
     for (const Event& event : events) {
-        if (event.kind == EventKind::CurveBeginTransition) {
-            replace_pending(curve_pending, event.source_index);
-        } else if (event.kind == EventKind::GradientBeginTransition) {
-            replace_pending(gradient_pending, event.source_index);
-        } else if (consumes_curve_transition(event)) {
-            consume(curve_pending, event.source_index);
-        } else if (consumes_gradient_transition(event)) {
-            consume(gradient_pending, event.source_index);
+        const auto step = state.advance(event);
+        if (!step.previous) continue;
+        if (step.action == PairingState::Action::Begin) {
+            result.orphan_transition_source_indices.push_back(*step.previous);
+        } else {
+            result.pairs.push_back(Pair{*step.previous, event.source_index});
         }
     }
-    if (curve_pending) result.orphan_transition_source_indices.push_back(*curve_pending);
-    if (gradient_pending) result.orphan_transition_source_indices.push_back(*gradient_pending);
+    if (state.curve) result.orphan_transition_source_indices.push_back(*state.curve);
+    if (state.gradient) result.orphan_transition_source_indices.push_back(*state.gradient);
     return result;
 }
 

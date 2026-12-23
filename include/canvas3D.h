@@ -17,10 +17,12 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 struct ID3D11Device;
 struct MapModel;
+struct Matrix;
 
 struct Canvas3DTrackPoint {
     double distance = 0.0;
@@ -39,6 +41,15 @@ struct Canvas3DTrackPath {
     bool visible = true;
 };
 
+struct Canvas3DOtherTrackPreview {
+    Canvas3DTrackPath path;
+    std::vector<std::pair<std::string, double>> moved_markers;
+    std::vector<std::pair<std::string, std::string>> marker_labels;
+};
+
+Canvas3DTrackPath make_canvas3d_other_track_path(const std::string& key, const Matrix& points,
+                                                ImVec4 color, bool visible);
+
 struct Canvas3DTrackVisibility {
     std::string key;
     bool visible = true;
@@ -47,7 +58,12 @@ struct Canvas3DTrackVisibility {
 enum class Canvas3DSceneInteractionMode {
     Move,
     Select,
-    MileageSelect,
+    NewAtMileage,
+};
+
+enum class Canvas3DPlacementGizmoMode {
+    Translate,
+    Rotate,
 };
 
 enum class Canvas3DSceneObjectKind {
@@ -295,6 +311,13 @@ struct Canvas3DSceneRenderContractResult {
     bool picking = true;
     bool cache_budget = true;
     bool fps_counter = true;
+    bool rotation_gizmo = true;
+    bool marker_index_retry = true;
+    bool model_preview_reference_grid = true;
+    std::optional<bool> put_between_worker;
+    std::optional<bool> put_between_refresh;
+    std::optional<bool> background_order;
+    size_t marker_index_retry_cases = 0;
     size_t cases = 0;
     size_t peak_cached_worlds = 0;
     size_t peak_cache_bytes = 0;
@@ -311,6 +334,7 @@ struct Canvas3DSceneLoaderContractResult {
     bool copy_exception = false;
     bool put_between_exception = false;
     bool subset_requeue = false;
+    bool active_worker_queue = false;
     bool removal_only_cancel = false;
     bool release_balance = false;
     bool texture_allocation_cleanup = false;
@@ -320,6 +344,9 @@ struct Canvas3DSceneLoaderContractResult {
     bool put_between_preparation = false;
     bool geometry_model_reuse = false;
     bool full_model_reload = false;
+    bool put_between_model_reload = false;
+    bool shader_pipeline_retry = false;
+    bool model_preview_reference_grid = false;
     size_t geometry_model_load_count = 0;
     size_t full_model_load_count = 0;
     float geometry_model_bounds_max_x = 0.0f;
@@ -366,7 +393,6 @@ struct Canvas3DSceneMapRefreshOptions {
 struct Canvas3DSceneUiText {
     const char* mileage = "Mileage";
     const char* unit_m = "m";
-    const char* add_map_element_at_mileage = "Add Map Element at Current Mileage";
     const char* switch_signal_aspect = "Switch Signal Aspect";
     const char* element_properties = "Properties/Edit";
     const char* delete_element = "Delete";
@@ -440,6 +466,7 @@ enum class Canvas3DSceneEditKind {
     Signal,
     Repeater,
     Sound3D,
+    OtherTrackChange,
 };
 
 struct Canvas3DPlacementEditTarget {
@@ -452,6 +479,9 @@ struct Canvas3DPlacementEditTarget {
     int put_between_flag = 0;
     double distance = 0.0;
     bool placement_distance_gizmo = false;
+    bool placement_rotation_gizmo = false;
+    bool other_track_x = false;
+    bool other_track_y = false;
     bool has_repeater_end_distance = false;
     double repeater_end_distance = 0.0;
     double x = 0.0;
@@ -476,6 +506,14 @@ enum class Canvas3DSceneDragTarget {
     PlacementDistance,
     PutBetweenDistance,
     RepeaterEndDistance,
+    PlacementRotation,
+};
+
+enum class Canvas3DSceneDragPhase {
+    Update,
+    Begin,
+    Finish,
+    Cancel,
 };
 
 struct Canvas3DPlacementDragUpdate {
@@ -488,6 +526,8 @@ struct Canvas3DPlacementDragUpdate {
     double x = 0.0;
     double y = 0.0;
     double z = 0.0;
+    double angle_degrees = 0.0;
+    Canvas3DSceneDragPhase phase = Canvas3DSceneDragPhase::Update;
 };
 
 struct Canvas3DSceneFrameResult {
@@ -519,7 +559,9 @@ public:
     const std::string& model_path() const;
     void set_background_color(ImVec4 color);
 
-    void render(ImVec2 size);
+    void render(ImVec2 size, bool show_reference_grid = false);
+    bool render_model_image(ImVec2 size, float yaw, float pitch, float distance_factor,
+                            bool show_reference_grid, std::string& error);
     bool load_scene(Canvas3DScene scene, std::string& error,
                     bool preserve_loaded_models = false,
                     bool preserve_camera = false);
@@ -568,14 +610,20 @@ public:
     bool set_scene_placement_edit_target(const Canvas3DPlacementEditTarget& target,
                                          bool show_gizmo);
     bool update_scene_placement_instance(const Canvas3DPlacementEditTarget& target);
+    bool set_scene_other_track_preview(std::vector<Canvas3DOtherTrackPreview> tracks,
+                                       std::string& error);
     bool set_scene_repeater_edit_target(const Canvas3DPlacementEditTarget& target,
                                         bool show_gizmo);
     bool update_scene_repeater_segment(const Canvas3DPlacementEditTarget& target);
     void clear_scene_placement_edit_target();
+    std::optional<Canvas3DPlacementGizmoMode> scene_placement_gizmo_mode() const;
+    bool set_scene_placement_gizmo_mode(Canvas3DPlacementGizmoMode mode);
     Canvas3DSceneFrameResult render_scene_preview(
         ImVec2 size,
         const Canvas3DSceneUiText& ui_text = Canvas3DSceneUiText{},
         const Canvas3DSceneContextMenuOptions& context_menu_options = Canvas3DSceneContextMenuOptions{});
+    bool render_scene_image(ImVec2 size, float vertical_fov, const Canvas3DSceneUiText& ui_text,
+                            std::string& error);
 
 private:
     struct Impl;

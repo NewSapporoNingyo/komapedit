@@ -77,19 +77,20 @@ void App::stop_loader() {
     if (load_state_.worker.joinable()) load_state_.worker.join();
 }
 
-void App::discard_pending_load_result() {
+std::optional<App::LoadResult> App::take_pending_load_result() {
     std::lock_guard<std::mutex> lock(load_state_.result_mutex);
-    if (load_state_.pending_result && load_state_.pending_result->handle) {
-        kv_free(load_state_.pending_result->handle);
-    }
-    load_state_.pending_result.reset();
+    return std::exchange(load_state_.pending_result, std::nullopt);
+}
+
+void App::discard_pending_load_result() {
+    take_pending_load_result();
 }
 
 void App::publish_load_result(LoadResult result) {
     {
         std::lock_guard<std::mutex> lock(load_state_.result_mutex);
-        load_state_.running = false;
         load_state_.pending_result = std::move(result);
+        load_state_.running = false;
     }
 #ifndef NDEBUG
     while (load_state_.debug_pause_after_publish.load()) std::this_thread::yield();
@@ -97,11 +98,30 @@ void App::publish_load_result(LoadResult result) {
     wake_main_window();
 }
 
+namespace {
+
+MapViewRestoreState::OtherTrainDefinitionKey other_train_definition_key(const TableRow& row) {
+    return {normalize_train_lookup_key(table_cell(row, "trainKey")),
+            ascii_lower(table_cell(row, "sourceFilePath")),
+            ascii_lower(table_cell(row, "resolvedFilePath")),
+            table_cell(row, "trackKey"), table_cell(row, "direction"), table_cell(row, "distance")};
+}
+
+}  // namespace
+
 MapViewRestoreState App::capture_map_view_state() const {
     MapViewRestoreState state;
     for (const auto& track : model_.other_tracks) {
         state.other_tracks.emplace(track.key, MapViewRestoreState::OtherTrackSettings{
             track.visible, track.color, track.range_min, track.range_max});
+    }
+    if (!other_train_path_visible_.empty()) {
+        state.other_train_map_key = normalized_path_key(file_path_);
+        for (size_t index = other_train_path_visible_.size(); index != 0; --index) {
+            const size_t row_index = index - 1;
+            state.other_train_visibility[other_train_definition_key(model_.other_trains[row_index])]
+                .push_back(other_train_path_visible_[row_index]);
+        }
     }
     state.has_cp = has_model_ && model_.has_cp_arb;
     std::copy(std::begin(model_.cp_arb), std::end(model_.cp_arb), state.cp.begin());
@@ -115,24 +135,15 @@ void App::handle_loader_start_failure(const std::string& error) {
     load_state_.running = false;
     load_state_.pending_started_at.reset();
     set_program_status("status.map_load_failed");
-    KME_ADD_LOG(LogSeverity::Error,
-            "[ERROR]failed to start map loader: " + error);
+    KME_ADD_LOG(LogSeverity::Error, "failed to start map loader: " + error);
 }
 
 void App::poll_loader() {
-    std::optional<LoadResult> result;
-    {
-        std::lock_guard<std::mutex> lock(load_state_.result_mutex);
-        if (load_state_.pending_result) {
-            result = std::move(load_state_.pending_result);
-            load_state_.pending_result.reset();
-        }
-    }
-    if (result) apply_load_result(std::move(*result));
+    if (auto result = take_pending_load_result()) apply_load_result(std::move(*result));
 }
 
 bool App::on_frame_presented() {
-    if (!edit_ui_operation_pending()) return false;
+    if (pending_edit_ui_operation_.operation == PendingEditUiOperation::None) return false;
     if (pending_edit_ui_operation_.progress_rendered) {
         pending_edit_ui_operation_.progress_presented = true;
         pending_edit_ui_operation_.progress_rendered = false;
@@ -158,6 +169,7 @@ void App::open_document(std::string path, bool record_history,
 }
 
 void App::reset_document_for_open(bool preserve_scene_preview) {
+    invalidate_map_edit_queue();
     stop_loader();
     discard_pending_load_result();
     if (handle_) {
@@ -174,7 +186,6 @@ void App::reset_document_for_open(bool preserve_scene_preview) {
     pending_include_file_insert_request_.reset();
     pending_new_file_create_request_.reset();
     pending_resource_list_file_change_request_.reset();
-    resource_list_file_change_confirmation_.reset();
     new_file_wizard_ = NewFileWizardState{};
     pending_document_open_.reset();
     popups_.resource_list_file_change_confirm = false;
@@ -231,7 +242,7 @@ void App::perform_open_document(PendingDocumentOpen request) {
                        std::move(request.background_to_restore),
                        request.preserve_scene_preview_models,
                        request.preserve_scene_preview_camera, std::move(view_to_restore),
-                       request.notify_creator_messages);
+                       request.notify_creator_messages, false);
         return;
     }
 
@@ -267,35 +278,38 @@ void App::perform_open_document(PendingDocumentOpen request) {
     }
     snapshot_owner.reset();
 
-    uint64_t candidate_count = 0;
-    const KvScenarioRouteCandidate* candidates =
-        kv_resolve_scenario_routes(request.path.c_str(), &candidate_count);
-    if (!candidates || candidate_count == 0 ||
-        candidate_count > static_cast<uint64_t>(std::numeric_limits<size_t>::max())) {
-        const char* error = kv_get_last_error();
+    std::vector<ScenarioRoutePickItem> items;
+    std::string route_error;
+    if (scenario_preview_->routes.empty()) {
+        route_error = "Scenario file has no Route entry: " + request.path;
+    } else {
+        const auto scenario_path = std::filesystem::absolute(kme::maploader::path_from_utf8(request.path));
+        const auto root = scenario_path.lexically_normal().parent_path();
+        items.reserve(scenario_preview_->routes.size());
+        for (const auto& row : scenario_preview_->routes) {
+            const auto resolved = kme::maploader::join_utf8_path(root, row.path).lexically_normal();
+            std::error_code file_error;
+            if (!std::filesystem::is_regular_file(resolved, file_error)) {
+                route_error = "Scenario Route target does not exist: " + resolved.u8string();
+                break;
+            }
+            items.push_back({row.path, resolved.u8string()});
+        }
+    }
+    if (!route_error.empty()) {
         set_program_status("status.scenario_loaded");
         KME_ADD_LOG(LogSeverity::Warning,
-                std::string("Scenario route is unavailable: ") +
-                    (error && *error ? error : "maploader failed") +
-                    "; Scenario-only editing remains available.");
-        kv_free_scenario_candidates(candidates);
+                "Scenario route is unavailable: " + route_error +
+                "; Scenario-only editing remains available.");
         return;
     }
-
-    std::vector<ScenarioRoutePickItem> items;
-    items.reserve(static_cast<size_t>(candidate_count));
-    for (uint64_t i = 0; i < candidate_count; ++i) {
-        items.push_back(ScenarioRoutePickItem{candidates[i].route_text,
-                                              candidates[i].resolved_path});
-    }
-    kv_free_scenario_candidates(candidates);
     if (items.size() == 1) {
         const ScenarioRoutePickItem& item = items.front();
         begin_map_load(item.resolved_path, request.preserve_settings, request.record_history,
                        std::move(request.background_to_restore),
                        request.preserve_scene_preview_models,
                        request.preserve_scene_preview_camera, std::move(view_to_restore),
-                       request.notify_creator_messages);
+                       request.notify_creator_messages, false);
         KME_ADD_LOG("Opened via scenario: " + request.path);
         KME_ADD_LOG("Resolved route: " + item.route_text + " -> " + item.resolved_path);
         return;
@@ -324,14 +338,17 @@ void App::begin_map_load(std::string path, bool preserve_settings, bool record_h
                          bool preserve_scene_preview_models,
                          bool preserve_scene_preview_camera,
                          std::optional<MapViewRestoreState> view_to_restore,
-                         bool notify_creator_messages) {
+                         bool notify_creator_messages, bool start_log_session) {
     if (path.empty() || load_state_.running || edit_ui_operation_pending()) return;
+    invalidate_map_edit_queue();
     auto load_started_at = std::chrono::steady_clock::now();
+    close_background_adjust();
 
     if (preserve_settings && !view_to_restore) view_to_restore = capture_map_view_state();
 
     stop_loader();
-    {
+    discard_pending_load_result();
+    if (start_log_session) {
         std::lock_guard<std::mutex> lock(log_mutex_);
         logs_.clear();
         ++log_revision_;
@@ -394,10 +411,11 @@ void App::begin_edit_metadata_load() {
     const double cp2 = has_cp ? model_.cp_arb[2] : 25.0;
 
     stop_loader();
+    discard_pending_load_result();
     load_state_.running = true;
     load_state_.pending_started_at.reset();
     set_program_status("status.edit.loading_metadata");
-    KME_ADD_LOG("[info]loading edit metadata");
+    KME_ADD_LOG(LogSeverity::Info, "loading edit metadata");
 
     LoadModelOptions load_options;
     load_options.full_edit_registry = true;
@@ -416,6 +434,25 @@ void App::begin_edit_metadata_load() {
     }
 }
 
+void App::adopt_map_load_data(LoadResult& result) {
+    kv_free(std::exchange(handle_, result.handle.release()));
+    model_ = std::move(result.model);
+    edit_registry_loaded_ = result.full_edit_registry;
+}
+
+#ifndef NDEBUG
+void App::adopt_headless_map(LoadResult& result, double unit_distance) {
+    adopt_map_load_data(result);
+    file_path_ = result.path;
+    unit_distance_ = unit_distance;
+    has_model_ = true;
+    edit_mode_enabled_ = true;
+    edit_memory_matches_pending_ledger_ = true;
+    dmin_ = model_.default_min;
+    dmax_ = model_.default_max;
+}
+#endif
+
 void App::apply_load_result(LoadResult result) {
     if (result.edit_metadata_only) {
         apply_edit_metadata_result(std::move(result));
@@ -426,31 +463,35 @@ void App::apply_load_result(LoadResult result) {
         pending_scene_preview_started_at_.reset();
         set_program_status("status.map_load_failed");
         KME_ADD_LOG(LogSeverity::Error, "Error during loading: " + result.error);
-        if (result.handle) kv_free(result.handle);
         return;
     }
-    if (handle_) kv_free(handle_);
-    handle_ = result.handle;
-    model_ = std::move(result.model);
-    edit_registry_loaded_ = result.full_edit_registry;
+    adopt_map_load_data(result);
     // A full disk load creates a new maploader identity session. Never keep an
     // inspector request or pending ledger whose stable editIds belong to the
     // replaced handle, including an ordinary same-file Reload with no changes.
     clear_pending_edit_state();
-    edit_memory_matches_pending_ledger_ = pending_edit_changes_.empty();
     invalidate_table_cache();
     has_model_ = true;
     rebuild_marker_overlay_cache();
     reset_marker_visibility();
+    if (result.view_to_restore && !result.view_to_restore->other_train_visibility.empty() &&
+        result.view_to_restore->other_train_map_key == normalized_path_key(result.path)) {
+        auto& visibility = result.view_to_restore->other_train_visibility;
+        for (size_t index = 0; index < model_.other_trains.size(); ++index) {
+            const auto saved = visibility.find(other_train_definition_key(model_.other_trains[index]));
+            if (saved == visibility.end()) continue;
+            other_train_path_visible_[index] = saved->second.back();
+            saved->second.pop_back();
+            if (saved->second.empty()) visibility.erase(saved);
+        }
+    }
     scene_preview_dirty_ = true;
     scene_preview_preserve_models_on_rebuild_ =
         scene_preview_started_ && result.preserve_scene_preview_models;
     scene_preview_preserve_camera_on_rebuild_ =
         scene_preview_started_ && result.preserve_scene_preview_camera;
-    if (!scene_preview_started_ && scene_preview_canvas_) {
+    if (!scene_preview_started_) {
         scene_preview_canvas_->clear_scene();
-        scene_preview_preserve_models_on_rebuild_ = false;
-        scene_preview_preserve_camera_on_rebuild_ = false;
     }
     file_path_ = result.path;
     refresh_text_preview_after_map_load();
@@ -492,11 +533,11 @@ void App::apply_load_result(LoadResult result) {
         touch_recent_map(scenario_source_path_.empty() ? result.path : scenario_source_path_);
     }
     refresh_creator_message_history(result.notify_creator_messages);
-    if (scene_auto_load_on_map_open_ && !scene_preview_started_) {
+    if (view_3d_.scene_auto_load_on_map_open && !scene_preview_started_) {
         start_scene_preview();
     }
     load_state_.pending_started_at = result.started_at;
-    if (!show_plots_window_) finish_pending_load_timing_after_plan_data_ready();
+    if (!window_visibility_.show_plots_window) finish_pending_load_timing_after_plan_data_ready();
     if (edit_mode_enabled_ && has_model_ && !file_path_.empty() &&
         !edit_registry_loaded_ && !load_state_.running) {
         begin_edit_metadata_load();
@@ -505,7 +546,11 @@ void App::apply_load_result(LoadResult result) {
 
 bool source_file_hashes_match(const MapModel& current, const MapModel& edit_model,
                               std::string& error) {
-    std::map<std::string, std::string> current_hashes;
+    if (current.edit_files.size() != edit_model.edit_files.size()) {
+        error = "source file set changed since preview load";
+        return false;
+    }
+    std::map<std::string_view, std::string_view> current_hashes;
     for (const EditSourceFileInfo& file : current.edit_files) {
         current_hashes[file.file_path] = file.source_hash;
     }
@@ -515,7 +560,7 @@ bool source_file_hashes_match(const MapModel& current, const MapModel& edit_mode
             error = "edit metadata includes a source file that is not in the current preview: " + file.file_path;
             return false;
         }
-        if (!it->second.empty() && !file.source_hash.empty() && it->second != file.source_hash) {
+        if (it->second != file.source_hash) {
             error = "source file changed since preview load: " + file.file_path;
             return false;
         }
@@ -534,54 +579,6 @@ bool table_row_count_matches(const char* label,
     return false;
 }
 
-struct EditMetadataTableRows {
-    const char* label;
-    std::vector<TableRow> MapModel::* member;
-};
-
-constexpr std::array<EditMetadataTableRows, 38> k_edit_metadata_table_rows = {{
-    {"curve", &MapModel::curve_rows},
-    {"gradient", &MapModel::gradient_rows},
-    {"otherTrack.change", &MapModel::other_track_changes},
-    {"station.put", &MapModel::station_list_rows},
-    {"station.list", &MapModel::station_definition_rows},
-    {"structure.put", &MapModel::structures},
-    {"structure.between", &MapModel::structures_between},
-    {"structure.model", &MapModel::structure_models},
-    {"otherTrain.definition", &MapModel::other_trains},
-    {"otherTrain.stop", &MapModel::other_train_stops},
-    {"otherTrain.structureKey", &MapModel::other_train_structure_keys},
-    {"otherTrain.sound3DKey", &MapModel::other_train_sound_3d_keys},
-    {"signal.aspect", &MapModel::signal_aspects},
-    {"signal.put", &MapModel::signals},
-    {"beacon.put", &MapModel::beacons},
-    {"preTrain.pass", &MapModel::pretrains},
-    {"sound.list", &MapModel::sound_list},
-    {"sound3D.list", &MapModel::sound_3d_list},
-    {"repeater", &MapModel::repeaters},
-    {"irregularity.change", &MapModel::irregularities},
-    {"mapSound.play", &MapModel::map_sounds},
-    {"mapSound3D.put", &MapModel::map_sound_3d},
-    {"rollingNoise.change", &MapModel::rolling_noises},
-    {"flangeNoise.change", &MapModel::flange_noises},
-    {"jointNoise.play", &MapModel::joint_noises},
-    {"background.change", &MapModel::backgrounds},
-    {"adhesion.change", &MapModel::adhesions},
-    {"cabIlluminance.change", &MapModel::cab_illuminance},
-    {"fog.change", &MapModel::fogs},
-    {"legacyFog.change", &MapModel::legacy_fogs},
-    {"light.ambient", &MapModel::light_ambient},
-    {"light.diffuse", &MapModel::light_diffuse},
-    {"light.direction", &MapModel::light_direction},
-    {"drawDistance.change", &MapModel::draw_distances},
-    {"speedlimit", &MapModel::speed_limit_rows},
-    {"section.begin", &MapModel::section_begins},
-    {"section.speedLimit", &MapModel::section_speed_limits},
-    {"creator.message", &MapModel::creator_messages},
-}};
-
-constexpr size_t k_own_track_edit_metadata_row_count = 3;
-
 bool edit_metadata_row_counts_match(const MapModel& current, const MapModel& edit_model,
                                     std::string& error) {
     for (const EditMetadataTableRows& rows : k_edit_metadata_table_rows) {
@@ -599,7 +596,8 @@ bool edit_metadata_row_counts_match(const MapModel& current, const MapModel& edi
         const TrackEvent& edited = edit_model.own_events[i];
         if (preview.distance != edited.distance || preview.key != edited.key ||
             preview.flag != edited.flag || preview.value_number != edited.value_number ||
-            preview.number != edited.number || preview.text != edited.text) {
+            preview.number != edited.number || preview.text != edited.text ||
+            preview.continues != edited.continues) {
             error = "edit metadata event value mismatch for own_track at index " +
                 std::to_string(i);
             return false;
@@ -616,10 +614,10 @@ bool edit_metadata_row_counts_match(const MapModel& current, const MapModel& edi
 }
 
 void merge_table_row_edit_metadata(std::vector<TableRow>& current,
-                                   const std::vector<TableRow>& edit_rows) {
+                                   std::vector<TableRow>& edit_rows) {
     for (size_t i = 0; i < current.size(); ++i) {
-        current[i].edit_id = edit_rows[i].edit_id;
-        current[i].source = edit_rows[i].source;
+        current[i].edit_id = std::move(edit_rows[i].edit_id);
+        current[i].source = std::move(edit_rows[i].source);
     }
 }
 
@@ -629,27 +627,32 @@ void merge_edit_metadata(MapModel& current, MapModel&& edit_model) {
     current.edit_elements = std::move(edit_model.edit_elements);
     for (size_t i = 0; i < current.resource_list_sources.size(); ++i) {
         current.resource_list_sources[i].edit_id =
-            edit_model.resource_list_sources[i].edit_id;
+            std::move(edit_model.resource_list_sources[i].edit_id);
     }
     for (size_t i = 0; i < current.own_events.size(); ++i) {
         current.own_events[i].source_row_index =
             edit_model.own_events[i].source_row_index;
+        current.own_events[i].source_order = edit_model.own_events[i].source_order;
     }
-    for (size_t i = 0; i < k_edit_metadata_table_rows.size(); ++i) {
-        const EditMetadataTableRows& rows = k_edit_metadata_table_rows[i];
-        merge_table_row_edit_metadata(current.*(rows.member), edit_model.*(rows.member));
-        if (i + 1 == k_own_track_edit_metadata_row_count) {
-            annotate_own_track_transition_links(current);
+    for (const auto& rows : k_edit_metadata_table_rows) {
+        merge_table_row_edit_metadata(current.*rows.member, edit_model.*rows.member);
+    }
+    for (auto member : {&MapModel::sound_list, &MapModel::sound_3d_list}) {
+        auto& current_rows = current.*member;
+        auto& editable_rows = edit_model.*member;
+        for (size_t i = 0; i < current_rows.size(); ++i) {
+            current_rows[i].cells.at("bufferCount") =
+                std::move(editable_rows[i].cells.at("bufferCount"));
         }
     }
+    annotate_own_track_transition_links(current);
     bind_station_position_edit_ids(current);
 }
 
 void App::apply_edit_metadata_result(LoadResult result) {
     if (!result.ok) {
         set_program_status("status.map_loaded");
-        KME_ADD_LOG("[error]edit metadata load failed: " + result.error);
-        if (result.handle) kv_free(result.handle);
+        KME_ADD_LOG(LogSeverity::Error, "edit metadata load failed: " + result.error);
         return;
     }
     std::string error;
@@ -662,15 +665,13 @@ void App::apply_edit_metadata_result(LoadResult result) {
     }
     if (!error.empty()) {
         set_program_status("status.map_loaded");
-        KME_ADD_LOG("[warn]edit metadata discarded: " + error);
-        KME_ADD_LOG("[warn]reload from disk before editing this map");
-        if (result.handle) kv_free(result.handle);
+        KME_ADD_LOG(LogSeverity::Warning, "edit metadata discarded: " + error);
+        KME_ADD_LOG(LogSeverity::Warning, "reload from disk before editing this map");
         return;
     }
 
     if (handle_) kv_free(handle_);
-    handle_ = result.handle;
-    result.handle = nullptr;
+    handle_ = result.handle.release();
     distance_resolution_choices_.clear();
     distance_resolution_workflow_ = DistanceResolutionWorkflowState{};
     distance_resolution_attempt_history_ = DistanceResolutionAttemptHistory{};
@@ -684,20 +685,16 @@ void App::apply_edit_metadata_result(LoadResult result) {
     if (scene_preview_started_ && scene_preview_canvas_) {
         std::string scene_error;
         if (!scene_preview_canvas_->refresh_scene_dynamic_content(model_, station_jump_index_, scene_error)) {
-            KME_ADD_LOG("[warn]3D scene dynamic metadata refresh failed, scheduling full rebuild: " +
+            KME_ADD_LOG(LogSeverity::Warning, "3D scene dynamic metadata refresh failed, scheduling full rebuild: " +
                     (scene_error.empty() ? std::string("unknown error") : scene_error));
-            scene_preview_dirty_ = true;
-            scene_preview_preserve_models_on_rebuild_ = true;
-            scene_preview_preserve_camera_on_rebuild_ = true;
+            invalidate_scene_preview_preserving_view();
         } else if (!scene_preview_canvas_->refresh_scene_route_stations(model_, scene_error)) {
-            KME_ADD_LOG("[warn]3D scene marker metadata refresh failed, scheduling full rebuild: " +
+            KME_ADD_LOG(LogSeverity::Warning, "3D scene marker metadata refresh failed, scheduling full rebuild: " +
                     (scene_error.empty() ? std::string("unknown error") : scene_error));
-            scene_preview_dirty_ = true;
-            scene_preview_preserve_models_on_rebuild_ = true;
-            scene_preview_preserve_camera_on_rebuild_ = true;
+            invalidate_scene_preview_preserving_view();
         }
     }
-    KME_ADD_LOG("[info]edit metadata loaded");
+    KME_ADD_LOG(LogSeverity::Info, "edit metadata loaded");
     set_program_status(edit_mode_enabled_ ? "status.edit.mode_enabled" : "status.map_loaded");
 }
 
@@ -714,12 +711,13 @@ void App::finish_pending_load_timing(std::chrono::steady_clock::time_point finis
 }
 
 void App::regenerate_geometry() {
-    if (!handle_ || load_state_.running) return;
+    if (!handle_ || load_state_.running || map_edit_queue_busy()) return;
     if (!kv_generate_geometry(handle_, unit_distance_, 1, cp_start_, cp_end_, cp_interval_)) {
         const char* err = kv_get_last_error();
-        KME_ADD_LOG(std::string("[ERROR]") + (err ? err : "geometry failed"));
+        KME_ADD_LOG(LogSeverity::Error, err ? err : "geometry failed");
         return;
     }
+    map_edit_replay_.reset();
     std::map<std::string, MapViewRestoreState::OtherTrackSettings> old_other;
     for (const auto& t : model_.other_tracks) {
         old_other[t.key] = {t.visible, t.color, t.range_min, t.range_max};
@@ -753,7 +751,7 @@ void App::regenerate_geometry() {
         for (const std::string& warning : model_.scene_track_key_warnings) add_forwarded_log(warning);
         KME_ADD_LOG("Geometry regenerated by maploader");
     } catch (const std::exception& e) {
-        KME_ADD_LOG(std::string("[ERROR]") + e.what());
+        KME_ADD_LOG(LogSeverity::Error, e.what());
     }
 }
 
@@ -775,7 +773,7 @@ App::LoadResult App::load_map_worker(std::string path, double unit_distance, boo
     out.load_profile = options.load_profile;
     auto maploader_started_at = std::chrono::steady_clock::now();
     unsigned load_flags = options.full_edit_registry ? KV_LOAD_EDIT_METADATA : KV_LOAD_PREVIEW;
-    void* handle = kv_load_map_ex(path.c_str(), unit_distance, load_flags);
+    MapHandle handle(kv_load_map_ex(path.c_str(), unit_distance, load_flags));
     auto maploader_finished_at = std::chrono::steady_clock::now();
     out.maploader_seconds = std::chrono::duration<double>(maploader_finished_at - maploader_started_at).count();
     if (!handle) {
@@ -785,17 +783,16 @@ App::LoadResult App::load_map_worker(std::string path, double unit_distance, boo
         return out;
     }
     if (has_cp) {
-        if (!kv_generate_geometry(handle, unit_distance, 1, cp_start, cp_end, cp_step)) {
+        if (!kv_generate_geometry(handle.get(), unit_distance, 1, cp_start, cp_end, cp_step)) {
             const char* err = kv_get_last_error();
             out.error = err ? err : "geometry failed";
             out.elapsed_seconds = elapsed_seconds();
-            kv_free(handle);
             return out;
         }
     }
     try {
         auto model_started_at = std::chrono::steady_clock::now();
-        out.model = build_model_from_handle(handle, path, options);
+        out.model = build_model_from_handle(handle.get(), path, options);
         out.model_build_seconds = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - model_started_at).count();
         if (has_cp) {
@@ -804,13 +801,12 @@ App::LoadResult App::load_map_worker(std::string path, double unit_distance, boo
             out.model.cp_arb[1] = cp_end;
             out.model.cp_arb[2] = cp_step;
         }
-        out.handle = handle;
+        out.handle = std::move(handle);
         out.ok = true;
         out.elapsed_seconds = elapsed_seconds();
     } catch (const std::exception& e) {
         out.error = e.what();
         out.elapsed_seconds = elapsed_seconds();
-        kv_free(handle);
     }
     return out;
 }

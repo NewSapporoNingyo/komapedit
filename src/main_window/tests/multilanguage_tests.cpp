@@ -57,7 +57,7 @@ std::multiset<std::string> placeholders(std::string_view text) {
 }
 
 bool complete_translations(const Translation& translation) {
-    constexpr std::size_t expected_key_count = 606;
+    constexpr std::size_t expected_key_count = 626;
     struct LanguageTable {
         const char* name;
         Language language;
@@ -68,11 +68,18 @@ bool complete_translations(const Translation& translation) {
         {"zh", Language::Zh, &translation.zh},
         {"zh-TW", Language::ZhTw, &translation.zh_tw},
         {"zh-HK", Language::ZhHk, &translation.zh_hk},
-        {"ja", Language::Ja, &translation.ja}
+        {"ja", Language::Ja, &translation.ja},
+        {"ko", Language::Ko, &translation.ko}
     };
     for (const auto& table : tables) {
         if (table.texts->size() != expected_key_count) {
             std::cerr << "unexpected translation map size: " << table.name << '\n';
+            return false;
+        }
+        const auto about = table.texts->find("about.text");
+        if (about == table.texts->end() ||
+            placeholders(about->second) != std::multiset<std::string>{"{version}"}) {
+            std::cerr << "expected one About version placeholder: " << table.name << '\n';
             return false;
         }
         for (const auto& [key, english] : translation.en) {
@@ -99,13 +106,22 @@ bool complete_translations(const Translation& translation) {
 int main() {
     const Translation translation;
     bool ok = complete_translations(translation);
+    ok = expect_value(translation.zh, "button.yes", "是") && ok;
+    ok = expect_value(translation.zh, "button.no", "否") && ok;
+    ok = expect_value(translation.ko, "menu.lang", "언어") && ok;
+    ok = expect_value(translation.ko, "button.save", "저장") && ok;
+    ok = expect_value(translation.ko, "button.apply", "적용") && ok;
+    ok = expect_value(translation.ko, "button.revert_all", "모두 되돌리기") && ok;
+    ok = expect_value(translation.ko, "button.reset", "초기화") && ok;
+    ok = expect_value(translation.ko, "dialog.element_properties", "속성/편집") && ok;
+    ok = expect_value(translation.ko, "label.track_key", "trackKey") && ok;
     ok = expect_value(translation.zh_hk, "menu.file", "檔案") && ok;
     ok = expect_value(translation.zh_hk, "menu.open", "開啟...") && ok;
     ok = expect_value(translation.zh_hk, "menu.reload", "重新載入") && ok;
     ok = expect_value(translation.zh_hk, "menu.ui_settings", "用戶界面設定...") && ok;
     ok = expect_value(translation.zh_hk, "button.save", "儲存") && ok;
     ok = expect_value(translation.zh_hk, "button.apply", "套用") && ok;
-    ok = expect_value(translation.zh_hk, "button.revert", "還原") && ok;
+    ok = expect_value(translation.zh_hk, "button.revert_all", "全部還原") && ok;
     ok = expect_value(translation.zh_hk, "button.reset", "重設") && ok;
     ok = expect_value(translation.zh_hk, "button.copy", "複製") && ok;
     ok = expect_value(translation.zh_hk, "button.select_directory", "選擇資料夾") && ok;
@@ -146,7 +162,7 @@ int main() {
     ok = expect_value(translation.zh_tw, "menu.reload", "重新載入") && ok;
     ok = expect_value(translation.zh_tw, "button.save", "儲存") && ok;
     ok = expect_value(translation.zh_tw, "button.apply", "套用") && ok;
-    ok = expect_value(translation.zh_tw, "button.revert", "復原") && ok;
+    ok = expect_value(translation.zh_tw, "button.revert_all", "全部還原") && ok;
     ok = expect_value(translation.zh_tw, "button.reset", "重設") && ok;
     ok = expect_value(translation.zh_tw, "button.copy", "複製") && ok;
     ok = expect_value(translation.zh_tw, "button.select_directory", "選取資料夾") && ok;
@@ -198,11 +214,11 @@ int main() {
     ok = expect_value(translation.zh, "creator_message.do_not_show", "下次不再显示") && ok;
     ok = expect_value(translation.ja, "creator_message.do_not_show", "次回から表示しない") && ok;
     ok = expect_value(translation.en, "table.section_values_truncated",
-        "Only the first {shown} parameters are shown (largest row: {total}). All parameters remain available in Properties/Edit.") && ok;
+        "Showing the first {shown} parameters. The largest row has {total}.") && ok;
     ok = expect_value(translation.zh, "table.section_values_truncated",
-        "仅显示前 {shown} 个参数（最长行有 {total} 个）。完整参数可在属性/编辑中查看。") && ok;
+        "显示前 {shown} 个参数，最长行有 {total} 个。") && ok;
     ok = expect_value(translation.ja, "table.section_values_truncated",
-        "先頭の {shown} 個のパラメータのみ表示しています（最長行: {total} 個）。すべてのパラメータはプロパティ/編集で確認できます。") && ok;
+        "先頭の {shown} 個のパラメータを表示します（最長行は {total} 個）。") && ok;
 
     ok = expect_value(translation.en, "column.field", "Field") && ok;
     ok = expect_value(translation.zh, "column.field", "字段") && ok;

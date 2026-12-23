@@ -73,6 +73,8 @@
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
+namespace {
+
 const ImWchar* application_font_glyph_ranges(ImFontAtlas& fonts) {
     static ImVector<ImWchar> ranges;
     if (ranges.empty()) {
@@ -94,8 +96,42 @@ void merge_required_symbol_glyphs(ImFontAtlas& fonts, float font_size) {
     fonts.AddFontFromFileTTF(symbol_font, font_size, &config, symbol_ranges);
 }
 
-unsigned char ascii_lower(unsigned char ch) noexcept {
-    return ch >= 'A' && ch <= 'Z' ? static_cast<unsigned char>(ch + ('a' - 'A')) : ch;
+bool merge_korean_font(ImFontAtlas& fonts, float font_size) {
+    wchar_t windows_directory[MAX_PATH];
+    const UINT length = GetSystemWindowsDirectoryW(windows_directory, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) return false;
+
+    const auto font_path =
+        (std::filesystem::path(windows_directory) / L"Fonts" / L"malgun.ttf").u8string();
+    ImFontConfig config;
+    config.Flags |= ImFontFlags_NoLoadError;
+    config.MergeMode = true;
+    config.PixelSnapH = true;
+    return fonts.AddFontFromFileTTF(font_path.c_str(), font_size, &config) != nullptr;
+}
+
+} // namespace
+
+bool load_application_fonts(ImFontAtlas& fonts, float dpi_scale) {
+    const char* font_candidates[] = {
+        "C:/Windows/Fonts/msyh.ttc",
+        "C:/Windows/Fonts/YuGothM.ttc",
+        "C:/Windows/Fonts/meiryo.ttc",
+        "C:/Windows/Fonts/msjh.ttc",
+        "C:/Windows/Fonts/segoeui.ttf"
+    };
+    const float font_size = k_default_font_size * dpi_scale;
+    const auto font = std::find_if(std::begin(font_candidates), std::end(font_candidates),
+                                   [](const char* path) { return std::filesystem::exists(path); });
+    if (font != std::end(font_candidates)) {
+        fonts.AddFontFromFileTTF(*font, font_size, nullptr, application_font_glyph_ranges(fonts));
+    } else {
+        ImFontConfig config;
+        config.SizePixels = font_size;
+        fonts.AddFontDefault(&config);
+    }
+    merge_required_symbol_glyphs(fonts, font_size);
+    return merge_korean_font(fonts, font_size);
 }
 
 bool starts_with_ascii_case_insensitive(std::string_view text, std::string_view prefix) noexcept {
@@ -144,6 +180,25 @@ std::string format_elapsed_seconds_value(double elapsed_seconds) {
     return elapsed.str();
 }
 
+bool is_canvas_left_click(ImGuiID input_id) {
+    if (!ImGui::IsMouseReleased(ImGuiMouseButton_Left) ||
+        ImGui::GetKeyOwner(ImGuiKey_MouseLeft) != input_id) {
+        return false;
+    }
+
+    const ImGuiIO& io = ImGui::GetIO();
+    if (io.MouseSource == ImGuiMouseSource_TouchScreen ||
+        ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Left)) {
+        return false;
+    }
+
+    // ImGui accumulates drag distance while the button is held.
+    const ImVec2 start = io.MouseClickedPos[ImGuiMouseButton_Left];
+    const float dx = io.MousePos.x - start.x;
+    const float dy = io.MousePos.y - start.y;
+    return dx * dx + dy * dy < io.MouseDragThreshold * io.MouseDragThreshold;
+}
+
 void set_crosshair_cursor() {
     ::SetCursor(::LoadCursor(nullptr, IDC_CROSS));
 }
@@ -161,17 +216,19 @@ void set_edit_field_buffer(MapElementEditFieldState& field, const std::string& v
     field.value = value;
 }
 
-bool parse_gui_edit_number(const std::string& text, double* parsed_value) {
-    std::string trimmed = trim_gui_ascii_copy(text);
-    if (trimmed.empty()) return false;
-    const char* begin = trimmed.c_str();
+std::optional<double> parse_complete_finite_number(const std::string& text) {
+    const char* begin = text.c_str();
     char* end = nullptr;
     errno = 0;
-    double value = std::strtod(begin, &end);
-    const bool valid = end != begin && errno != ERANGE && end && *end == '\0' &&
-        std::isfinite(value);
-    if (valid && parsed_value) *parsed_value = value;
-    return valid;
+    const double value = std::strtod(begin, &end);
+    if (end == begin || errno == ERANGE || *end != '\0' || !std::isfinite(value)) return std::nullopt;
+    return value;
+}
+
+bool parse_gui_edit_number(const std::string& text, double* parsed_value) {
+    const auto value = parse_complete_finite_number(trim_gui_ascii_copy(text));
+    if (value && parsed_value) *parsed_value = *value;
+    return value.has_value();
 }
 
 MapElementNumericChoiceSet map_element_numeric_choices(
@@ -229,12 +286,7 @@ void render_inline_wrapped_text(const char* label, const std::string& value) {
 }
 
 std::wstring utf8_to_wide(const std::string& text) {
-    if (text.empty()) return {};
-    int n = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
-    if (n <= 0) return {};
-    std::wstring out(n, L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), n);
-    return out;
+    return kme::maploader::utf8_path_to_wide(text);
 }
 
 std::string wide_to_utf8(const std::wstring& text) {
@@ -247,12 +299,7 @@ std::string wide_to_utf8(const std::wstring& text) {
 }
 
 std::string narrow_path(const std::filesystem::path& path) {
-#if defined(__cpp_char8_t)
-    auto s = path.u8string();
-    return std::string(reinterpret_cast<const char*>(s.data()), s.size());
-#else
     return path.u8string();
-#endif
 }
 
 std::string format_double(double value, int precision) {
@@ -309,6 +356,25 @@ const MapElementEditFieldState* find_inspector_field(const MapElementInspectorSt
                                return field.key == key;
                            });
     return it == inspector.fields.end() ? nullptr : &*it;
+}
+
+std::optional<std::string> App::validated_edit_form_value(
+    MapElementEditFieldState& field, std::string_view row_kind, bool canonicalize_all) {
+    std::string value = trim_gui_ascii_copy(edit_field_buffer_text(field));
+    if (field.required && value.empty()) {
+        set_program_status("status.edit.required_field");
+        return std::nullopt;
+    }
+    const bool canonicalize = canonicalize_all || value != field.original_value;
+    if (!validate_and_canonicalize_edit_field(field, canonicalize)) {
+        const bool station_margin = row_kind == "station.put" &&
+            (field.key == "margin1" || field.key == "margin2");
+        set_program_status(station_margin ? "status.edit.station_margin_invalid"
+                                          : "status.edit.invalid_number");
+        return std::nullopt;
+    }
+    if (canonicalize) value = trim_gui_ascii_copy(edit_field_buffer_text(field));
+    return value;
 }
 
 bool validate_and_canonicalize_edit_field(MapElementEditFieldState& field,

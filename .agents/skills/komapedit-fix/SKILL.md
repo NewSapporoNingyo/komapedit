@@ -10,7 +10,7 @@ description: Diagnose and repair a specific komapedit defect or regression. Use 
 1. Read `AGENTS.md` and inspect the exact code path before changing anything.
 2. For any syntax-related reading, parsing, validation, editing, creation, serialization, or writeback defect, use `komapedit-bve-format-compliance` to establish the official contract from its dated local cache before deciding what is incorrect.
 3. Record expected behavior, observed behavior, inputs, build type, and the narrowest reproducible condition.
-4. Reproduce with the smallest existing fixture, CTest, headless mode, direct DLL call, or controlled real route that exercises the failure.
+4. Reproduce with the smallest existing fixture, CTest, Debug CLI command, direct DLL call, or controlled real route that exercises the failure.
 5. If the request is diagnosis-only, stop after establishing the cause and evidence. Do not implement without authorization.
 
 ## Find the owning boundary
@@ -40,7 +40,7 @@ Trace the value or state through its full owner chain. Do not patch the visible 
 ## Verify the repair
 
 1. Re-run the original reproduction.
-2. Build Debug and run the affected contract/headless checks. Use `komapedit-debug-headless-validation` for command selection.
+2. Build Debug and run the affected contract and Debug CLI checks. Use `komapedit-cli-debug-workflow` for command selection.
 3. Test Release only when the defect is Release-specific, optimization-sensitive, or packaging-related.
 4. Compare before/after behavior using identical route, parameters, build type, load profile, and measurement kind for performance issues. Do not equate the smoothed scene-overlay FPS with headless benchmark `p95_fps` or Present rate.
 5. Verify source hashes or a temporary copy around any real-route writeback test.

@@ -14,6 +14,10 @@
 
 namespace scene_route_overlay {
 
+inline constexpr double k_display_zero_epsilon = 0.0000005;
+
+bool use_transition_target(const route_value_sampling::Sample& sample);
+
 void format_number(char* output, std::size_t output_size, double value);
 
 void format_curve_line(

@@ -40,7 +40,9 @@ using namespace datatable_internal;
 
 namespace {
 template <typename RunFindFn, typename RunUnusedFn, typename StepFn, typename StatusTextFn>
-void render_table_find_panel(TableFindState& state,
+void render_table_find_panel(toolbar_icons::Cache& icons,
+                             TableFindState& state,
+                             const EditableListEditState& draft,
                              const char* id,
                              const std::string& find_label,
                              const std::string& partial_label,
@@ -50,6 +52,10 @@ void render_table_find_panel(TableFindState& state,
                              RunUnusedFn run_unused,
                              StepFn step,
                              StatusTextFn status_text) {
+    if (state.draft_revision != draft.revision) {
+        reset_table_find_results(state);
+        state.draft_revision = draft.revision;
+    }
     std::string toggle_id = std::string("##") + id + "_find_panel_toggle";
     std::string input_id = std::string("##") + id + "_find_text";
     std::string prev_id = std::string("↑##") + id + "_find_prev";
@@ -67,7 +73,9 @@ void render_table_find_panel(TableFindState& state,
         const float arrow_button_width = ImGui::GetFrameHeight();
         const float partial_width = radio_button_width_for_label(partial_label);
         const float exact_width = radio_button_width_for_label(exact_label);
-        const float unused_width = button_width_for_label(unused_label);
+        const auto icon_size = toolbar_icons::size_for_dpi(ImGui::GetWindowDpiScale());
+        constexpr auto unused_button_width = toolbar_icons::ButtonWidth::Double;
+        const float unused_width = toolbar_icons::button_size(icon_size, unused_button_width).x;
         const float step_controls_width = width_after_previous_item({
             arrow_button_width,
             arrow_button_width,
@@ -81,7 +89,7 @@ void render_table_find_panel(TableFindState& state,
         });
         ImGui::Spacing();
         ImGui::Indent(indent);
-        if (ImGui::Button(find_label.c_str())) run_find();
+        if (icons.button(toolbar_icons::Icon::Find, find_label.c_str())) run_find();
         float input_available_width = ImGui::GetContentRegionAvail().x - right_padding;
         const float available_after_find = available_width_after_current_item(right_padding);
         if (available_after_find >= k_find_input_min_width) {
@@ -92,10 +100,12 @@ void render_table_find_panel(TableFindState& state,
                                                   all_controls_width,
                                                   step_controls_width);
         ImGui::SetNextItemWidth(input_width);
-        if (ImGui::InputText(input_id.c_str(), state.query, IM_ARRAYSIZE(state.query),
-                             ImGuiInputTextFlags_EnterReturnsTrue)) {
-            run_find();
+        const bool submit = ImGui::InputText(input_id.c_str(), &state.query,
+                                             ImGuiInputTextFlags_EnterReturnsTrue);
+        if (state.has_run && state.committed != state.query) {
+            reset_ordinary_table_find_results(state);
         }
+        if (submit) run_find();
         same_line_if_next_item_fits(arrow_button_width, right_padding);
         ImGui::BeginDisabled(state.matches.empty());
         if (ImGui::Button(prev_id.c_str(), ImVec2(arrow_button_width, 0.0f))) {
@@ -107,17 +117,19 @@ void render_table_find_panel(TableFindState& state,
         }
         ImGui::EndDisabled();
         same_line_if_next_item_fits(partial_width, right_padding);
-        if (ImGui::RadioButton(partial_id.c_str(), !state.exact)) {
+        if (ImGui::RadioButton(partial_id.c_str(), !state.exact) && state.exact) {
             state.exact = false;
-            if (state.has_run || !blank_ascii(state.query)) run_find();
+            reset_ordinary_table_find_results(state);
         }
         same_line_if_next_item_fits(exact_width, right_padding);
-        if (ImGui::RadioButton(exact_id.c_str(), state.exact)) {
+        if (ImGui::RadioButton(exact_id.c_str(), state.exact) && !state.exact) {
             state.exact = true;
-            if (state.has_run || !blank_ascii(state.query)) run_find();
+            reset_ordinary_table_find_results(state);
         }
         same_line_if_next_item_fits(unused_width, right_padding);
-        if (ImGui::Button(unused_label.c_str())) run_unused();
+        if (icons.button(toolbar_icons::Icon::FindUnused, unused_label.c_str(), false, unused_button_width)) {
+            run_unused();
+        }
         render_status_line(status_text());
         ImGui::Unindent(indent);
     }
@@ -151,6 +163,7 @@ void App::render_editable_list_table(
     const std::vector<float>* cached_column_widths,
     const std::vector<EditableListDisplayRow>* cached_display_rows) {
     const bool is_structure = std::string_view(spec.row_kind) == "structure.model";
+    const bool is_station = std::string_view(spec.row_kind) == "station.list";
     const bool is_signal_aspect =
         std::string_view(spec.row_kind) == "signal.aspect";
     const MapElementKeySource resource_key_source = is_structure
@@ -167,7 +180,7 @@ void App::render_editable_list_table(
             : cached_display_rows)
         : nullptr;
     const int logical_row_count = edit.rows_initialized
-        ? static_cast<int>(edit.visible_rows.size())
+        ? static_cast<int>(edit.rows.size())
         : static_cast<int>(cached_rows.size());
     const int row_count = display_rows
         ? static_cast<int>(display_rows->size())
@@ -194,13 +207,7 @@ void App::render_editable_list_table(
                 std::distance(
                     display_rows->begin(), target));
     }
-    const bool has_cached_columns =
-        cached_column_headers && cached_column_widths &&
-        cached_column_headers->size() >=
-            static_cast<size_t>(column_count) &&
-        cached_column_widths->size() >=
-            static_cast<size_t>(column_count);
-    if (!columns && !has_cached_columns) return;
+    const bool dynamic_columns = cached_column_headers != nullptr;
     const int path_column = spec.path_field < 0
         ? -1
         : static_cast<int>(spec.cache_column_offset) + spec.path_field;
@@ -212,17 +219,17 @@ void App::render_editable_list_table(
             table_id, column_count,
             ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                 ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollX |
-                ImGuiTableFlags_ScrollY,
-            ImVec2(0.0f, 0.0f))) {
+                (is_station ? ImGuiTableFlags_None : ImGuiTableFlags_ScrollY),
+            ImVec2(0.0f, is_station ? scroll_x_table_height_for_rows(row_count) : 0.0f))) {
         return;
     }
 
     const std::string file_name_header = tr("column.file_name");
     for (int column = 0; column < column_count; ++column) {
-        const bool use_cached_columns = has_cached_columns;
-        float width = use_cached_columns
-            ? (*cached_column_widths)[static_cast<size_t>(column)]
-            : columns[column].width;
+        const auto index = static_cast<size_t>(column);
+        float width = dynamic_columns
+            ? (index < cached_column_widths->size() ? (*cached_column_widths)[index] : k_signal_aspect_key_column_width)
+            : columns[index].width;
         if (column == path_column && path_column_width > 0.0f) {
             width = path_column_width;
         } else if (column == column_count - 1 && last_column_width > 0.0f) {
@@ -230,10 +237,7 @@ void App::render_editable_list_table(
         }
         const char* header = column == path_column
             ? file_name_header.c_str()
-            : (use_cached_columns
-                ? (*cached_column_headers)[
-                    static_cast<size_t>(column)].c_str()
-                : columns[column].header);
+            : (dynamic_columns ? (*cached_column_headers)[index].c_str() : columns[index].header);
         ImGui::TableSetupColumn(
             header, width > 0.0f ? ImGuiTableColumnFlags_WidthFixed : 0, width);
     }
@@ -257,9 +261,7 @@ void App::render_editable_list_table(
     };
     const auto draft_at = [&](int logical_row) -> EditableListDraftRow* {
         return edit.rows_initialized
-            ? &edit.rows[
-                edit.visible_rows[
-                    static_cast<size_t>(logical_row)]]
+            ? &edit.rows[static_cast<size_t>(logical_row)]
             : nullptr;
     };
     const auto cached_at = [&](int logical_row) -> const CachedTableRow* {
@@ -314,6 +316,7 @@ void App::render_editable_list_table(
                  draft->secondary_row_deleted);
             const bool row_editable =
                 can_edit && !draft_deleted && !target_edit_id.empty();
+            const auto& comments = draft ? draft->comments : cached->resource_comments;
             const bool is_preview_model =
                 is_structure && model_preview_canvas_ &&
                 model_preview_canvas_->has_model() &&
@@ -353,6 +356,8 @@ void App::render_editable_list_table(
                 find_state->scroll_row = -1;
             }
 
+            const std::string sequence = spec.cache_column_offset == 0 ? std::string{} :
+                display_row ? display_row->sequence : std::to_string(static_cast<size_t>(logical_row) + 1);
             ImGui::PushID(row_index);
             for (int column = 0; column < column_count; ++column) {
                 ImGui::TableSetColumnIndex(column);
@@ -388,11 +393,6 @@ void App::render_editable_list_table(
                 const bool invalid_signal_cell = display_row && display_field_index > 0 &&
                     static_cast<size_t>(display_field_index - 1) >= display_row->structure_field_count;
                 const bool actual_csv_cell = display_field_index >= 0 && !invalid_signal_cell;
-                const std::string sequence = display_row
-                    ? display_row->sequence
-                    : std::to_string(
-                        static_cast<size_t>(
-                            logical_row) + 1);
                 static const std::string empty;
                 const size_t cached_column = editable_cell
                     ? spec.cache_column_offset +
@@ -442,16 +442,28 @@ void App::render_editable_list_table(
                             bool select_secondary = false) {
                             pending_editable_list_actions_.push_back(
                                 {&edit, &spec, kind, action_row, action_column,
-                                 select_secondary});
+                                 select_secondary, column});
                         };
                     if (column == path_column && ImGui::IsItemHovered() &&
                         !resolved_path.empty()) {
                         ImGui::SetTooltip("%s", resolved_path.c_str());
                     }
-                    touch_input::open_popup_on_last_item_long_press(
-                        "##editable_list_context");
+                    if (display_field_index == 0 && !draft_deleted) {
+                        const auto& tooltip = secondary_row && comments.size() > 2
+                            ? (draft ? draft->glare_comment_tooltip : cached->glare_comment_tooltip)
+                            : resource_list_comment(comments, secondary_row ? 1 : 0);
+                        if (!tooltip.empty() && ImGui::IsItemHovered() && ImGui::BeginTooltip()) {
+                            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetFontSize() * 32.0f);
+                            ImGui::TextUnformatted(tooltip.c_str());
+                            ImGui::PopTextWrapPos();
+                            ImGui::EndTooltip();
+                        }
+                    }
+                    const char* popup_id =
+                        is_station ? "##station_definition_context" : "##editable_list_context";
+                    touch_input::open_popup_on_last_item_long_press(popup_id);
                     if (!ImGui::BeginPopupContextItem(
-                            "##editable_list_context",
+                            popup_id,
                             ImGuiPopupFlags_MouseButtonRight)) {
                         return;
                     }
@@ -530,7 +542,8 @@ void App::render_editable_list_table(
 
                     ImGui::BeginDisabled(!row_editable);
                     if (ImGui::MenuItem(
-                            tr("context.editable_list.insert_above").c_str())) {
+                            tr(is_station ? "context.station_list.insert_above"
+                                          : "context.editable_list.insert_above").c_str())) {
                         defer_action(
                             DeferredEditableListAction::Kind::InsertAbove,
                             logical_row, -1);
@@ -539,7 +552,8 @@ void App::render_editable_list_table(
                         return;
                     }
                     if (ImGui::MenuItem(
-                            tr("context.editable_list.insert_below").c_str())) {
+                            tr(is_station ? "context.station_list.insert_below"
+                                          : "context.editable_list.insert_below").c_str())) {
                         defer_action(
                             DeferredEditableListAction::Kind::InsertBelow,
                             logical_row, -1);
@@ -564,7 +578,8 @@ void App::render_editable_list_table(
                             source_file_at(logical_row);
                     ImGui::BeginDisabled(!move_up_available);
                     if (ImGui::MenuItem(
-                            tr("context.editable_list.move_up").c_str())) {
+                            tr(is_station ? "context.station_list.move_up"
+                                          : "context.editable_list.move_up").c_str())) {
                         defer_action(
                             DeferredEditableListAction::Kind::MoveUp,
                             logical_row, -1);
@@ -575,7 +590,8 @@ void App::render_editable_list_table(
                     ImGui::EndDisabled();
                     ImGui::BeginDisabled(!move_down_available);
                     if (ImGui::MenuItem(
-                            tr("context.editable_list.move_down").c_str())) {
+                            tr(is_station ? "context.station_list.move_down"
+                                          : "context.editable_list.move_down").c_str())) {
                         defer_action(
                             DeferredEditableListAction::Kind::MoveDown,
                             logical_row, -1);
@@ -586,7 +602,8 @@ void App::render_editable_list_table(
                     ImGui::EndDisabled();
                     ImGui::BeginDisabled(!row_editable || !editable_cell);
                     if (ImGui::MenuItem(
-                            tr("context.editable_list.clear_cell").c_str())) {
+                            tr(is_station ? "context.station_list.clear_cell"
+                                          : "context.editable_list.clear_cell").c_str())) {
                         defer_action(
                             DeferredEditableListAction::Kind::ClearCell,
                             logical_row, field_index, secondary_row);
@@ -597,7 +614,8 @@ void App::render_editable_list_table(
                     ImGui::EndDisabled();
                     ImGui::BeginDisabled(!row_editable);
                     if (ImGui::MenuItem(
-                            tr("context.editable_list.delete_row").c_str())) {
+                            tr(is_station ? "context.station_list.delete_row"
+                                          : "context.editable_list.delete_row").c_str())) {
                         defer_action(
                             DeferredEditableListAction::Kind::DeleteRow,
                             logical_row, -1);
@@ -653,6 +671,42 @@ void App::render_editable_list_table(
                         }
                         ImGui::EndDisabled();
                     }
+                    if (display_field_index == 0) {
+                        ImGui::Separator();
+                        const auto render_comment_action = [&](const char* label_key, bool removing) {
+                            const auto kind = removing ? DeferredEditableListAction::Kind::DeleteComment
+                                                       : DeferredEditableListAction::Kind::EditComment;
+                            const auto queue_comment = [&](size_t index) {
+                                pending_editable_list_actions_.push_back(
+                                    {&edit, &spec, kind, logical_row, -1, secondary_row, column, index});
+                            };
+                            const std::string label = tr(label_key);
+                            if (secondary_row && comments.size() > 2) {
+                                if (ImGui::BeginMenu(label.c_str(),
+                                        row_editable && (!removing ||
+                                            !(draft ? draft->glare_comment_tooltip
+                                                    : cached->glare_comment_tooltip).empty()))) {
+                                    for (size_t index = 1; index < comments.size(); ++index) {
+                                        const std::string number = std::to_string(index);
+                                        if (ImGui::MenuItem(number.c_str(), nullptr, false,
+                                                !removing || !comments[index].empty())) {
+                                            queue_comment(index);
+                                        }
+                                    }
+                                    ImGui::EndMenu();
+                                }
+                            } else {
+                                const size_t index = secondary_row ? 1 : 0;
+                                if (ImGui::MenuItem(label.c_str(), nullptr, false,
+                                        row_editable &&
+                                        (!removing || !resource_list_comment(comments, index).empty()))) {
+                                    queue_comment(index);
+                                }
+                            }
+                        };
+                        render_comment_action("context.editable_list.edit_comment", false);
+                        render_comment_action("context.editable_list.delete_comment", true);
+                    }
                     ImGui::EndPopup();
                 };
 
@@ -661,6 +715,8 @@ void App::render_editable_list_table(
                             edit.edit_buffer, edit.edit_buffer_fresh,
                             render_context_menu)) {
                         commit_editable_list_active_edit(edit, spec);
+                    } else {
+                        hot_edit_input_active_ = true;
                     }
                     ImGui::PopID();
                     continue;
@@ -680,7 +736,8 @@ void App::render_editable_list_table(
                         ImVec2(maximum.x + padding.x, maximum.y + padding.y),
                         ImGui::GetColorU32(ImGuiCol_TextDisabled));
                 }
-                if (interaction.left_clicked || interaction.right_clicked) {
+                if (interaction.right_clicked ||
+                    (interaction.left_clicked && (!is_station || row_editable))) {
                     edit.selected_row = logical_row;
                     edit.selected_secondary_row =
                         secondary_row;
@@ -691,8 +748,7 @@ void App::render_editable_list_table(
                     commit_editable_list_active_edit(edit, spec);
                     if (initialize_editable_list_draft_rows(edit, spec)) {
                         EditableListDraftRow& active =
-                            edit.rows[edit.visible_rows[
-                                static_cast<size_t>(logical_row)]];
+                            edit.rows[static_cast<size_t>(logical_row)];
                         edit.editing_column = field_index;
                         edit.editing_edit_id = editable_list_row_identity(active);
                         edit.editing_baseline =
@@ -710,35 +766,28 @@ void App::render_editable_list_table(
     run_pending_editable_list_actions();
 }
 
-void App::render_station_list_window() {
-    if (!show_station_list_window_) return;
-    if (dock_right_id_) ImGui::SetNextWindowDockID(dock_right_id_, ImGuiCond_FirstUseEver);
-    std::string title = tr("frame.station_list") + "###StationList";
-    if (!ImGui::Begin(title.c_str(), &show_station_list_window_)) {
-        ImGui::End();
-        return;
-    }
-    const ResourceListKind resource_kind = ResourceListKind::Station;
-    const bool resource_list_present = has_model_ &&
-        model_.resource_list_sources[static_cast<size_t>(resource_kind)].present;
-    if (!resource_list_present) {
+bool App::render_resource_list_header(ResourceListKind kind, NewFileKind new_file_kind) {
+    const auto& source = model_.resource_list_sources[static_cast<size_t>(kind)];
+    if (!has_model_ || !source.present) {
         const std::string message = resource_list_unavailable_message(
-            has_model_, tr("status.resource_list_no_map"),
-            tr("status.resource_list_not_specified"),
-            tr(resource_list_name_translation_key(resource_kind)));
-        if (render_resource_list_empty_overlay(
-                message, tr("button.new_or_import_file"))) {
-            open_new_file_wizard(NewFileKind::Station);
+            has_model_, tr("status.resource_list_no_map"), tr("status.resource_list_not_specified"),
+            tr(resource_list_name_translation_key(kind)));
+        if (render_resource_list_empty_overlay(message, tr("button.new_or_import_file"))) {
+            open_new_file_wizard(new_file_kind);
         }
-        ImGui::End();
-        return;
+        return false;
     }
-    if (render_resource_list_source(
-            model_.resource_list_sources[static_cast<size_t>(ResourceListKind::Station)],
-            tr("label.source_path"), tr("menu.open_in_explorer"),
-            tr("menu.change_file"), edit_actions_available())) {
-        request_resource_list_file_change(ResourceListKind::Station);
+    if (render_resource_list_source(source, tr("label.source_path"), tr("menu.open_in_explorer"),
+                                    tr("menu.change_file"), edit_actions_available())) {
+        request_resource_list_file_change(kind);
     }
+    return true;
+}
+
+void App::render_station_list_window() {
+    if (!window_visibility_.show_station_list_window) return;
+    const ScopedTableWindow window(tr("frame.station_list") + "###StationList", window_visibility_.show_station_list_window, dock_right_id_);
+    if (!window || !render_resource_list_header(ResourceListKind::Station, NewFileKind::Station)) return;
     ensure_table_cache();
     auto render_station_table = [&](const char* table_id,
                                     const TableColumnDef* columns,
@@ -808,260 +857,19 @@ void App::render_station_list_window() {
                          table_cache_.station_position_rows, true);
     ImGui::Separator();
     ImGui::TextUnformatted(tr("frame.station_definitions").c_str());
-    ImGui::SameLine();
-    ImGui::BeginDisabled(!edit_actions_available() ||
-        !has_editable_list_drafts(station_definition_edit_));
-    if (ImGui::Button(tr("button.apply").c_str())) {
-        apply_editable_list_drafts(station_definition_edit_, k_station_definition_edit_spec);
-    }
-    ImGui::EndDisabled();
-    {
-        const TableColumnDef* columns = k_station_definition_columns;
-        const int column_count = IM_ARRAYSIZE(k_station_definition_columns);
-        const std::vector<CachedTableRow>& rows = table_cache_.station_definition_rows;
-        EditableListEditState& edit = station_definition_edit_;
-        const int row_count = edit.rows_initialized
-            ? static_cast<int>(edit.visible_rows.size())
-            : static_cast<int>(rows.size());
-        const bool can_edit = edit_actions_available();
-        if (row_count == 0 && can_edit &&
-            ImGui::Button(tr("button.add_row").c_str())) {
-            insert_editable_list_row(
-                edit, k_station_definition_edit_spec, -1, false);
-        }
-        ImVec2 table_size(0.0f, scroll_x_table_height_for_rows(row_count));
-        if (ImGui::BeginTable("station_definitions", column_count,
-                              ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
-                              ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollX,
-                              table_size)) {
-            for (int i = 0; i < column_count; ++i) {
-                ImGui::TableSetupColumn(columns[i].header, ImGuiTableColumnFlags_WidthFixed,
-                                        columns[i].width);
-            }
-            setup_fixed_table_header();
-            ImGui::TableHeadersRow();
-            const auto source_file_at = [&](int visible_row) -> const std::string& {
-                if (edit.rows_initialized) {
-                    return edit.rows[edit.visible_rows[static_cast<size_t>(visible_row)]]
-                        .target_source_file;
-                }
-                return rows[static_cast<size_t>(visible_row)].source.file_path;
-            };
-            const auto edit_id_at = [&](int visible_row) -> const std::string& {
-                if (edit.rows_initialized) {
-                    return editable_list_row_identity(
-                        edit.rows[edit.visible_rows[static_cast<size_t>(visible_row)]]);
-                }
-                return rows[static_cast<size_t>(visible_row)].edit_id;
-            };
-            const auto row_deleted_at = [&](int visible_row) {
-                return edit.rows_initialized &&
-                    edit.rows[edit.visible_rows[static_cast<size_t>(visible_row)]]
-                        .deleted;
-            };
-            const auto render_context_menu = [&](int visible_row, int column,
-                                                 bool actions_available) {
-                // Mutating draft vectors mid-render invalidates the row
-                // pointers below; queue the action until after EndTable().
-                const auto defer_action =
-                    [&](DeferredEditableListAction::Kind kind, int action_row,
-                        int action_column) {
-                        pending_editable_list_actions_.push_back(
-                            {&edit, &k_station_definition_edit_spec, kind,
-                             action_row, action_column, false});
-                    };
-                const bool move_up_available = actions_available && visible_row > 0 &&
-                    !edit_id_at(visible_row - 1).empty() &&
-                    !row_deleted_at(visible_row - 1) &&
-                    source_file_at(visible_row - 1) == source_file_at(visible_row);
-                const bool move_down_available = actions_available &&
-                    visible_row + 1 < row_count &&
-                    !edit_id_at(visible_row + 1).empty() &&
-                    !row_deleted_at(visible_row + 1) &&
-                    source_file_at(visible_row + 1) == source_file_at(visible_row);
-                if (!ImGui::BeginPopupContextItem("##station_definition_context")) return;
-                ImGui::BeginDisabled(!actions_available);
-                if (ImGui::MenuItem(
-                        tr("context.station_list.insert_above").c_str())) {
-                    defer_action(
-                        DeferredEditableListAction::Kind::InsertAbove,
-                        visible_row, -1);
-                    ImGui::EndDisabled();
-                    ImGui::EndPopup();
-                    return;
-                }
-                if (ImGui::MenuItem(
-                        tr("context.station_list.insert_below").c_str())) {
-                    defer_action(
-                        DeferredEditableListAction::Kind::InsertBelow,
-                        visible_row, -1);
-                    ImGui::EndDisabled();
-                    ImGui::EndPopup();
-                    return;
-                }
-                ImGui::EndDisabled();
-                ImGui::BeginDisabled(!move_up_available);
-                if (ImGui::MenuItem(tr("context.station_list.move_up").c_str())) {
-                    defer_action(DeferredEditableListAction::Kind::MoveUp,
-                                 visible_row, -1);
-                    ImGui::EndDisabled();
-                    ImGui::EndPopup();
-                    return;
-                }
-                ImGui::EndDisabled();
-                ImGui::BeginDisabled(!move_down_available);
-                if (ImGui::MenuItem(tr("context.station_list.move_down").c_str())) {
-                    defer_action(DeferredEditableListAction::Kind::MoveDown,
-                                 visible_row, -1);
-                    ImGui::EndDisabled();
-                    ImGui::EndPopup();
-                    return;
-                }
-                ImGui::EndDisabled();
-                ImGui::BeginDisabled(!actions_available);
-                if (ImGui::MenuItem(tr("context.station_list.clear_cell").c_str())) {
-                    defer_action(DeferredEditableListAction::Kind::ClearCell,
-                                 visible_row, column);
-                    ImGui::EndDisabled();
-                    ImGui::EndPopup();
-                    return;
-                }
-                if (ImGui::MenuItem(tr("context.station_list.delete_row").c_str())) {
-                    defer_action(DeferredEditableListAction::Kind::DeleteRow,
-                                 visible_row, -1);
-                    ImGui::EndDisabled();
-                    ImGui::EndPopup();
-                    return;
-                }
-                ImGui::EndDisabled();
-                ImGui::EndPopup();
-            };
-            ImGuiListClipper clipper;
-            clipper.Begin(row_count);
-            while (clipper.Step()) {
-                for (int row_index = clipper.DisplayStart; row_index < clipper.DisplayEnd; ++row_index) {
-                    const CachedTableRow* cached_row = edit.rows_initialized ? nullptr :
-                        &rows[static_cast<size_t>(row_index)];
-                    EditableListDraftRow* draft_row = edit.rows_initialized
-                        ? &edit.rows[edit.visible_rows[static_cast<size_t>(row_index)]]
-                        : nullptr;
-                    const std::string& target_edit_id = draft_row
-                        ? editable_list_row_identity(*draft_row) : cached_row->edit_id;
-                    const bool draft_deleted = draft_row && draft_row->deleted;
-                    const bool row_editable =
-                        can_edit && !draft_deleted && !target_edit_id.empty();
-                    ImGui::TableNextRow();
-                    if (draft_deleted || row_is_pending_delete(target_edit_id)) {
-                        ImGui::TableSetBgColor(
-                            ImGuiTableBgTarget_RowBg0, k_pending_delete_row_color);
-                    } else if (row_has_pending_edit(target_edit_id) ||
-                        (draft_row && editable_list_row_has_draft(*draft_row))) {
-                        ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, k_pending_edit_row_color);
-                    }
-                    ImGui::PushID(row_index);
-                    for (int col = 0; col < column_count; ++col) {
-                        ImGui::TableSetColumnIndex(col);
-                        ImGui::PushID(col);
-                        const std::string& display = draft_row
-                            ? draft_row->values[static_cast<size_t>(col)]
-                            : cached_row->cells[static_cast<size_t>(col)];
-                        const bool is_editing =
-                            edit.editing_edit_id == target_edit_id &&
-                            edit.editing_column == col;
-                        const bool is_selected = (edit.selected_row == row_index && edit.selected_column == col);
-
-                        if (row_editable && is_editing) {
-                            if (render_editable_cell_input(
-                                    edit.edit_buffer, edit.edit_buffer_fresh,
-                                    [&]() {
-                                        render_context_menu(row_index, col, row_editable);
-                                    })) {
-                                commit_editable_list_active_edit(
-                                    edit, k_station_definition_edit_spec);
-                            }
-                            ImGui::PopID();
-                            continue;
-                        }
-
-                        float cell_w = ImGui::GetContentRegionAvail().x;
-                        float cell_h = ImGui::GetFrameHeight();
-                        const EditableCellInteraction interaction = render_editable_cell_button(
-                            display, is_selected, ImGui::GetColorU32(ImGuiCol_Text),
-                            cell_w, cell_h);
-                        if (interaction.right_clicked) {
-                            edit.selected_row = row_index;
-                            edit.selected_column = col;
-                        }
-                        render_context_menu(row_index, col, row_editable);
-                        if (row_editable) {
-                            if (interaction.left_clicked) {
-                                edit.selected_row = row_index;
-                                edit.selected_column = col;
-                            }
-                            if (interaction.double_clicked) {
-                                commit_editable_list_active_edit(
-                                    edit, k_station_definition_edit_spec);
-                                if (!initialize_editable_list_draft_rows(
-                                        edit, k_station_definition_edit_spec)) {
-                                    ImGui::PopID();
-                                    continue;
-                                }
-                                EditableListDraftRow& active_row =
-                                    edit.rows[edit.visible_rows[static_cast<size_t>(row_index)]];
-                                edit.editing_column = col;
-                                edit.editing_edit_id =
-                                    editable_list_row_identity(active_row);
-                                edit.editing_baseline =
-                                    active_row.values[static_cast<size_t>(col)];
-                                edit.edit_buffer = edit.editing_baseline;
-                                edit.edit_buffer_fresh = true;
-                            }
-                        }
-                        ImGui::PopID();
-                    }
-                    ImGui::PopID();
-                }
-            }
-            ImGui::EndTable();
-            run_pending_editable_list_actions();
-        }
-    }
-    ImGui::End();
+    render_editable_list_table("station_definitions", k_station_definition_columns,
+        IM_ARRAYSIZE(k_station_definition_columns), table_cache_.station_definition_rows,
+        station_definition_edit_, k_station_definition_edit_spec);
 }
 
 void App::render_structure_models_window() {
-    if (!show_structure_models_window_) return;
-    if (dock_right_id_) ImGui::SetNextWindowDockID(dock_right_id_, ImGuiCond_FirstUseEver);
-    std::string title = tr("frame.structure_models") + "###StructureModels";
-    if (!ImGui::Begin(title.c_str(), &show_structure_models_window_)) {
-        ImGui::End();
-        return;
-    }
-    const ResourceListKind resource_kind = ResourceListKind::Structure;
-    const bool resource_list_present = has_model_ &&
-        model_.resource_list_sources[static_cast<size_t>(resource_kind)].present;
-    if (!resource_list_present) {
-        const std::string message = resource_list_unavailable_message(
-            has_model_, tr("status.resource_list_no_map"),
-            tr("status.resource_list_not_specified"),
-            tr(resource_list_name_translation_key(resource_kind)));
-        if (render_resource_list_empty_overlay(
-                message, tr("button.new_or_import_file"))) {
-            open_new_file_wizard(NewFileKind::Structure);
-        }
-        ImGui::End();
-        return;
-    }
-    if (render_resource_list_source(
-        model_.resource_list_sources[static_cast<size_t>(resource_kind)],
-        tr("label.source_path"), tr("menu.open_in_explorer"),
-        tr("menu.change_file"), edit_actions_available())) {
-        request_resource_list_file_change(ResourceListKind::Structure);
-    }
+    if (!window_visibility_.show_structure_models_window) return;
+    const ScopedTableWindow window(tr("frame.structure_models") + "###StructureModels", window_visibility_.show_structure_models_window, dock_right_id_);
+    if (!window || !render_resource_list_header(ResourceListKind::Structure, NewFileKind::Structure)) return;
     ensure_table_cache();
 
     render_table_find_panel(
-        structure_model_find_,
+        toolbar_icons_, structure_model_find_, structure_model_edit_,
         "structure_model",
         tr("button.find"),
         tr("find.partial_match"),
@@ -1072,15 +880,6 @@ void App::render_structure_models_window() {
         [this](int delta) { step_structure_model_find(delta); },
         [this]() { return structure_model_find_status_text(); });
 
-    ImGui::BeginDisabled(
-        !edit_actions_available() ||
-        !has_editable_list_drafts(
-            structure_model_edit_));
-    if (ImGui::Button(tr("button.apply").c_str())) {
-        apply_editable_list_drafts(
-            structure_model_edit_, k_structure_model_edit_spec);
-    }
-    ImGui::EndDisabled();
     render_editable_list_table(
         "structure_models", k_structure_model_columns,
         IM_ARRAYSIZE(k_structure_model_columns),
@@ -1088,14 +887,13 @@ void App::render_structure_models_window() {
         k_structure_model_edit_spec,
         table_cache_.structure_model_file_path_width, 0.0f,
         &structure_model_find_);
-    ImGui::End();
 }
 
 void App::render_sound_file_find_panel(bool is_3d) {
     TableFindState& state = is_3d ? sound_3d_file_find_ : sound_file_find_;
 
     render_table_find_panel(
-        state,
+        toolbar_icons_, state, is_3d ? sound_3d_list_edit_ : sound_list_edit_,
         is_3d ? "sound_3d_file" : "sound_file",
         tr("button.find"),
         tr("find.partial_match"),
@@ -1108,91 +906,24 @@ void App::render_sound_file_find_panel(bool is_3d) {
 }
 
 void App::render_sound_list_window() {
-    if (!show_sound_list_window_) return;
-    if (dock_right_id_) ImGui::SetNextWindowDockID(dock_right_id_, ImGuiCond_FirstUseEver);
-    std::string title = tr("frame.sound_list") + "###SoundList";
-    if (!ImGui::Begin(title.c_str(), &show_sound_list_window_)) {
-        ImGui::End();
-        return;
-    }
-    const ResourceListKind resource_kind = ResourceListKind::Sound;
-    const bool resource_list_present = has_model_ &&
-        model_.resource_list_sources[static_cast<size_t>(resource_kind)].present;
-    if (!resource_list_present) {
-        const std::string message = resource_list_unavailable_message(
-            has_model_, tr("status.resource_list_no_map"),
-            tr("status.resource_list_not_specified"),
-            tr(resource_list_name_translation_key(resource_kind)));
-        if (render_resource_list_empty_overlay(
-                message, tr("button.new_or_import_file"))) {
-            open_new_file_wizard(NewFileKind::Sound);
-        }
-        ImGui::End();
-        return;
-    }
-    if (render_resource_list_source(
-        model_.resource_list_sources[static_cast<size_t>(ResourceListKind::Sound)],
-        tr("label.source_path"), tr("menu.open_in_explorer"),
-        tr("menu.change_file"), edit_actions_available())) {
-        request_resource_list_file_change(ResourceListKind::Sound);
-    }
+    if (!window_visibility_.show_sound_list_window) return;
+    const ScopedTableWindow window(tr("frame.sound_list") + "###SoundList", window_visibility_.show_sound_list_window, dock_right_id_);
+    if (!window || !render_resource_list_header(ResourceListKind::Sound, NewFileKind::Sound)) return;
     ensure_table_cache();
     render_sound_file_find_panel(false);
-    ImGui::BeginDisabled(
-        !edit_actions_available() ||
-        !has_editable_list_drafts(sound_list_edit_));
-    if (ImGui::Button(tr("button.apply").c_str())) {
-        apply_editable_list_drafts(sound_list_edit_, k_sound_list_edit_spec);
-    }
-    ImGui::EndDisabled();
     render_editable_list_table(
         "sound_list", k_sound_list_columns, IM_ARRAYSIZE(k_sound_list_columns),
         table_cache_.sound_list_rows, sound_list_edit_, k_sound_list_edit_spec,
         table_cache_.sound_list_file_path_width,
         table_cache_.sound_list_buffer_count_width, &sound_file_find_);
-    ImGui::End();
 }
 
 void App::render_sound_3d_list_window() {
-    if (!show_sound_3d_list_window_) return;
-    if (dock_right_id_) ImGui::SetNextWindowDockID(dock_right_id_, ImGuiCond_FirstUseEver);
-    std::string title = tr("frame.sound_3d_list") + "###Sound3DList";
-    if (!ImGui::Begin(title.c_str(), &show_sound_3d_list_window_)) {
-        ImGui::End();
-        return;
-    }
-    const ResourceListKind resource_kind = ResourceListKind::Sound3D;
-    const bool resource_list_present = has_model_ &&
-        model_.resource_list_sources[static_cast<size_t>(resource_kind)].present;
-    if (!resource_list_present) {
-        const std::string message = resource_list_unavailable_message(
-            has_model_, tr("status.resource_list_no_map"),
-            tr("status.resource_list_not_specified"),
-            tr(resource_list_name_translation_key(resource_kind)));
-        if (render_resource_list_empty_overlay(
-                message, tr("button.new_or_import_file"))) {
-            open_new_file_wizard(NewFileKind::Sound3D);
-        }
-        ImGui::End();
-        return;
-    }
-    if (render_resource_list_source(
-        model_.resource_list_sources[static_cast<size_t>(ResourceListKind::Sound3D)],
-        tr("label.source_path"), tr("menu.open_in_explorer"),
-        tr("menu.change_file"), edit_actions_available())) {
-        request_resource_list_file_change(ResourceListKind::Sound3D);
-    }
+    if (!window_visibility_.show_sound_3d_list_window) return;
+    const ScopedTableWindow window(tr("frame.sound_3d_list") + "###Sound3DList", window_visibility_.show_sound_3d_list_window, dock_right_id_);
+    if (!window || !render_resource_list_header(ResourceListKind::Sound3D, NewFileKind::Sound3D)) return;
     ensure_table_cache();
     render_sound_file_find_panel(true);
-    ImGui::BeginDisabled(
-        !edit_actions_available() ||
-        !has_editable_list_drafts(
-            sound_3d_list_edit_));
-    if (ImGui::Button(tr("button.apply").c_str())) {
-        apply_editable_list_drafts(
-            sound_3d_list_edit_, k_sound_3d_list_edit_spec);
-    }
-    ImGui::EndDisabled();
     render_editable_list_table(
         "sound_3d_list", k_sound_list_columns,
         IM_ARRAYSIZE(k_sound_list_columns),
@@ -1200,49 +931,15 @@ void App::render_sound_3d_list_window() {
         k_sound_3d_list_edit_spec,
         table_cache_.sound_3d_list_file_path_width,
         table_cache_.sound_3d_list_buffer_count_width, &sound_3d_file_find_);
-    ImGui::End();
 }
 
 void App::render_signal_aspects_window() {
-    if (!show_signal_aspects_window_) return;
-    if (dock_right_id_) ImGui::SetNextWindowDockID(dock_right_id_, ImGuiCond_FirstUseEver);
-    if (focus_signal_aspects_next_) ImGui::SetNextWindowFocus();
-    std::string title = tr("frame.signal_aspects") + "###SignalAspects";
-    if (!ImGui::Begin(title.c_str(), &show_signal_aspects_window_)) {
-        focus_signal_aspects_next_ = false;
-        ImGui::End();
-        return;
-    }
-    const ResourceListKind resource_kind = ResourceListKind::Signal;
-    const bool resource_list_present = has_model_ &&
-        model_.resource_list_sources[static_cast<size_t>(resource_kind)].present;
-    if (!resource_list_present) {
-        const std::string message = resource_list_unavailable_message(
-            has_model_, tr("status.resource_list_no_map"),
-            tr("status.resource_list_not_specified"),
-            tr(resource_list_name_translation_key(resource_kind)));
-        if (render_resource_list_empty_overlay(
-                message, tr("button.new_or_import_file"))) {
-            open_new_file_wizard(NewFileKind::Signal);
-        }
-        focus_signal_aspects_next_ = false;
-        ImGui::End();
-        return;
-    }
-    if (render_resource_list_source(
-        model_.resource_list_sources[
-            static_cast<size_t>(ResourceListKind::Signal)],
-        tr("label.source_path"), tr("menu.open_in_explorer"),
-        tr("menu.change_file"), edit_actions_available())) {
-        request_resource_list_file_change(ResourceListKind::Signal);
-    }
+    if (!window_visibility_.show_signal_aspects_window) return;
+    const ScopedTableWindow window(tr("frame.signal_aspects") + "###SignalAspects", window_visibility_.show_signal_aspects_window, dock_right_id_, &focus_signal_aspects_next_);
+    if (!window || !render_resource_list_header(ResourceListKind::Signal, NewFileKind::Signal)) return;
     ensure_table_cache();
-    const bool stale_find_results = signal_aspect_find_.has_run &&
-        signal_aspect_find_.committed != signal_aspect_find_.query;
-    if (stale_find_results) reset_signal_aspect_find_results();
-
     render_table_find_panel(
-        signal_aspect_find_,
+        toolbar_icons_, signal_aspect_find_, signal_aspect_edit_,
         "signal_aspect",
         tr("button.find"),
         tr("find.partial_match"),
@@ -1253,15 +950,6 @@ void App::render_signal_aspects_window() {
         [this](int delta) { step_signal_aspect_find(delta); },
         [this]() { return signal_aspect_find_status_text(); });
 
-    ImGui::BeginDisabled(
-        !edit_actions_available() ||
-        !has_editable_list_drafts(
-            signal_aspect_edit_));
-    if (ImGui::Button(tr("button.apply").c_str())) {
-        apply_editable_list_drafts(
-            signal_aspect_edit_, k_signal_aspect_edit_spec);
-    }
-    ImGui::EndDisabled();
     const std::pair<const char*, SignalAspectColumnAction> column_actions[] = {
         {"button.signal_aspect.align_columns", SignalAspectColumnAction::AlignAll},
         {"button.signal_aspect.append_column", SignalAspectColumnAction::Append},
@@ -1279,38 +967,17 @@ void App::render_signal_aspects_window() {
         ? signal_aspect_edit_.structure_key_columns : table_cache_.signal_aspect_structure_key_columns;
     const size_t shown_columns = std::min(actual_columns, k_max_signal_aspect_structure_key_columns);
     const size_t required_columns = k_signal_aspect_structure_key_column_offset + shown_columns;
-    // Only change layout storage when its shape changes. Draft operations cache
-    // the maximum physical row width; rendering does not rescan all rows.
-    if (table_cache_.signal_aspect_column_headers.size() > required_columns) {
-        table_cache_.signal_aspect_column_headers.resize(required_columns);
-        table_cache_.signal_aspect_column_widths.resize(required_columns);
-    }
-    while (table_cache_.signal_aspect_column_headers.size() < required_columns) {
-        const size_t key_index = table_cache_.signal_aspect_column_headers.size() -
-            k_signal_aspect_structure_key_column_offset + 1;
-        table_cache_.signal_aspect_column_headers.push_back("structureKey" + std::to_string(key_index));
-        table_cache_.signal_aspect_column_widths.push_back(120.0f);
-    }
     if (actual_columns > shown_columns) {
-        std::string notice = tr("table.signal_aspect_columns_truncated");
-        const auto replace_count = [&](const char* token, size_t count) {
-            const size_t position = notice.find(token);
-            if (position != std::string::npos) notice.replace(position, std::strlen(token), std::to_string(count));
-        };
-        replace_count("{shown}", shown_columns);
-        replace_count("{total}", actual_columns);
+        const auto notice = format_truncated_table_status(
+            tr("table.signal_aspect_columns_truncated"), shown_columns, actual_columns);
         ImGui::TextWrapped("%s", notice.c_str());
     }
     render_editable_list_table(
-        "signal_aspects", nullptr,
-        static_cast<int>(
-            table_cache_.signal_aspect_column_headers.size()),
+        "signal_aspects", nullptr, static_cast<int>(required_columns),
         table_cache_.signal_aspect_rows, signal_aspect_edit_,
         k_signal_aspect_edit_spec, 0.0f, 0.0f,
         &signal_aspect_find_,
-        &table_cache_.signal_aspect_column_headers,
+        &signal_aspect_column_headers(),
         &table_cache_.signal_aspect_column_widths,
         &table_cache_.signal_aspect_display_rows);
-    focus_signal_aspects_next_ = false;
-    ImGui::End();
 }

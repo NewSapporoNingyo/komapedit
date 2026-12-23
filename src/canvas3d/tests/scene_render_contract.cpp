@@ -98,6 +98,106 @@ bool Canvas3D::Impl::debug_read_scene_render_pixels(std::vector<std::uint8_t>& r
     return true;
 }
 
+bool Canvas3D::Impl::debug_check_model_preview_reference_grid(std::string& error) {
+    std::array<MlVertex, 4> vertices = {{
+        {-1.0f, -1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f},
+        {1.0f, -1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f},
+        {1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f},
+        {-1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f},
+    }};
+    unsigned int indices[] = {0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2};
+    MlMeshPart part = {0, IM_ARRAYSIZE(indices), 0};
+    MlMaterial material = {nullptr, {1.0f, 1.0f, 1.0f, 1.0f}};
+    MlMeshData model = {};
+    model.vertices = vertices.data();
+    model.vertex_count = vertices.size();
+    model.indices = indices;
+    model.index_count = IM_ARRAYSIZE(indices);
+    model.parts = &part;
+    model.part_count = 1;
+    model.materials = &material;
+    model.material_count = 1;
+    model.bounds_min[0] = model.bounds_min[1] = -1.0f;
+    model.bounds_max[0] = model.bounds_max[1] = 1.0f;
+    model.radius = std::sqrt(2.0f);
+    if (!upload_model(model, "reference-grid-fixture", error)) return false;
+
+    constexpr int target_width = 256;
+    constexpr int target_height = 192;
+    int width = 0;
+    int height = 0;
+    std::vector<std::uint8_t> off, on, pixels;
+    const auto read_pixels = [&](std::vector<std::uint8_t>& image) {
+        return debug_read_scene_render_pixels(image, width, height, error);
+    };
+    const auto pixel_near = [&](const std::vector<std::uint8_t>& image,
+                                const Mat4& projection, Vec3 point,
+                                const std::array<std::uint8_t, 3>& rgb) {
+        const Vec4 clip = transform_point_row(point, projection);
+        if (!(clip.w > 0.0f && std::abs(clip.x) < clip.w && std::abs(clip.y) < clip.w)) return false;
+        const int x = static_cast<int>((0.5f + 0.5f * clip.x / clip.w) * width);
+        const int y = static_cast<int>((0.5f - 0.5f * clip.y / clip.w) * height);
+        for (int row = std::max(0, y - 2); row <= std::min(height - 1, y + 2); ++row) {
+            for (int col = std::max(0, x - 2); col <= std::min(width - 1, x + 2); ++col) {
+                const size_t offset = (static_cast<size_t>(row) * width + col) * 4;
+                if (std::equal(rgb.begin(), rgb.end(), image.data() + offset)) return true;
+            }
+        }
+        return false;
+    };
+
+    yaw = 0.62f;
+    pitch = 0.36f;
+    const auto initial = render_model_preview_target(target_width, target_height, false);
+    const bool initial_off = initial.state == ModelPreviewRenderResult::State::Drawn &&
+                             !initial.reference_projection;
+    if (!read_pixels(off)) return false;
+    const auto front = render_model_preview_target(target_width, target_height, true).reference_projection;
+    if (!read_pixels(on)) return false;
+    bool grid_visible = false;
+    for (size_t i = 0; i < on.size(); i += 4) {
+        if (off[i] == 0 && off[i + 1] == 0 && off[i + 2] == 0 &&
+            on[i] > 0 && on[i] < on[i + 1] && on[i + 1] < on[i + 2] && on[i + 2] < 120) {
+            grid_visible = true;
+            break;
+        }
+    }
+    const auto toggled = render_model_preview_target(target_width, target_height, false);
+    const bool toggled_off = toggled.state == ModelPreviewRenderResult::State::Drawn &&
+                             !toggled.reference_projection;
+    if (!read_pixels(pixels)) return false;
+    const bool restored = initial_off && toggled_off && off == pixels;
+
+    const Vec3 bve_z_sample = {0.0f, 0.0f, -0.4f * model.radius};
+    const std::array<std::uint8_t, 3> blue = {65, 126, 245};
+    const bool occluded = front && pixel_near(on, *front, bve_z_sample, {255, 255, 255}) &&
+        !pixel_near(on, *front, bve_z_sample, blue);
+    yaw += 3.14159265f;
+    distance_factor = 2.5f;
+    const auto back = render_model_preview_target(target_width, target_height, true).reference_projection;
+    if (!read_pixels(pixels)) return false;
+    const bool bve_z_visible = back && pixel_near(pixels, *back, bve_z_sample, blue);
+
+    clear_model();
+    const auto empty_frame = render_model_preview_target(target_width, target_height, true);
+    const bool empty = empty_frame.state == ModelPreviewRenderResult::State::Empty &&
+                       !empty_frame.reference_projection;
+    if (!read_pixels(pixels)) return false;
+    bool blank = empty && !model_preview_reference_grid_buffer;
+    for (size_t i = 0; blank && i < pixels.size(); i += 4) {
+        blank = pixels[i] == 0 && pixels[i + 1] == 0 && pixels[i + 2] == 0;
+    }
+    const auto invalid = render_model_preview_target(0, target_height, false);
+    const bool invalid_size = invalid.state == ModelPreviewRenderResult::State::Failed &&
+                              !invalid.error.empty();
+    if (restored && grid_visible && occluded && bve_z_visible && blank && invalid_size) return true;
+    error = "model preview grid render contract failed: restored=" + std::to_string(restored) +
+        " grid_visible=" + std::to_string(grid_visible) + " occluded=" + std::to_string(occluded) +
+        " bve_z_visible=" + std::to_string(bve_z_visible) + " blank=" + std::to_string(blank) +
+        " invalid_size=" + std::to_string(invalid_size);
+    return false;
+}
+
 bool Canvas3D::Impl::debug_check_scene_edit_target(const Canvas3DPlacementEditTarget& target) const {
     const auto equal_value = [](double a, double b) { return std::abs(a - b) <= 1e-9; };
     const auto parameters_match = [&](const auto& source) {
@@ -148,23 +248,6 @@ bool Canvas3D::Impl::debug_check_scene_edit_target(const Canvas3DPlacementEditTa
     return make_track_world(target.track_key, target.distance, target.x, target.y, target.z,
         target.rx, target.ry, target.rz, target.tilt, target.span, expected) &&
         world_matches(instances[location.chunk_instance_index].world, expected);
-}
-
-void Canvas3D::Impl::debug_record_scene_world(const std::string& path, int object, double distance, const double* world) {
-    if (!debug_scene_capture) return;
-    const auto append = [&](const void* data, size_t length) {
-        const auto* bytes = static_cast<const unsigned char*>(data);
-        for (size_t index = 0; index < length; ++index) {
-            debug_scene_signature ^= bytes[index];
-            debug_scene_signature *= 1099511628211ULL;
-        }
-    };
-    const size_t length = path.size();
-    append(&length, sizeof(length));
-    append(path.data(), length);
-    append(&object, sizeof(object));
-    append(&distance, sizeof(distance));
-    append(world, sizeof(double) * 16);
 }
 
 bool Canvas3D::Impl::debug_check_repeater_cache() {
@@ -242,23 +325,23 @@ bool Canvas3D::Impl::debug_check_repeater_cache() {
         placed.scene_placement_tracks.rebuild(placed.scene_data);
         std::string error;
         if (!placed.build_scene_chunks(error)) return false;
-        placed.debug_scene_capture = true;
-        placed.debug_scene_signature = 14695981039346656037ULL;
+        placed.debug_scene_signature.enabled = true;
+        placed.debug_scene_signature.value = 14695981039346656037ULL;
         for (const auto& item : expected) {
             double world[16]{};
             if (!placed.make_repeater_instance_world(repeater, item.first, world)) return false;
-            placed.debug_record_scene_world(item.second, 0, item.first, world);
+            placed.debug_scene_signature.record(item.second, 0, item.first, world);
         }
-        const auto expected_signature = placed.debug_scene_signature;
+        const auto expected_signature = placed.debug_scene_signature.value;
         for (bool reference : {false, true}) {
             placed.debug_scene_reference = reference;
-            placed.debug_scene_signature = 14695981039346656037ULL;
+            placed.debug_scene_signature.value = 14695981039346656037ULL;
             std::map<std::string, std::vector<SceneInstanceData>> instances;
             for (auto& chunk : placed.scene_chunks) {
                 placed.append_visible_repeater_instances(chunk, 0, 500, {}, identity(),
                                                          640, 480, false, instances, nullptr);
             }
-            if (placed.debug_scene_signature != expected_signature) {
+            if (placed.debug_scene_signature.value != expected_signature) {
                 throw std::runtime_error("Repeater placement sequence mismatch at Begin=" +
                     std::to_string(begin) + ", interval=" + std::to_string(interval));
             }
@@ -340,8 +423,8 @@ bool Canvas3D::Impl::debug_check_repeater_cache() {
     if (!fixture.build_scene_chunks(error)) return false;
     const auto collect = [&](bool reference, double minimum, double maximum) {
         fixture.debug_scene_reference = reference;
-        fixture.debug_scene_capture = true;
-        fixture.debug_scene_signature = 14695981039346656037ULL;
+        fixture.debug_scene_signature.enabled = true;
+        fixture.debug_scene_signature.value = 14695981039346656037ULL;
         std::map<std::string, std::vector<SceneInstanceData>> instances;
         for (auto& chunk : fixture.scene_chunks) {
             if (!fixture.scene_chunk_visible(chunk, minimum, maximum)) {
@@ -351,7 +434,7 @@ bool Canvas3D::Impl::debug_check_repeater_cache() {
             fixture.append_visible_repeater_instances(chunk, minimum, maximum, {1.0, 2.0, 3.0},
                 identity(), 640, 480, false, instances, nullptr);
         }
-        return fixture.debug_scene_signature;
+        return fixture.debug_scene_signature.value;
     };
     const auto compare = [&](double minimum, double maximum) {
         const auto cached = collect(false, minimum, maximum);
@@ -469,10 +552,278 @@ bool Canvas3D::Impl::debug_check_scene_fps_counter(std::string& error) {
     return true;
 }
 
+bool Canvas3D::Impl::debug_check_scene_rotation_rings() {
+    using Axis = Canvas3DSceneDragAxis;
+    constexpr int width = 800;
+    constexpr int height = 600;
+    constexpr double depth = 10.0;
+    const ImVec2 center{width * 0.5f, height * 0.5f};
+    const std::array<DVec3, 3> axes = {{{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}}};
+    Impl fixture(device, nullptr);
+    auto& gizmo = fixture.scene_structure_edit.rotation_gizmo;
+    gizmo.origin = {0.0, 0.0, -depth};
+    const auto view = fixture.scene_view_projection(width, height);
+
+    const auto hit_axis = [&](ImVec2 point, Axis previous = Axis::None) {
+        const auto hit = fixture.pick_scene_rotation_ring(point, previous);
+        return hit ? hit->axis : Axis::None;
+    };
+
+    for (float scale : {1.0f, 1.5f}) {
+        fixture.set_scene_edit_component_scale(scale);
+        gizmo.axes = axes;
+        for (size_t i = 0; i < axes.size(); ++i) {
+            std::swap(gizmo.axes[i], gizmo.axes[2]);
+            if (!fixture.update_scene_rotation_projection(view)) return false;
+            const auto& ring = gizmo.rings[i];
+            if (!ring.closed || ring.point_count != ring.points.size()) return false;
+            for (size_t j = 0; j + 1 < ring.point_count; ++j) {
+                const ImVec2 p = ring.points[j].screen;
+                if (std::abs(std::hypot(p.x - center.x, p.y - center.y) - 90.0f * scale) > 0.001f) {
+                    return false;
+                }
+            }
+            std::swap(gizmo.axes[i], gizmo.axes[2]);
+        }
+    }
+
+    fixture.set_scene_edit_component_scale(1.0f);
+    constexpr double diagonal = 0.7071067811865475;
+    gizmo.axes = {{{diagonal, 0.0, diagonal}, axes[1], {-diagonal, 0.0, diagonal}}};
+    if (!fixture.update_scene_rotation_projection(view) || gizmo.rings[0].closed) return false;
+    const auto& oblique = gizmo.rings[0];
+    const double radius = 2.0 * depth * std::tan(k_scene_camera_fov_y * 0.5) / height * 90.0;
+    const double cut_depth = depth + 0.05 * radius;
+    for (size_t i : {size_t{0}, oblique.point_count - 1}) {
+        if (std::abs(1.0 / oblique.points[i].inverse_depth - cut_depth) > 1e-9) return false;
+    }
+    gizmo.rings[1].point_count = gizmo.rings[2].point_count = 0;
+    ImVec2 rear;
+    const DVec3 rear_point = gizmo.origin + DVec3{diagonal, 0.0, -diagonal} * radius;
+    if (!fixture.project_scene_point(rear_point, view.view_projection,
+                                     width, height, rear) || hit_axis(rear) != Axis::None ||
+        hit_axis(oblique.points[oblique.point_count / 2].screen) != Axis::X) return false;
+
+    auto& x = gizmo.rings[0];
+    auto& y = gizmo.rings[1];
+    x.point_count = y.point_count = 2;
+    x.points[0] = {{100.0f, 100.0f}, 0.125};
+    x.points[1] = {{180.0f, 100.0f}, 0.25};
+    y.points[0] = {{120.0f, 80.0f}, 0.171875};
+    y.points[1] = {{120.0f, 140.0f}, 0.171875};
+    const ImVec2 intersection{120.0f, 100.0f};
+    if (hit_axis(intersection) != Axis::Y || hit_axis(intersection, Axis::X) != Axis::X ||
+        hit_axis({120.75f, 100.0f}, Axis::Y) != Axis::Y ||
+        hit_axis({122.0f, 100.0f}, Axis::Y) != Axis::X) return false;
+    y.points[0].inverse_depth = y.points[1].inverse_depth = 0.15625;
+    if (hit_axis(intersection) != Axis::X) return false;
+
+    y.point_count = 0;
+    if (hit_axis({140.0f, 109.5f}) != Axis::X || hit_axis({140.0f, 109.6f}) != Axis::None) return false;
+    fixture.set_scene_edit_component_scale(1.5f);
+    if (hit_axis({140.0f, 114.25f}) != Axis::X || hit_axis({140.0f, 114.4f}) != Axis::None) return false;
+
+    fixture.set_scene_edit_component_scale(1.0f);
+    for (double rz : {90.0, -90.0}) {
+        auto [right, up, forward] = axes;
+        apply_euler(right, up, forward, 0.0, 0.0, rz, &gizmo.axes);
+        if (!fixture.update_scene_rotation_projection(view) ||
+            x.closed || y.closed || !x.edge_on || !y.edge_on ||
+            x.point_count != (x.points.size() + 1) / 2 || x.point_count != y.point_count) return false;
+        const bool same_direction = dot(gizmo.axes[0], gizmo.axes[1]) > 0.0;
+        const ImVec2 x_join = x.points[x.point_count - 1].screen;
+        const ImVec2 y_join = y.points[same_direction ? 0 : y.point_count - 1].screen;
+        if (std::hypot(x_join.x - y_join.x, x_join.y - y_join.y) > 0.001f) return false;
+        const auto x_hit = fixture.pick_scene_rotation_ring(x.points[x.point_count / 2].screen, Axis::None);
+        const auto y_hit = fixture.pick_scene_rotation_ring(y.points[y.point_count / 2].screen, Axis::None);
+        if (!x_hit || x_hit->axis != Axis::X || !y_hit || y_hit->axis != Axis::Y ||
+            ((x_hit->tangent.y * y_hit->tangent.y > 0.0f) != same_direction)) return false;
+    }
+    // The projected arc doubles back at its edge-on tip.
+    gizmo.rings = {};
+    x.edge_on = true;
+    x.points[0] = {{100.0f, 130.0f}, 0.1};
+    x.points[1] = {{100.0f, 100.0f}, 0.1};
+    x.points[2] = {{100.125f, 102.0f}, 0.1};
+    x.point_count = 3;
+    ImDrawList draw(ImGui::GetDrawListSharedData());
+    draw._ResetForNewFrame();
+    fixture.draw_scene_rotation_gizmo(&draw, {0.0f, 0.0f});
+    return !draw.VtxBuffer.empty() &&
+        std::all_of(draw.VtxBuffer.begin(), draw.VtxBuffer.end(), [](const ImDrawVert& vertex) {
+            return vertex.pos.y >= 96.0f;
+        });
+}
+
+bool Canvas3D::Impl::debug_check_scene_rotation_gizmo() {
+    if (!debug_check_scene_rotation_rings()) return false;
+    constexpr double radians_per_degree = 0.01745329251994329577;
+    const auto vector_near = [](DVec3 a, DVec3 b) {
+        return dot(a - b, a - b) < 1e-18;
+    };
+
+    Impl fixture(device, nullptr);
+    fixture.scene_active = true;
+    fixture.scene_data.max_distance = 100.0;
+    Canvas3DTrackPath track;
+    track.key = "0";
+    Canvas3DTrackPoint point;
+    point.cant_angle = 0.08;
+    point.gradient = 30.0;
+    track.points.push_back(point);
+    point.distance = 100.0;
+    point.y = 3.0;
+    point.z = -100.0;
+    track.points.push_back(point);
+    fixture.scene_data.tracks.push_back(std::move(track));
+    fixture.scene_placement_tracks.rebuild(fixture.scene_data);
+
+    Canvas3DSceneObject object;
+    object.kind = Canvas3DSceneObjectKind::Structure;
+    object.edit_id = "rotation-contract";
+    fixture.scene_data.objects.push_back(object);
+    Canvas3DModelInstance instance;
+    instance.model_path = "rotation-contract.x";
+    instance.object_index = 0;
+    instance.follow_track = true;
+    instance.track_key = "0";
+    instance.distance = 40.0;
+    fixture.scene_data.instances.push_back(instance);
+    std::string error;
+    if (!fixture.build_scene_chunks(error)) return false;
+
+    Canvas3DPlacementEditTarget target;
+    target.edit_id = object.edit_id;
+    target.track_key = "0";
+    target.distance = instance.distance;
+    target.x = 0.5;
+    target.y = 0.8;
+    target.z = 1.2;
+    target.rx = 12.0;
+    target.ry = 179.25;
+    target.rz = 23.0;
+    target.tilt = 3.0;
+    target.span = 8.0;
+    target.placement_rotation_gizmo = true;
+    using GizmoMode = Canvas3DPlacementGizmoMode;
+    if (fixture.scene_placement_gizmo_mode() ||
+        !fixture.set_scene_placement_edit_target(target, true) ||
+        fixture.scene_placement_gizmo_mode() != GizmoMode::Translate ||
+        !fixture.set_scene_placement_gizmo_mode(GizmoMode::Rotate) ||
+        fixture.scene_placement_gizmo_mode() != GizmoMode::Rotate) return false;
+
+    constexpr std::array<double Canvas3DPlacementEditTarget::*, 3> angle_fields = {
+        &Canvas3DPlacementEditTarget::rx, &Canvas3DPlacementEditTarget::ry, &Canvas3DPlacementEditTarget::rz
+    };
+    constexpr double delta = 17.0;
+    const auto baseline = fixture.scene_data.instances.front();
+    const auto axes = fixture.scene_structure_edit.rotation_gizmo.axes;
+    const DVec3 pivot = fixture.scene_structure_edit.rotation_gizmo.origin;
+    for (size_t i = 0; i < axes.size(); ++i) {
+        fixture.scene_structure_edit.dragging_gizmo = SceneGizmoTarget::Rotation;
+        fixture.scene_structure_edit.dragging_axis = structure_drag_axis_from_index(i);
+        fixture.scene_structure_edit.drag_value_field = angle_fields[i];
+        fixture.scene_structure_edit.drag_start_value = target.*angle_fields[i];
+        Canvas3DPlacementEditTarget expected = target;
+        expected.*angle_fields[i] += delta;
+        if (fixture.set_scene_placement_gizmo_mode(GizmoMode::Translate) ||
+            !fixture.write_scene_rotation_angle(expected.*angle_fields[i]) ||
+            !fixture.debug_check_scene_edit_target(expected)) return false;
+        const auto& preview = fixture.scene_data.instances.front();
+        for (size_t component : {0u, 4u, 8u}) {
+            const DVec3 before = {baseline.world[component], baseline.world[component + 1], baseline.world[component + 2]};
+            const DVec3 after = {preview.world[component], preview.world[component + 1], preview.world[component + 2]};
+            if (!vector_near(rotate_axis(before, axes[i], delta * radians_per_degree), after)) return false;
+        }
+        if (!vector_near(pivot, fixture.scene_structure_edit.rotation_gizmo.origin)) return false;
+        const auto canceled = fixture.cancel_scene_rotation_drag();
+        if (canceled.phase != Canvas3DSceneDragPhase::Cancel || canceled.edit_id != target.edit_id ||
+            canceled.angle_degrees != target.*angle_fields[i] ||
+            !fixture.debug_check_scene_edit_target(target)) return false;
+    }
+
+    if (!fixture.set_scene_placement_gizmo_mode(GizmoMode::Translate) ||
+        fixture.scene_placement_gizmo_mode() != GizmoMode::Translate ||
+        !fixture.set_scene_placement_gizmo_mode(GizmoMode::Rotate)) return false;
+
+    target.placement_rotation_gizmo = false;
+    if (!fixture.set_scene_placement_edit_target(target, true) ||
+        fixture.scene_placement_gizmo_mode() ||
+        fixture.set_scene_placement_gizmo_mode(GizmoMode::Rotate)) return false;
+
+    fixture.clear_scene_placement_edit_target();
+    target.placement_rotation_gizmo = true;
+    if (fixture.scene_placement_gizmo_mode() ||
+        !fixture.set_scene_placement_edit_target(target, true) ||
+        fixture.scene_placement_gizmo_mode() != GizmoMode::Translate) return false;
+
+    const DVec3 normal{0.0, 0.0, 1.0};
+    const auto radial = [](double degrees) {
+        const double radians = degrees * radians_per_degree;
+        return DVec3{std::cos(radians), std::sin(radians), 0.0};
+    };
+    SceneRotationDrag drag;
+    for (double degrees : {175.0, -174.0, -85.0, 5.0, 95.0, 180.0, -174.0}) {
+        drag.sample_radial(normal, radial(degrees));
+    }
+    return drag.angle_degrees(target.ry, false) == 550.25 &&
+           drag.angle_degrees(target.ry, true) == 554.25 &&
+           drag.angle_degrees(target.ry, false) == 550.25;
+}
+
+bool Canvas3D::Impl::debug_check_background_order(const std::string& model_path) {
+    MapModel model;
+    model.structure_models.emplace_back().cells = {
+        {"structureKey", "backdrop"}, {"resolvedFilePath", model_path}};
+    model.backgrounds.emplace_back().cells = {{"distance", "15"}, {"structureKey", ""}};
+    for (int i = 0; i < 32; ++i) {
+        model.backgrounds.emplace_back().cells = {{"distance", "10"}, {"structureKey", ""}};
+    }
+    model.backgrounds.emplace_back().cells = {{"distance", "10"}, {"structureKey", "backdrop"}};
+    Canvas3DScene scene;
+    scene.tracks = {{"0", {{0.0, 0.0, 0.0, 0.0}, {25.0, 0.0, 25.0, 0.0}}}};
+    Impl fixture(device, {});
+    std::string error;
+    if (!populate_canvas3d_scene_dynamic_content(scene, model, -1) ||
+        !fixture.load_scene(std::move(scene), error, false, false)) return false;
+    const auto matches = [&](double distance, const std::string& expected) {
+        fixture.scene_camera_distance = distance;
+        return fixture.current_background_path() == expected;
+    };
+    const auto same_selection = [&] {
+        return matches(9.0, {}) && matches(10.0, model_path) && matches(14.0, model_path) &&
+            matches(15.0, {}) && matches(10.0, model_path) && matches(9.0, {});
+    };
+    return same_selection() && fixture.refresh_scene_dynamic_content(model, -1, error) && same_selection();
+}
+
 Canvas3DSceneRenderContractResult Canvas3D::Impl::debug_check_scene_render() {
     Canvas3DSceneRenderContractResult result;
+    const auto empty_path = make_canvas3d_other_track_path("empty", {}, {}, true);
+    const auto narrow_path = make_canvas3d_other_track_path("narrow", {{1.0, 2.0}, 1, 2}, {}, true);
+    const auto short_path = make_canvas3d_other_track_path("short", {{1.0, 2.0, 3.0}, 2, 3}, {}, true);
+    const auto valid_path = make_canvas3d_other_track_path(
+        "valid", {{10.0, 20.0, 30.0, 40.0, 0.0, 10.0, 0.0, 1000.0}, 1, 8}, {}, true);
+    result.instances = empty_path.key == "empty" && empty_path.points.empty() &&
+        narrow_path.key == "narrow" && narrow_path.points.empty() &&
+        short_path.key == "short" && short_path.points.empty() &&
+        valid_path.points.size() == 1 && valid_path.points.front().distance == 10.0 &&
+        valid_path.points.front().x == 30.0 && valid_path.points.front().z == -20.0 &&
+        valid_path.points.front().y == 40.0 && std::abs(valid_path.points.front().cant_angle - std::asin(0.01)) < 1e-12;
+    if (!result.instances) result.error = "Other-track path buffer shape or coordinate contract failed";
     std::string fps_error;
     result.fps_counter = debug_check_scene_fps_counter(fps_error);
+    result.rotation_gizmo = debug_check_scene_rotation_gizmo();
+    auto source = std::find_if(scene_models.begin(), scene_models.end(), [](const auto& entry) {
+        const auto& model = entry.second;
+        return model.state == SceneModelGpu::State::Ready && model.shared_model_key.empty() &&
+            !model.preview_only && model.index_count > 0;
+    });
+    if (source != scene_models.end()) {
+        result.put_between_worker = debug_check_put_between_preview_worker(source->first);
+        result.put_between_refresh = debug_check_put_between_preview_refresh(source->first);
+        result.background_order = debug_check_background_order(source->first);
+    }
     const DVec3 saved_position = scene_camera_pos;
     const double saved_distance = scene_camera_distance;
     const float saved_yaw = scene_camera_yaw, saved_pitch = scene_camera_pitch;
@@ -481,6 +832,7 @@ Canvas3DSceneRenderContractResult Canvas3D::Impl::debug_check_scene_render() {
     const double saved_back = scene_window_back_m, saved_forward = scene_window_forward_m;
     const bool saved_fog = scene_fog_enabled;
     const auto saved_interaction = scene_interaction_mode;
+    const auto saved_marker_visibility = scene_marker_visibility;
     std::vector<Canvas3DTrackVisibility> saved_visibility;
     for (const auto& track : scene_data.tracks) saved_visibility.push_back({track.key, track.visible});
     SceneObjectJumpTarget focus_target;
@@ -501,7 +853,7 @@ Canvas3DSceneRenderContractResult Canvas3D::Impl::debug_check_scene_render() {
         std::array<std::vector<std::uint8_t>, 2> pixels;
         for (size_t pass = 0; pass < 2; ++pass) {
             debug_scene_reference = pass == 1;
-            debug_scene_capture = true;
+            debug_scene_signature.enabled = true;
             scene_interaction_mode = picking ? Canvas3DSceneInteractionMode::Select : saved_interaction;
             clear_scene_focus_highlight();
             if (focus && focus_target.object_index >= 0) {
@@ -509,8 +861,8 @@ Canvas3DSceneRenderContractResult Canvas3D::Impl::debug_check_scene_render() {
             } else if (focus && !scene_data.markers.empty()) {
                 start_scene_marker_focus_highlight(0);
             }
-            render_scene_preview_target(1260, 680, {630.0f, 500.0f}, picking, false);
-            signatures[pass] = debug_scene_signature;
+            render_scene_preview_target(scene_view_projection(1260, 680), {630.0f, 500.0f}, picking, false);
+            signatures[pass] = debug_scene_signature.value;
             objects[pass] = scene_hovered_object_index;
             markers[pass] = scene_hovered_marker_index;
             instances[pass] = scene_stats_value.drawn_instance_count;
@@ -570,11 +922,47 @@ Canvas3DSceneRenderContractResult Canvas3D::Impl::debug_check_scene_render() {
         for (auto& track : visible) track.visible = true;
         if (!set_scene_track_visibility(visible, result.error)) result.instances = false;
         check("tracks-visible", true, false);
+        if (std::any_of(scene_marker_chunks.begin(), scene_marker_chunks.end(),
+                        [](const auto& chunk) { return !chunk.source_indices.empty(); })) {
+            const Canvas3DSceneMarkerVisibility all_markers{UINT64_MAX, UINT64_MAX};
+            const auto counts = [&] {
+                std::vector<std::pair<unsigned int, unsigned int>> result_counts;
+                for (const auto& chunk : scene_marker_chunks) {
+                    result_counts.emplace_back(chunk.visible_index_count,
+                                               chunk.visible_pick_index_count);
+                }
+                return result_counts;
+            };
+            std::string marker_error;
+            const bool initial = set_scene_marker_visibility(all_markers, marker_error);
+            const auto expected = counts();
+            for (int fail_at : {1, 2}) {
+                const auto cleared = set_scene_marker_visibility({}, marker_error);
+                debug_faults.marker_map_failure_countdown = fail_at;
+                const bool failed = !set_scene_marker_visibility(all_markers, marker_error) &&
+                    !marker_error.empty() && scene_marker_indices_dirty &&
+                    std::all_of(scene_marker_chunks.begin(), scene_marker_chunks.end(), [](const auto& chunk) {
+                        return chunk.visible_index_count == 0 && chunk.visible_pick_index_count == 0 &&
+                            std::none_of(chunk.ranges.begin(), chunk.ranges.end(),
+                                         [](const auto& range) { return range.visible; });
+                    });
+                debug_faults.marker_map_failure_countdown = 0;
+                const bool retried = set_scene_marker_visibility(all_markers, marker_error) &&
+                    !scene_marker_indices_dirty && counts() == expected;
+                debug_faults.marker_map_failure_countdown = 1;
+                const bool cached = set_scene_marker_visibility(all_markers, marker_error) &&
+                    debug_faults.marker_map_failure_countdown == 1;
+                debug_faults.marker_map_failure_countdown = 0;
+                result.marker_index_retry = result.marker_index_retry && initial && cleared &&
+                    failed && retried && cached;
+                ++result.marker_index_retry_cases;
+            }
+        }
     } catch (const std::exception& error) {
         result.error = error.what();
     }
     debug_scene_reference = false;
-    debug_scene_capture = false;
+    debug_scene_signature.enabled = false;
     clear_scene_focus_highlight();
     reset_scene_camera_pose_at_distance(saved_distance);
     scene_camera_pos = saved_position;
@@ -589,7 +977,12 @@ Canvas3DSceneRenderContractResult Canvas3D::Impl::debug_check_scene_render() {
     scene_interaction_mode = saved_interaction;
     std::string restore_error;
     if (!set_scene_track_visibility(saved_visibility, restore_error)) result.error = restore_error;
+    if (!set_scene_marker_visibility(saved_marker_visibility, restore_error)) result.error = restore_error;
     if (!result.fps_counter && result.error.empty()) result.error = fps_error;
+    Impl model_preview(device, {});
+    std::string grid_error;
+    result.model_preview_reference_grid = model_preview.debug_check_model_preview_reference_grid(grid_error);
+    if (!result.model_preview_reference_grid && result.error.empty()) result.error = grid_error;
     return result;
 }
 

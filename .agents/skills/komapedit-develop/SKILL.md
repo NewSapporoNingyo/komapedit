@@ -1,6 +1,6 @@
 ---
 name: komapedit-develop
-description: Plan and implement scoped feature or behavior changes in komapedit. Use for everyday development that adds or extends parser behavior, typed snapshots, source-backed editing, tables, 2D/3D views, GUI behavior, build scripts, packaging, or related tests; combine it with a narrower komapedit skill when one matches the task.
+description: Plan and implement komapedit feature or behavior changes. Use for parser behavior, public C ABI changes, typed snapshots, source-backed editing, tables, 2D/3D views, GUI behavior, dependencies, build scripts, packaging, performance, or related tests. Combine with the applicable subsystem skills.
 ---
 
 # Komapedit Development
@@ -10,7 +10,7 @@ description: Plan and implement scoped feature or behavior changes in komapedit.
 1. Read `AGENTS.md`, the relevant part of `docs/dev.md`, and `TODO.md` before editing.
 2. Treat current source and tests as implementation truth. Treat memories as historical evidence, not current specification.
 3. Inspect the working tree and preserve unrelated user changes.
-4. Convert the request into observable acceptance criteria. Ask only when a missing product or compatibility decision would materially change the result.
+4. Define observable acceptance criteria and resolve unclear requirements or conflicts with current behavior before editing.
 
 ## Route the work
 
@@ -22,33 +22,48 @@ description: Plan and implement scoped feature or behavior changes in komapedit.
 - Use `komapedit-station-edit-workflow` for `Station.List` or `Station.Put` behavior.
 - Use `komapedit-ui-persistence` for settings, visibility, docking, and persisted controls.
 - Use `komapedit-trilingual-ui-menu-change` for small localized UI/menu changes.
-- Use `komapedit-debug-headless-validation` to select the smallest convincing runtime proof.
+- Use `komapedit-interface-icons` for adding or replacing interface control icons and packaging their DPI assets.
+- Use `komapedit-cli-debug-workflow` to select the smallest runtime check that exercises the change.
 
 Read every triggered skill before changing files.
 
-## Implement a vertical slice
+## Maintain DLL and dependency contracts
+
+- Check [maploader](../../../include/maploader.h), [typed snapshots](../../../include/maploader_snapshot.h), and [model loading](../../../include/model_loader.h) for the affected ABI. Keep Assimp types inside `model_loader.dll`.
+- Use fixed-width C data with explicit ownership. Catch exceptions at the boundary. Treat typed inputs as call-scoped views, respect handle-owned view lifetimes, and release returned allocations with the matching DLL function.
+- For a public ABI change, decide the version and structure sizes, update DLLs, the EXE and all callers together, document invalidation and ownership, and update contract tests. Require exact version matches.
+- Text or JSON route transport, fallback models, alternate parsers, and on-disk snapshot caches require a demonstrated need and explicit approval.
+- For an approved dependency, document the need, check Windows and toolchain compatibility, integrate with CMake, and verify the packaged runtime. Update the developer guides and applicable license notices. See [build and distribution](../../../docs/dev.md#build-scripts-dependencies-and-distribution).
+
+## Implement the change
 
 1. Trace the owning path from input to output before patching. Respect the existing module boundaries documented in `docs/dev.md`.
 2. For canvas work, keep `canvas2D.cpp` as the plan orchestrator around the focused `canvas2d_*` modules, and keep `canvas3D.cpp` as the thin public delegate over `Canvas3D::Impl` and the functional `canvas3d_*` modules. Extend the named owner instead of regrowing either monolith or scattering one responsibility across unrelated modules.
-3. Plan a small, coherent slice. Avoid parallel parsers, GUI-owned source models, duplicated state machines, and per-frame reconstruction.
+3. Reuse maploader records and shared state machines across GUI views.
 4. Extend the shared representation first, then its consumers. Typical flows are:
    - parser → `KvMapSnapshot` → `MapModel` → table/2D/3D consumers;
    - source metadata → edit target → semantic validation → source patch → full reparse → GUI refresh.
-5. Preserve the public C ABI rules, source encodings, official BVE syntax established by the compliance matrix, stable edit identities, UI lifecycle, and cache invalidation contracts.
-6. Update Simplified Chinese, Traditional Chinese (Taiwan), Traditional Chinese (Hong Kong), English, and Japanese together when visible GUI text changes.
-7. Add focused regression coverage when the change has a deterministic contract. Do not invent a large new harness if an existing CTest or Debug headless entry point proves the path.
+5. Preserve the [view and navigation contracts](../../../docs/dev.md#ui-tables-and-rendering). Attach stable edit and navigation IDs during hydration or cache construction. Defer Inspector and delete mutations until table and popup rendering finishes.
+6. Update all six UI languages together for visible text. Keep console diagnostics in English by default.
+7. Add focused regression coverage when the change has a deterministic contract. Extend an existing CTest or Debug CLI command when it exercises the path.
+
+## Keep large routes responsive
+
+- Reuse reads, decoding, hashes, conversions, geometry, tables, and marker layouts while inputs are unchanged. Give each cache a complete key and an invalidation owner. Fix stale entries at that owner.
+- Keep large arrays contiguous, index repeated key and path lookups, and avoid quadratic scans and per-frame I/O.
+- Run long parsing and model work off the UI thread or retain the existing progress and diagnostics. Preserve numeric limits, async resource bounds, and error handling for invalid or missing models and textures.
 
 ## Validate proportionately
 
-1. Build Debug by default with `.\build_dev.bat` or the already configured equivalent.
-2. Run affected CTests and the narrowest relevant headless check. Use a real route only when it adds evidence beyond fixtures.
+1. Prefer `.\build_dev.bat` for Debug and `.\build_release.bat` for Release. Allow 300 seconds for long builds. See [prerequisites](../../../docs/dev.md#prerequisites) for setup.
+2. Run affected CTests and the relevant Debug CLI check. Use a real route when it adds evidence beyond fixtures.
 3. Build Release only for release-specific behavior, packaging, runtime DLL layout, optimization-sensitive bugs, or an explicit request.
-4. Separate compile/headless evidence from manual GUI acceptance. Never claim an unperformed visual check passed.
+4. Record compile, CLI, and manual GUI checks performed.
 5. Use the existing inclusive edit-timing traces, edit benchmark, and plan/scene stage profiling when they match the claim. The visible scene FPS overlay, headless frame timing, and swap-chain Present rate are different measurements.
-6. If a performance gate fails, report the measured result; do not lower the threshold or substitute a looser run as a pass.
+6. Compare before and after on the same route, parameters, build type, and load profile. Keep strict budgets fixed and report any misses.
 
 ## Finish the change
 
-1. Update documentation according to ownership: user behavior in the paired `README.md`/`docs/README_zhcn.md`, unfinished status in `TODO.md`, completed work in `docs/TODO_done.md`, human development facts in the paired `docs/dev*.md`, AI-operator guidance in the paired `docs/ai-dev*.md`, and reusable AI workflows in `.agents/skills`.
+1. Follow [document ownership](../komapedit-write-docs/SKILL.md#choose-the-document-owner) for affected guides and translations. Record durable, shareable lessons in the relevant [project memory](../../memories/INDEX.md).
 2. Run `git diff --check` and review the final diff for unrelated churn, encoding damage, generated files, and accidental ABI changes.
-3. Report the outcome first, then changed behavior, validation performed, remaining manual checks, and an English commit-title suggestion when useful.
+3. Follow the delivery requirements in `AGENTS.md`.

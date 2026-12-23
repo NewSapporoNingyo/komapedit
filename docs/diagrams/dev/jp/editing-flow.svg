@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="ja" viewBox="0 0 960 651" width="960" height="651" role="img" aria-labelledby="title desc">
+<title id="title">編集の適用と作業コピーの保存</title>
+<desc id="desc">適用・元に戻す・やり直しは編集記録を再生します。GUI は有効な最新候補をメモリに反映し、保存時にディスクに書き込みます。</desc>
+<rect x="1" y="1" width="958" height="649" rx="18" fill="#FAFCFF" stroke="#CAD6E5" stroke-width="1.5"/>
+<rect x="27" y="21" width="52" height="34" rx="8" fill="#152B46" stroke="none" stroke-width="1.5"/>
+<text x="53" y="45" text-anchor="middle" fill="white" font-family="Arial, sans-serif" font-size="21" font-weight="700">11</text>
+<text x="95" y="47" text-anchor="start" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="26" font-weight="700">編集の適用と作業コピーの保存</text>
+<path d="M28 73H932" fill="none" stroke="#D6DFEA" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="29" y="100" width="274" height="80" rx="12" fill="#FFF1DE" stroke="#E9B677" stroke-width="1.5"/>
+<g transform="translate(44 112)">
+<path d="M4 19L19 4L24 9L9 24L3 25Z M15 8L20 13M4 19L9 24M15 24H25" fill="none" stroke="#984308" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="82" y="133" text-anchor="start" fill="#984308" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="20" font-weight="700">適用</text>
+<text x="166" y="162" text-anchor="middle" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="400">下書きを送信</text>
+<rect x="343" y="100" width="274" height="80" rx="12" fill="#FFF1DE" stroke="#E9B677" stroke-width="1.5"/>
+<g transform="translate(358 112)">
+<path d="M3 12A11 11 0 1 1 5 21M3 4V12H11M14 8V15L19 18" fill="none" stroke="#984308" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="396" y="133" text-anchor="start" fill="#984308" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="20" font-weight="700">元に戻す</text>
+<text x="480" y="162" text-anchor="middle" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="400">変更前の値に戻す</text>
+<rect x="657" y="100" width="274" height="80" rx="12" fill="#FFF1DE" stroke="#E9B677" stroke-width="1.5"/>
+<g transform="translate(672 112)">
+<path d="M3 12A11 11 0 1 1 5 21M3 4V12H11M14 8V15L19 18" fill="none" stroke="#984308" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="710" y="133" text-anchor="start" fill="#984308" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="20" font-weight="700">やり直し</text>
+<text x="794" y="162" text-anchor="middle" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="400">変更後の値に戻す</text>
+<path d="M166 180 L166 204 L329 204 L329 221" fill="none" stroke="#984308" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M329 229l6 -12l-12 0Z" fill="#984308"/>
+<path d="M480 180 L480 221" fill="none" stroke="#984308" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M480 229l6 -12l-12 0Z" fill="#984308"/>
+<path d="M794 180 L794 204 L631 204 L631 221" fill="none" stroke="#984308" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M631 229l6 -12l-12 0Z" fill="#984308"/>
+<rect x="210" y="229" width="540" height="46" rx="12" fill="#FFF1DE" stroke="#E9B677" stroke-width="1.5"/>
+<text x="480" y="259" text-anchor="middle" fill="#984308" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="20" font-weight="700">MapEditLedger   →   KvEditBatch</text>
+<path d="M329 275 L329 300 L219 300 L219 316" fill="none" stroke="#984308" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M219 324l6 -12l-12 0Z" fill="#984308"/>
+<rect x="29" y="324" width="380" height="106" rx="12" fill="#FFF1DE" stroke="#E9B677" stroke-width="1.5"/>
+<g transform="translate(44 336)">
+<path d="M6 6H22V22H6Z M10 10H18V18H10Z M10 2V6M18 2V6M10 22V26M18 22V26M2 10H6M2 18H6M22 10H26M22 18H26" fill="none" stroke="#984308" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="82" y="357" text-anchor="start" fill="#984308" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="20" font-weight="700">ワーカー   /   再生</text>
+<text x="219" y="386" text-anchor="middle" fill="#152B46" font-family="Arial, sans-serif" font-size="18" font-weight="400">kv_edit_replay_prepare_typed()</text>
+<text x="219" y="412" text-anchor="middle" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="400">パッチ作成 → 再解析 → 検証</text>
+<rect x="477" y="324" width="454" height="106" rx="12" fill="#EAF3FF" stroke="#9BBFEA" stroke-width="1.5"/>
+<g transform="translate(492 336)">
+<path d="M14 2L25 6V13Q24 21 14 26Q4 21 3 13V6Z M9 13L13 17L20 10" fill="none" stroke="#1757AA" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="530" y="357" text-anchor="start" fill="#1757AA" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="20" font-weight="700">メインスレッド   /   反映</text>
+<text x="704" y="386" text-anchor="middle" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="400">ドキュメントの世代とリビジョンを照合</text>
+<text x="704" y="412" text-anchor="middle" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="400">メモリ上の作業コピーを置き換える</text>
+<path d="M409 377 L469 377" fill="none" stroke="#1757AA" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M477 377l-12 -6l0 12Z" fill="#1757AA"/>
+<path d="M219 430 L219 482" fill="none" stroke="#43556F" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 6"/>
+<path d="M219 490l6 -12l-12 0Z" fill="#43556F"/>
+<path d="M516 430 L516 459 L374 459 L374 482" fill="none" stroke="#43556F" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 6"/>
+<path d="M374 490l6 -12l-12 0Z" fill="#43556F"/>
+<path d="M704 430 L704 482" fill="none" stroke="#984308" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M704 490l6 -12l-12 0Z" fill="#984308"/>
+<text x="339" y="450" text-anchor="middle" fill="#43556F" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="17" font-weight="700">検証失敗・世代不一致</text>
+<text x="814" y="466" text-anchor="middle" fill="#984308" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="17" font-weight="700">保存</text>
+<rect x="29" y="490" width="380" height="80" rx="12" fill="#EDF1F6" stroke="#BECBDC" stroke-width="1.5"/>
+<g transform="translate(44 502)">
+<path d="M26 14A12 12 0 1 1 2 14A12 12 0 1 1 26 14M9 9L19 19M9 19L19 9" fill="none" stroke="#43556F" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="82" y="523" text-anchor="start" fill="#43556F" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="20" font-weight="700">候補を破棄</text>
+<text x="219" y="552" text-anchor="middle" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="400">反映済みの状態を維持</text>
+<rect x="477" y="490" width="454" height="80" rx="12" fill="#FFF1DE" stroke="#E9B677" stroke-width="1.5"/>
+<g transform="translate(492 502)">
+<path d="M3 3H20L25 8V25H3Z M9 3V11H19V3M8 25V16H20V25" fill="none" stroke="#984308" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="530" y="523" text-anchor="start" fill="#984308" font-family="Arial, sans-serif" font-size="20" font-weight="700">kv_edit_commit_typed()</text>
+<text x="704" y="552" text-anchor="middle" fill="#152B46" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="18" font-weight="400">検証の完了を待つ → トランザクションで保存</text>
+<rect x="28" y="586" width="904" height="44" rx="9" fill="#EAF3FF" stroke="none" stroke-width="1.5"/>
+<text x="480" y="615" text-anchor="middle" fill="#1757AA" font-family="Meiryo, Noto Sans JP, sans-serif" font-size="17" font-weight="700">CLI   /   プレビュー → kv_edit_dry_run_typed   ·   適用 → kv_edit_apply_to_memory_typed</text>
+</svg>

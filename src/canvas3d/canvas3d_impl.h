@@ -14,6 +14,9 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <functional>
+#include <initializer_list>
+#include <list>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -33,14 +36,16 @@ struct Canvas3D::Impl {
 
     bool upload_model(const MlMeshData& data, const std::string& path, std::string& error);
 
+    bool upload_model_preview_reference_grid(const MlMeshData& data, std::string& error);
+
     void clear_model();
 
     bool has_model() const;
 
     bool load_scene(Canvas3DScene scene, std::string& error, bool preserve_loaded_models, bool preserve_camera);
 
-    std::vector<canvas3d_detail::SceneModelLoadRequest> reconcile_dynamic_scene_model_requests(
-        const std::map<std::string, canvas3d_detail::SceneModelLoadRequest>& requests);
+    std::vector<canvas3d_detail::SceneModelLoadRequest> reconcile_scene_model_requests(
+        std::map<std::string, canvas3d_detail::SceneModelLoadRequest>& requests);
 
     bool refresh_scene_dynamic_content(const MapModel& model, int station_index, std::string& error);
 
@@ -84,6 +89,7 @@ struct Canvas3D::Impl {
 
     Canvas3DSceneInteractionMode scene_interaction_mode_value() const;
 
+    bool scene_is_loading() const;
     Canvas3DSceneStats scene_stats() const;
 
     std::vector<std::string> drain_scene_load_messages();
@@ -119,15 +125,28 @@ struct Canvas3D::Impl {
         const Canvas3DPlacementEditTarget& target,
         const Canvas3DRepeaterSegment& base) const;
 
-    bool replace_scene_placement_instance(const std::string& edit_id,
-                                          Canvas3DModelInstance desired,
-                                          const std::string& render_model_path);
+    struct PreparedScenePlacement {
+        canvas3d_detail::ScenePlacementInstanceLocation& location;
+        size_t destination_chunk;
+        Canvas3DModelInstance desired;
+        canvas3d_detail::SceneInstance instance;
+        bool update_focus;
+        std::string focus_path;
+    };
+
+    std::optional<PreparedScenePlacement> prepare_scene_placement(
+        const std::string& edit_id, Canvas3DModelInstance desired, const std::string& render_model_path);
+    void publish_scene_placement(PreparedScenePlacement&& prepared);
 
     bool write_scene_placement_instance(const std::string& edit_id,
                                         Canvas3DModelInstance desired);
 
     bool put_between_edit_frame(double distance, canvas3d_detail::DVec3& origin,
                                 std::array<canvas3d_detail::DVec3, 3>& axes) const;
+
+    std::optional<PreparedScenePlacement> prepare_scene_put_between_placement(
+        const std::string& edit_id, Canvas3DModelInstance desired, const std::string& render_model_path,
+        canvas3d_detail::DVec3& origin, std::array<canvas3d_detail::DVec3, 3>& axes);
 
     bool write_scene_put_between_instance(const std::string& edit_id,
                                           Canvas3DModelInstance desired,
@@ -148,6 +167,10 @@ struct Canvas3D::Impl {
                                      double distance,
                                      double x,
                                      double y);
+    bool replace_scene_marker_position(size_t marker_index, const Canvas3DTrackPoint& point,
+                                       const std::string* label = nullptr);
+    void reset_scene_draft_track_chunks();
+    void update_scene_draft_track_parts();
 
     std::optional<std::pair<size_t, size_t>> scene_repeater_chunk_range(
         const Canvas3DRepeaterSegment& repeater) const;
@@ -256,9 +279,10 @@ struct Canvas3D::Impl {
 
     void release_scene_marker_chunks();
 
-    void notify_scene_loading_progress();
+    void notify_scene_loading_progress() noexcept;
 
-    void queue_scene_model_uploads(std::vector<canvas3d_detail::CpuModelData> outputs);
+    void build_scene_model_group(canvas3d_detail::SceneModelLoadGroup& group);
+    void log_scene_worker_failure(std::initializer_list<std::string_view> fragments) noexcept;
 
     void clear_pending_scene_model_uploads();
 
@@ -267,10 +291,14 @@ struct Canvas3D::Impl {
     void stop_scene_loader();
 
     canvas3d_detail::CpuModelData copy_cpu_model(const std::string& path, const MlMeshData& data);
+    bool load_scene_model_data(const std::string& path, MlMeshData& data, std::string& error);
 
-    void start_scene_put_between_preview_worker();
+    void run_scene_put_between_preview_worker();
+    std::uint64_t submit_scene_put_between_preview_job(
+        canvas3d_detail::ScenePutBetweenPreviewJob job);
 
     void stop_scene_put_between_preview_worker();
+    void discard_scene_put_between_preview_request();
 
     std::uint64_t queue_scene_put_between_preview(
         const Canvas3DPlacementEditTarget& target);
@@ -283,14 +311,19 @@ struct Canvas3D::Impl {
     void start_scene_model_worker(std::vector<canvas3d_detail::SceneModelLoadRequest> requests);
 
 #ifndef NDEBUG
-    void debug_record_scene_world(const std::string& path, int object, double distance, const double* world);
     bool debug_check_repeater_cache();
     bool debug_check_scene_fps_counter(std::string& error);
+    bool debug_check_scene_rotation_gizmo();
+    bool debug_check_scene_rotation_rings();
     Canvas3DSceneRenderContractResult debug_check_scene_render();
+    bool debug_check_model_preview_reference_grid(std::string& error);
 
     Canvas3DSceneLoaderContractResult debug_run_scene_loader_contract(
         const std::string& valid_model_path,
         const std::string& valid_texture_path);
+    bool debug_check_put_between_preview_worker(const std::string& valid_model_path);
+    bool debug_check_put_between_preview_refresh(const std::string& valid_model_path);
+    bool debug_check_background_order(const std::string& valid_model_path);
 #endif
 
     void maybe_log_scene_model_load_summary();
@@ -308,6 +341,7 @@ struct Canvas3D::Impl {
     void upload_pending_scene_models();
 
     bool ensure_scene_outline_pipeline(std::string& error);
+    bool ensure_scene_mesh_pipeline(std::string& error);
 
     bool ensure_scene_pick_pipeline(std::string& error);
 
@@ -333,7 +367,7 @@ struct Canvas3D::Impl {
 
     void bind_scene_instanced_mesh(ID3D11Buffer* vb, ID3D11Buffer* ib, ID3D11Buffer* instance_buffer);
 
-    void draw_scene_mesh(ID3D11Buffer* vb, ID3D11Buffer* ib, ID3D11Buffer* instance_buffer,
+    bool draw_scene_mesh(ID3D11Buffer* vb, ID3D11Buffer* ib, ID3D11Buffer* instance_buffer,
                          const std::vector<canvas3d_detail::MeshPart>& mesh_parts,
                          const std::vector<canvas3d_detail::GpuMaterial>& mesh_materials,
                          UINT instance_count,
@@ -342,10 +376,10 @@ struct Canvas3D::Impl {
                          bool mask_pass = false,
                          const canvas3d_detail::SceneFogSample* fog = nullptr);
 
-    void draw_scene_model(canvas3d_detail::SceneModelGpu& model,
+    bool draw_scene_model(canvas3d_detail::SceneModelGpu& model,
                           const std::vector<canvas3d_detail::SceneInstanceData>& instances,
                           const canvas3d_detail::Mat4& view_proj,
-                          const canvas3d_detail::SceneFogSample* fog = nullptr);
+                          const canvas3d_detail::SceneFogSample* fog, std::string& error);
 
     void draw_scene_mileage_highlight(canvas3d_detail::DVec3 render_origin,
                                       const canvas3d_detail::Mat4& view_proj,
@@ -402,7 +436,8 @@ struct Canvas3D::Impl {
                                 const canvas3d_detail::Mat4& view_proj,
                                 std::vector<canvas3d_detail::SceneInstanceData>& track_instance,
                                 std::string& error,
-                                const canvas3d_detail::SceneFogSample* fog = nullptr);
+                                const canvas3d_detail::SceneFogSample* fog = nullptr,
+                                bool hide_draft_tracks = false);
 
     bool bind_scene_marker_chunk(const canvas3d_detail::SceneMarkerChunkGpu& chunk,
                                  ID3D11Buffer* index_buffer,
@@ -480,6 +515,12 @@ struct Canvas3D::Impl {
                             std::string& error);
 
     bool build_scene_track_chunks(std::string& error);
+    bool build_scene_track_chunk(size_t index,
+        const std::vector<std::pair<size_t, const Canvas3DTrackPath*>>& tracks,
+        const std::vector<bool>& ordered, canvas3d_detail::SceneTrackChunkGpu& target,
+        std::string& error);
+    bool set_scene_other_track_preview(std::vector<Canvas3DOtherTrackPreview> tracks,
+                                       std::string& error);
 
     static unsigned int append_scene_marker_vertex(
         std::vector<canvas3d_detail::SceneMarkerVertex>& vertices,
@@ -610,10 +651,6 @@ struct Canvas3D::Impl {
         float face_sign,
         const ImVec4* theme_override);
 
-    static void scene_marker_frame(const Canvas3DTrackPoint& point,
-                                   canvas3d_detail::DVec3& right,
-                                   canvas3d_detail::DVec3& up,
-                                   canvas3d_detail::DVec3& forward);
 
     static canvas3d_detail::SceneMarkerGeometrySpan append_scene_marker_geometry(
         const Canvas3DSceneMarker& marker,
@@ -629,8 +666,11 @@ struct Canvas3D::Impl {
 
     void rebuild_scene_mileage_pick_cache();
 
-    bool rebuild_scene_marker_visible_indices(std::string& error);
+    bool rebuild_scene_marker_visible_indices(std::string& error,
+                                               std::optional<size_t> only_chunk = std::nullopt);
 
+    bool build_scene_marker_chunk(size_t chunk_index, ImFont& font, ImFontBaked& baked,
+                                  float font_size, std::string& error);
     bool build_scene_marker_chunks(std::string& error);
 
     bool set_scene_marker_visibility(
@@ -639,9 +679,9 @@ struct Canvas3D::Impl {
 
     bool ensure_render_target(int width, int height, std::string& error);
 
-    bool ensure_scene_highlight_mask_target(int width, int height, std::string& error);
+    bool ensure_scene_highlight_mask_target(std::string& error);
 
-    bool ensure_scene_pick_target(int width, int height, std::string& error);
+    bool ensure_scene_pick_target(std::string& error);
 
     canvas3d_detail::Vec3 scene_forward() const;
 
@@ -671,7 +711,8 @@ struct Canvas3D::Impl {
                                     double rz,
                                     double tilt,
                                     double span,
-                                    canvas3d_detail::StructurePlacementFrame& frame) const;
+                                    canvas3d_detail::StructurePlacementFrame& frame,
+                                    std::array<canvas3d_detail::DVec3, 3>* rotation_axes = nullptr) const;
 
     bool make_track_world(const std::string& track_key,
                           double distance,
@@ -747,21 +788,46 @@ struct Canvas3D::Impl {
                                        canvas3d_detail::DVec3 ray_origin, canvas3d_detail::DVec3 ray_direction,
                                        double& parameter);
 
-    static float point_segment_distance_sq(ImVec2 point, ImVec2 a, ImVec2 b);
+    static float point_segment_distance_sq(ImVec2 point, ImVec2 a, ImVec2 b,
+                                           float* segment_fraction = nullptr);
+
+    canvas3d_detail::SceneViewProjection scene_view_projection(
+        int width, int height, float vertical_fov = canvas3d_detail::k_scene_camera_fov_y) const;
 
     bool update_scene_gizmo_projection(canvas3d_detail::SceneGizmoHandle& gizmo,
                                        bool visible,
-                                       int width,
-                                       int height);
+                                       const canvas3d_detail::SceneViewProjection& view);
 
-    bool update_scene_structure_gizmo_projections(int width, int height);
+    bool update_scene_structure_gizmo_projections(const canvas3d_detail::SceneViewProjection& view);
 
-    canvas3d_detail::SceneGizmoHandle* scene_gizmo_handle(canvas3d_detail::SceneGizmoTarget target);
 
     std::optional<Canvas3DPlacementDragUpdate> handle_scene_structure_gizmo_input(
         bool canvas_hovered, int width, int height, ImVec2 mouse_local);
 
     bool scene_structure_gizmo_consumes_left_input() const;
+
+    bool scene_placement_rotation_available() const;
+    std::optional<Canvas3DPlacementGizmoMode> scene_placement_gizmo_mode() const;
+    bool set_scene_placement_gizmo_mode(Canvas3DPlacementGizmoMode mode);
+    bool update_scene_rotation_projection(const canvas3d_detail::SceneViewProjection& view);
+    struct SceneRotationHit {
+        Canvas3DSceneDragAxis axis;
+        float nearest_distance_sq;
+        ImVec2 tangent;
+    };
+    std::optional<SceneRotationHit> pick_scene_rotation_ring(
+        ImVec2 mouse_local, Canvas3DSceneDragAxis previous_axis) const;
+    std::optional<canvas3d_detail::DVec3> scene_rotation_radial(
+        ImVec2 mouse_local, int width, int height) const;
+    std::optional<Canvas3DPlacementDragUpdate> begin_scene_rotation_drag(
+        ImVec2 mouse_local, int width, int height, ImVec2 screen_tangent);
+    std::optional<Canvas3DPlacementDragUpdate> update_scene_rotation_drag(
+        ImVec2 mouse_local, int width, int height);
+    bool write_scene_rotation_angle(double angle);
+    bool write_scene_placement_gizmo_preview();
+    Canvas3DPlacementDragUpdate scene_rotation_drag_result(Canvas3DSceneDragPhase phase) const;
+    Canvas3DPlacementDragUpdate cancel_scene_rotation_drag();
+    void draw_scene_rotation_gizmo(ImDrawList* draw, ImVec2 canvas_origin) const;
 
     void draw_scene_gizmo_handle(ImDrawList* draw,
                                  ImVec2 canvas_origin,
@@ -769,21 +835,24 @@ struct Canvas3D::Impl {
                                  canvas3d_detail::SceneGizmoTarget target);
 
     void draw_scene_structure_gizmo(ImDrawList* draw, ImVec2 canvas_origin,
-                                    int width, int height);
+                                    const canvas3d_detail::SceneViewProjection& view);
 
     void handle_scene_input(bool hovered, bool block_left_drag);
 
     const std::string& current_background_path() const;
 
-    void draw_background_model(const canvas3d_detail::Mat4& view_proj, const canvas3d_detail::SceneFogSample* fog);
+    void draw_background_model(const canvas3d_detail::Mat4& view_proj,
+                               const canvas3d_detail::SceneFogSample* fog, std::string& error);
+    void report_render_failure(std::string_view stage, std::string_view resource,
+                               const std::string& error);
 
     double effective_scene_window_forward_m() const;
 
     float scene_far_z(double window_forward_m) const;
 
-    void render_scene_preview_target(int width, int height, ImVec2 mouse_local,
+    bool render_scene_preview_target(const canvas3d_detail::SceneViewProjection& view, ImVec2 mouse_local,
                                      bool pick_enabled,
-                                     bool mileage_pick_enabled);
+                                     bool mileage_pick_enabled, std::string* render_error = nullptr);
 
     struct SceneFpsCounter {
         using Clock = std::chrono::steady_clock;
@@ -820,7 +889,10 @@ struct Canvas3D::Impl {
     ImU32 scene_instance_metric_color(size_t instance_count) const;
 
     void draw_scene_metrics_overlay(ImDrawList* draw, ImVec2 origin, ImVec2 size,
-                                    const Canvas3DSceneStats& stats) const;
+                                    const Canvas3DSceneStats& stats, bool show_fps) const;
+
+    void draw_scene_image(ImVec2 origin, ImVec2 size, const Canvas3DSceneUiText& ui_text,
+                          const Canvas3DSceneStats& stats, bool show_fps) const;
 
     void draw_scene_loading_overlay(ImDrawList* draw, ImVec2 origin, ImVec2 size,
                                     const char* text) const;
@@ -839,10 +911,6 @@ struct Canvas3D::Impl {
         const Canvas3DSceneUiText& ui_text,
         const Canvas3DSceneContextMenuOptions& context_menu_options);
 
-    std::optional<double> render_scene_mileage_context_popup(
-        const Canvas3DSceneUiText& ui_text,
-        const Canvas3DSceneContextMenuOptions& context_menu_options);
-
     static void draw_scene_mileage_label(ImVec2 origin,
                                          ImVec2 end,
                                          ImVec2 pointer_pos,
@@ -854,11 +922,26 @@ struct Canvas3D::Impl {
         const Canvas3DSceneUiText& ui_text,
         const Canvas3DSceneContextMenuOptions& context_menu_options);
 
-    void render_scene(int width, int height);
+    struct ModelPreviewRenderResult {
+        enum class State { Failed, Empty, Drawn };
+        State state = State::Failed;
+        std::optional<canvas3d_detail::Mat4> reference_projection;
+        std::string error;
+    };
+
+    ModelPreviewRenderResult render_model_preview_target(int width, int height, bool show_reference_grid);
+
+    void draw_model_image(ImVec2 origin, ImVec2 size,
+                          const std::optional<canvas3d_detail::Mat4>& reference_projection) const;
+
+    void draw_model_preview_reference_grid(const canvas3d_detail::Mat4& model_to_clip);
+
+    void draw_model_preview_axis_labels(ImDrawList& draw, ImVec2 origin, ImVec2 size,
+                                        const canvas3d_detail::Mat4& model_to_clip) const;
 
     void draw_overlay(ImDrawList* draw, ImVec2 origin, ImVec2 size) const;
 
-    void render(ImVec2 requested_size);
+    void render(ImVec2 requested_size, bool show_reference_grid);
 
     void release_resources();
 
@@ -905,6 +988,7 @@ struct Canvas3D::Impl {
     ID3D11BlendState* blend_state = nullptr;
     ID3D11Buffer* vertex_buffer = nullptr;
     ID3D11Buffer* index_buffer = nullptr;
+    ID3D11Buffer* model_preview_reference_grid_buffer = nullptr;
     ID3D11Buffer* model_preview_instance_buffer = nullptr;
     UINT model_preview_instance_capacity = 0;
     std::vector<canvas3d_detail::MeshPart> parts;
@@ -913,8 +997,6 @@ struct Canvas3D::Impl {
     UINT index_count = 0;
     int render_width = 0;
     int render_height = 0;
-    canvas3d_detail::Vec3 bounds_min;
-    canvas3d_detail::Vec3 bounds_max;
     canvas3d_detail::Vec3 center;
     float radius = 1.0f;
     float yaw = 0.0f;
@@ -925,7 +1007,6 @@ struct Canvas3D::Impl {
     std::string model_path_value;
     std::vector<std::string> model_load_warnings;
     ImVec4 background_color_value = ImVec4(0.0f, 0.0f, 0.0f, 1.0f);
-    std::string last_error;
     Canvas3DScene scene_data;
     scene_track_sampling::PlacementTrackLookup scene_placement_tracks;
     size_t scene_geometry_generation = 0;
@@ -936,8 +1017,7 @@ struct Canvas3D::Impl {
     size_t debug_scene_fog_draw_part_count = 0;
     mutable SceneFrameProfiler scene_frame_profiler;
     bool debug_scene_reference = false;
-    bool debug_scene_capture = false;
-    std::uint64_t debug_scene_signature = 0;
+    SceneInstanceSignature debug_scene_signature;
 #endif
     std::vector<canvas3d_detail::SceneChunk> scene_chunks;
     // Cleared with chunks, invalidated by Repeater writes (both old/new ranges)
@@ -948,6 +1028,11 @@ struct Canvas3D::Impl {
     canvas3d_detail::SceneStructureEditState scene_structure_edit;
     float scene_edit_component_scale = 1.0f;
     std::vector<canvas3d_detail::SceneTrackChunkGpu> scene_track_chunks;
+    std::vector<canvas3d_detail::SceneTrackChunkGpu> scene_draft_track_chunks;
+    std::vector<std::optional<bool>> scene_draft_track_chunk_ready;
+    std::map<size_t, Canvas3DTrackPath> scene_draft_tracks;
+    std::vector<std::pair<size_t, const Canvas3DTrackPath*>> scene_draft_track_paths;
+    std::vector<bool> scene_draft_tracks_ordered;
     std::vector<canvas3d_detail::SceneMileagePickPoint> scene_mileage_pick_points;
     ID3D11Buffer* scene_mileage_highlight_vertex_buffer = nullptr;
     ID3D11Buffer* scene_mileage_highlight_index_buffer = nullptr;
@@ -962,8 +1047,11 @@ struct Canvas3D::Impl {
     std::vector<canvas3d_detail::SceneMarkerChunkGpu> scene_marker_chunks;
     std::vector<canvas3d_detail::SceneMarkerGpuLocation> scene_marker_locations;
     std::unordered_map<std::string, size_t> scene_sound3d_marker_indices;
+    std::unordered_map<std::string, size_t> scene_other_track_marker_indices;
+    std::unordered_map<std::string, canvas3d_detail::SceneDraftMarkerBaseline> scene_draft_marker_baselines;
     std::array<std::vector<size_t>, canvas3d_detail::k_scene_marker_list_kind_count> scene_marker_target_indices;
     Canvas3DSceneMarkerVisibility scene_marker_visibility;
+    bool scene_marker_indices_dirty = false;
     ImFont* scene_marker_font = nullptr;
     float scene_marker_font_size = 0.0f;
     ImTextureID scene_marker_font_texture_id = ImTextureID_Invalid;
@@ -977,24 +1065,27 @@ struct Canvas3D::Impl {
     size_t scene_model_worker_limit = 0;
     bool scene_texture_cache_enabled = true;
     std::mutex scene_upload_mutex;
-    std::vector<canvas3d_detail::CpuModelData> scene_pending_uploads;
+    std::list<canvas3d_detail::SceneModelLoadGroup> scene_pending_uploads;
     std::atomic<bool> scene_wake_pending{false};
     std::mutex scene_log_mutex;
     std::vector<std::string> scene_pending_logs;
+    std::unordered_set<std::string> reported_render_failures;
     bool scene_load_summary_pending = false;
     std::chrono::steady_clock::time_point scene_model_load_started_at{};
     bool scene_model_load_timer_active = false;
     std::thread scene_worker;
+    std::map<std::string, canvas3d_detail::SceneModelLoadRequest> queued_scene_model_requests;
+    std::unordered_set<std::string> active_scene_model_requests;
     std::atomic<bool> scene_cancel{false};
     std::atomic<bool> scene_worker_running{false};
     std::atomic<size_t> scene_model_worker_count_value{0};
+    enum class PutBetweenPreviewWorkerState { Stopped, Running, Exited };
     std::thread scene_put_between_preview_worker;
     std::mutex scene_put_between_preview_mutex;
     std::condition_variable scene_put_between_preview_cv;
-    bool scene_put_between_preview_stop = false;
+    PutBetweenPreviewWorkerState scene_put_between_preview_state = PutBetweenPreviewWorkerState::Stopped;
     std::optional<canvas3d_detail::ScenePutBetweenPreviewJob> scene_put_between_preview_pending;
     std::optional<canvas3d_detail::ScenePutBetweenPreviewResult> scene_put_between_preview_completed;
-    std::uint64_t scene_put_between_preview_next_sequence = 0;
     std::uint64_t scene_put_between_preview_latest_sequence = 0;
     canvas3d_detail::DVec3 scene_camera_pos;
     float scene_camera_yaw = 0.0f;
@@ -1009,7 +1100,6 @@ struct Canvas3D::Impl {
     int scene_hovered_object_index = -1;
     int scene_hovered_marker_index = -1;
     std::optional<double> scene_hovered_mileage;
-    std::optional<double> scene_context_mileage;
     int scene_context_object_index = -1;
     int scene_context_marker_index = -1;
     canvas3d_detail::SceneHighlightBatch scene_hover_highlight_batch;
@@ -1033,16 +1123,20 @@ struct Canvas3D::Impl {
     bool scene_performance_warning_enabled = true;
     size_t scene_instance_warning_threshold = 3000;
     size_t scene_instance_critical_warning_threshold = 5000;
-    std::string scene_last_error;
     Canvas3DSceneStats scene_stats_value;
     SceneFpsCounter scene_fps_counter;
 #ifndef NDEBUG
-    std::atomic<int> debug_copy_cpu_model_throw_countdown{0};
-    std::atomic<bool> debug_scene_log_failure{false};
-    std::atomic<size_t> debug_helper_start_failure_at{0};
-    std::atomic<int> debug_texture_allocation_throw_countdown{0};
-    std::atomic<int> debug_scene_index_buffer_failure_countdown{0};
+    struct SceneDebugFaults {
+        bool put_between_start_failure = false;
+        std::atomic<bool> put_between_allocation_failure{false};
+        std::function<void()> put_between_job_started;
+        std::atomic<int> copy_cpu_model_throw_countdown{0};
+        std::atomic<bool> log_failure{false};
+        std::atomic<size_t> helper_start_failure_at{0};
+        std::atomic<int> texture_allocation_throw_countdown{0};
+        std::atomic<int> index_buffer_failure_countdown{0};
+        bool marker_compile_failure = false;
+        int marker_map_failure_countdown = 0;
+    } debug_faults;
 #endif
-    canvas3d_detail::ModelLoaderClient loader;
-    canvas3d_detail::ModelLoaderClient scene_loader;
 };

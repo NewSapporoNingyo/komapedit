@@ -10,10 +10,12 @@
 #endif
 
 #include "kme.h"
+#include "canvas2d_alignment.h"
 #include "canvas2d_background.h"
 #include "canvas2d_interaction.h"
 #include "canvas2d_marker_cache.h"
 #include "canvas2d_primitives.h"
+#include "curve_radius_spans.h"
 #include "canvas3D.h"
 #include "map_marker_visuals.h"
 #include "route_value_sampling.h"
@@ -22,7 +24,6 @@
 
 #include "imgui.h"
 #include "imgui_internal.h"
-#include "implot.h"
 
 #include <windows.h>
 
@@ -30,6 +31,7 @@
 #include <cctype>
 #include <cmath>
 #include <iomanip>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
@@ -96,23 +98,12 @@ void debug_plan_stage(const char*) {}
 
 size_t App::nearest_own_index(double distance) const {
     if (model_.own.empty()) return 0;
-    size_t lo = 0, hi = model_.own.rows;
-    while (lo < hi) {
-        size_t mid = (lo + hi) / 2;
-        if (model_.own.at(mid, 0) < distance) lo = mid + 1;
-        else hi = mid;
-    }
+    const size_t lo = canvas2d::matrix_lower_bound_distance(model_.own, distance);
     if (lo == 0) return 0;
     if (lo >= model_.own.rows) return model_.own.rows - 1;
     double a = std::abs(model_.own.at(lo, 0) - distance);
     double b = std::abs(model_.own.at(lo - 1, 0) - distance);
     return a < b ? lo : lo - 1;
-}
-
-double App::interp_own_z(double distance) const {
-    if (model_.own.empty()) return 0.0;
-    size_t idx = nearest_own_index(distance);
-    return model_.own.at(idx, 3) - model_.height_origin;
 }
 
 std::optional<TrackPoint> App::track_info_at(double distance) const {
@@ -131,56 +122,39 @@ std::optional<TrackPoint> App::track_info_at(double distance) const {
 }
 
 std::optional<SpeedLimit> App::speed_at(double distance) const {
-    std::optional<SpeedLimit> result;
-    for (const auto& s : model_.speedlimits) {
-        if (s.distance > distance) break;
-        result = s;
-    }
-    return result;
+    const auto active_end = std::upper_bound(
+        model_.speedlimits.begin(), model_.speedlimits.end(), distance,
+        [](double target, const SpeedLimit& row) { return target < row.distance; });
+    if (active_end == model_.speedlimits.begin()) return std::nullopt;
+    return *std::prev(active_end);
 }
 
-static std::vector<Section> curve_sections(
-    const std::vector<const TrackEvent*>& radius, bool transition,
-    double dmin, double dmax, double route_end) {
-    std::vector<Section> sections;
-    for (size_t i = 0; i < radius.size();) {
-        const auto& e = *radius[i];
-        if (!transition && e.flag.empty() && e.value_number && e.number != 0.0) {
-            double start = e.distance;
-            double value = e.number;
-            ++i;
-            double end = route_end;
-            while (i < radius.size()) {
-                if (radius[i]->flag.empty()) {
-                    end = radius[i]->distance;
-                    break;
-                }
-                ++i;
-            }
-            if (start < dmax && end > dmin) {
-                sections.push_back({std::max(start, dmin), std::min(end, dmax), value,
-                                    format_double(value, 0)});
-            }
-        } else if (transition && e.flag == "bt") {
-            double start = e.distance;
-            ++i;
-            double end = route_end;
-            while (i < radius.size()) {
-                if (radius[i]->flag.empty()) {
-                    end = radius[i]->distance;
-                    break;
-                }
-                ++i;
-            }
-            if (start < dmax && end > dmin) {
-                sections.push_back(
-                    {std::max(start, dmin), std::min(end, dmax), 0.0, {}});
-            }
-        } else {
-            ++i;
+static void build_plan_curve_sections(PlanData& plan, const std::vector<const TrackEvent*>& events,
+                                      double dmin, double dmax, double route_end) {
+    std::optional<canvas2d::CurveRadiusEvent> curve;
+    std::optional<double> transition_start;
+    const auto finish = [&](double end) {
+        if (curve && curve->distance < dmax && end > dmin) {
+            plan.curve_sections.push_back({std::max(curve->distance, dmin), std::min(end, dmax),
+                                          curve->radius, format_double(curve->radius, 0)});
         }
-    }
-    return sections;
+        if (transition_start && *transition_start < dmax && end > dmin) {
+            plan.transition_sections.push_back({std::max(*transition_start, dmin), std::min(end, dmax), 0.0, {}});
+        }
+    };
+    canvas2d::visit_curve_radius_spans(events, route_end, [](const TrackEvent& event) {
+        return canvas2d::CurveRadiusEvent{event.distance, event.number, event.value_number, event.flag};
+    }, [&](const auto& from, double, double, double, bool, const TrackEvent&) {
+        if (from.flag.empty()) {
+            finish(from.distance);
+            curve.reset();
+            transition_start.reset();
+            if (from.explicit_radius && from.radius != 0.0) curve = from;
+        } else if (from.flag == "bt" && !transition_start) {
+            transition_start = from.distance;
+        }
+    });
+    finish(route_end);
 }
 
 static ImVec2 rotate_xy(double x, double y, double angle) {
@@ -198,30 +172,33 @@ double App::current_plan_origin_angle() const {
     return model_.origin_angle;
 }
 
-PlanData App::build_plan_data(bool include_other_tracks) const {
+const canvas2d::AlignmentReprojection* App::alignment_reprojection() const {
+    return mode_ == Mode::Edit && plan_alignment_->has_source(plan_data_source_revision_)
+        ? plan_alignment_->marker_projection() : nullptr;
+}
+
+PlanData App::build_plan_data() const {
     PlanData out;
     if (!has_model_ || model_.own.empty()) return out;
 
-    size_t own_first = matrix_lower_bound_distance(model_.own, dmin_);
-    size_t own_last = matrix_upper_bound_distance(model_.own, dmax_);
+    const auto* projection = alignment_reprojection();
+    const Matrix& own = projection ? *projection->own : model_.own;
+    const auto& repeaters = projection ? projection->repeaters : *repeater_marker_cache_;
+    size_t own_first = matrix_lower_bound_distance(own, dmin_);
+    size_t own_last = matrix_upper_bound_distance(own, dmax_);
     out.own.reserve(own_last > own_first ? own_last - own_first : 0);
-    double own_min_d_step = 0.0;
-    if (mode_ == Mode::Pan && plan_view_.fitted && plan_view_.scale > 0.0) {
-        own_min_d_step = std::max(0.0, 0.45 / std::max(std::abs(plan_view_.scale), 1e-9));
-    }
-    double last_own_d = -std::numeric_limits<double>::infinity();
-    for (size_t r = own_first; r < own_last; ++r) {
-        double d = model_.own.at(r, 0);
-        bool endpoint = r == own_first || r + 1 == own_last;
-        if (!endpoint && d - last_own_d < own_min_d_step) continue;
-        TrackPoint p;
-        p.d = d;
-        p.x = model_.own.at(r, 1);
-        p.y = model_.own.at(r, 2);
-        p.theta = model_.own.at(r, 4);
-        out.own.push_back(p);
-        last_own_d = d;
-    }
+    const double own_min_d_step = mode_ == Mode::Pan && plan_view_.fitted && plan_view_.scale > 0.0
+        ? canvas2d::plan_polyline_distance_step(plan_view_.scale) : 0.0;
+    canvas2d::sample_plan_polyline(own_first, own_last, own_min_d_step,
+                         [&](size_t row) { return own.at(row, 0); },
+                         [&](size_t row, double distance) {
+                             TrackPoint point;
+                             point.d = distance;
+                             point.x = own.at(row, 1);
+                             point.y = own.at(row, 2);
+                             point.theta = own.at(row, 4);
+                             out.own.push_back(point);
+                         });
     if (out.own.empty()) return out;
     out.origin_angle = current_plan_origin_angle();
     double angle = -out.origin_angle;
@@ -233,6 +210,14 @@ PlanData App::build_plan_data(bool include_other_tracks) const {
         return p;
     };
     for (auto& p : out.own) p = rotate_point(p);
+    const auto project_point = [&](TrackPoint p) {
+        if (projection) projection->pose_at(p.d).move(p);
+        return rotate_point(p);
+    };
+    const auto project_xy = [&](double distance, double x, double y) {
+        if (projection) projection->pose_at(distance).move(x, y);
+        return rotate_xy(x, y, angle);
+    };
 
     auto extend_bounds = [&](double x, double y) {
         if (out.xmin > out.xmax) {
@@ -249,29 +234,10 @@ PlanData App::build_plan_data(bool include_other_tracks) const {
     out.xmax = -1.0;
     for (const auto& p : out.own) extend_bounds(p.x, p.y);
 
-    if (include_other_tracks) {
-        for (const auto& t : model_.other_tracks) {
-            if (!t.visible || t.points.empty()) continue;
-            double rmin = std::max(dmin_, t.range_min);
-            double rmax = std::min(dmax_, t.range_max);
-            size_t first = matrix_lower_bound_distance(t.points, rmin);
-            size_t last = matrix_upper_bound_distance(t.points, rmax);
-            if (last <= first) continue;
-            size_t count = last - first;
-            size_t step = std::max<size_t>(1, count / 4096);
-            auto append_other_bounds = [&](size_t row) {
-                ImVec2 q = rotate_xy(t.points.at(row, 1), t.points.at(row, 2), angle);
-                extend_bounds(q.x, q.y);
-            };
-            for (size_t r = first; r < last; r += step) append_other_bounds(r);
-            append_other_bounds(last - 1);
-        }
-    }
-
     for (size_t row_index = 0; row_index < model_.station_positions.size(); ++row_index) {
         const Station& s = model_.station_positions[row_index];
         if (s.distance < dmin_ || s.distance > dmax_) continue;
-        ImVec2 q = rotate_xy(s.x, s.y, angle);
+        ImVec2 q = project_xy(s.distance, s.x, s.y);
         out.stations.push_back({s, q.x, q.y, row_index,
                                 format_double(s.mileage, 0) + "m"});
     }
@@ -280,10 +246,11 @@ PlanData App::build_plan_data(bool include_other_tracks) const {
         if (s.distance < dmin_ || s.distance > dmax_) continue;
         size_t idx = nearest_own_index(s.distance);
         TrackPoint p;
+        p.d = s.distance;
         p.x = model_.own.at(idx, 1);
         p.y = model_.own.at(idx, 2);
         p.theta = model_.own.at(idx, 4);
-        p = rotate_point(p);
+        p = project_point(p);
         const TableRow* source = s.row_index < model_.speed_limit_rows.size()
             ? &model_.speed_limit_rows[s.row_index]
             : nullptr;
@@ -294,17 +261,14 @@ PlanData App::build_plan_data(bool include_other_tracks) const {
                                    s.has_speed ? format_double(s.speed, 0) : "x"});
     }
 
-    auto append_marker_bounds = [&](double x, double y) {
-        extend_bounds(x, y);
-    };
-    size_t visible_repeater_count = static_cast<size_t>(std::count_if(
+    out.visible_repeater_count = static_cast<size_t>(std::count_if(
         repeater_row_visible_.begin(), repeater_row_visible_.end(),
         [](unsigned char visible) { return visible != 0; }));
-    bool skip_dense_repeater_markers = !include_other_tracks && plan_view_.fitted &&
-        dense_repeater_overview_lod(visible_repeater_count, plan_view_.scale);
+    bool skip_dense_repeater_markers = plan_view_.fitted &&
+        dense_repeater_overview_lod(out.visible_repeater_count, plan_view_.scale);
     if (!skip_dense_repeater_markers) {
         out.repeater_markers.reserve(
-            std::min(repeater_marker_cache_.size(), repeater_row_visible_.size()) * 2);
+            std::min(repeaters.size(), repeater_row_visible_.size()) * 2);
     }
     auto append_markers = [&](const std::vector<std::optional<PlanMarker>>& cache,
                               std::vector<PlanMarker>& markers,
@@ -319,26 +283,23 @@ PlanData App::build_plan_data(bool include_other_tracks) const {
             if (!cache[row_index]) continue;
             const PlanMarker& source = *cache[row_index];
             if (source.d < dmin_ || source.d > dmax_) continue;
-            TrackPoint point;
-            point.x = source.x;
-            point.y = source.y;
-            point = rotate_point(point);
+            const ImVec2 point = project_xy(source.d, source.x, source.y);
             PlanMarker marker = source;
             marker.x = point.x;
             marker.y = point.y;
             marker.row_index = row_index;
             markers.push_back(std::move(marker));
-            append_marker_bounds(point.x, point.y);
+            extend_bounds(point.x, point.y);
         }
     };
 
     append_markers(structure_marker_cache_, out.structure_markers, &structure_row_visible_);
     append_markers(signal_marker_cache_, out.signal_markers, &signal_row_visible_);
-    if (show_section_markers_) {
+    if (view_2d_.show_section_markers) {
         append_markers(section_marker_cache_, out.section_markers);
     }
-    if (show_beacon_markers_) append_markers(beacon_marker_cache_, out.beacon_markers);
-    if (show_pretrain_markers_) append_markers(pretrain_marker_cache_, out.pretrain_markers);
+    if (view_2d_.show_beacon_markers) append_markers(beacon_marker_cache_, out.beacon_markers);
+    if (view_2d_.show_pretrain_markers) append_markers(pretrain_marker_cache_, out.pretrain_markers);
     auto is_other_train_path_visible = [this](size_t definition_row_index) {
         return definition_row_index < other_train_path_visible_.size() &&
             other_train_path_visible_[definition_row_index] != 0;
@@ -350,8 +311,8 @@ PlanData App::build_plan_data(bool include_other_tracks) const {
             if (source.d_max < dmin_ || source.d_min > dmax_ || source.points.empty()) continue;
             OtherTrainPathOverlay path = source;
             for (TrackPoint& p : path.points) {
-                p = rotate_point(p);
-                append_marker_bounds(p.x, p.y);
+                p = project_point(p);
+                extend_bounds(p.x, p.y);
             }
             out.other_train_paths.push_back(std::move(path));
         }
@@ -363,61 +324,68 @@ PlanData App::build_plan_data(bool include_other_tracks) const {
             if (!is_other_train_path_visible(source.definition_row_index)) continue;
             if (source.d < dmin_ || source.d > dmax_) continue;
             TrackPoint p;
+            p.d = source.d;
             p.x = source.x;
             p.y = source.y;
             p.theta = source.theta;
-            p = rotate_point(p);
+            p = project_point(p);
             PlanOtherTrainStopMarker marker = source;
             marker.x = p.x;
             marker.y = p.y;
             marker.theta = p.theta;
             marker.row_index = i;
             out.other_train_stop_markers.push_back(std::move(marker));
-            append_marker_bounds(p.x, p.y);
+            extend_bounds(p.x, p.y);
         }
     }
 
-    if (show_irregularity_markers_) {
+    if (view_2d_.show_irregularity_markers) {
         append_markers(irregularity_marker_cache_, out.irregularity_markers);
     }
-    if (show_map_sound_markers_) append_markers(map_sound_marker_cache_, out.map_sound_markers);
-    if (show_map_sound_3d_markers_) {
+    if (view_2d_.show_map_sound_markers) append_markers(map_sound_marker_cache_, out.map_sound_markers);
+    if (view_2d_.show_map_sound_3d_markers) {
         append_markers(map_sound_3d_marker_cache_, out.map_sound_3d_markers);
     }
-    if (show_rolling_noise_markers_) {
+    if (view_2d_.show_rolling_noise_markers) {
         append_markers(rolling_noise_marker_cache_, out.rolling_noise_markers);
     }
-    if (show_flange_noise_markers_) {
+    if (view_2d_.show_flange_noise_markers) {
         append_markers(flange_noise_marker_cache_, out.flange_noise_markers);
     }
-    if (show_joint_noise_markers_) {
+    if (view_2d_.show_joint_noise_markers) {
         append_markers(joint_noise_marker_cache_, out.joint_noise_markers);
     }
-    if (show_background_markers_) {
+    if (view_2d_.show_background_markers) {
         append_markers(background_marker_cache_, out.background_markers);
     }
-    if (show_adhesion_markers_) append_markers(adhesion_marker_cache_, out.adhesion_markers);
-    if (show_cab_illuminance_markers_) {
+    if (view_2d_.show_adhesion_markers) append_markers(adhesion_marker_cache_, out.adhesion_markers);
+    if (view_2d_.show_cab_illuminance_markers) {
         append_markers(cab_illuminance_marker_cache_, out.cab_illuminance_markers);
     }
-    if (show_fog_markers_) append_markers(fog_marker_cache_, out.fog_markers);
-    if (show_fog_markers_) append_markers(legacy_fog_marker_cache_, out.legacy_fog_markers);
-    if (show_draw_distance_markers_) {
+    if (view_2d_.show_fog_markers) append_markers(fog_marker_cache_, out.fog_markers);
+    if (view_2d_.show_fog_markers) append_markers(legacy_fog_marker_cache_, out.legacy_fog_markers);
+    if (view_2d_.show_draw_distance_markers) {
         append_markers(draw_distance_marker_cache_, out.draw_distance_markers);
     }
     for (const PlanCurveParameterMarker& source : curve_parameter_marker_cache_) {
-        const bool visible = source.label == "CG" ? show_curve_gauge_markers_ :
-            source.label == "CC" ? show_curve_center_markers_ :
-            show_curve_function_markers_;
+        const bool visible = source.label == "CG" ? view_2d_.show_curve_gauge_markers :
+            source.label == "CC" ? view_2d_.show_curve_center_markers :
+            view_2d_.show_curve_function_markers;
         if (!visible || source.d < dmin_ || source.d > dmax_) continue;
         PlanCurveParameterMarker marker = source;
-        const ImVec2 rotated = rotate_xy(marker.x, marker.y, angle);
+        const ImVec2 rotated = project_xy(marker.d, marker.x, marker.y);
         marker.x = rotated.x;
         marker.y = rotated.y;
         if (marker.label == "CG") out.curve_gauge_markers.push_back(std::move(marker));
         else if (marker.label == "CC") out.curve_center_markers.push_back(std::move(marker));
         else out.curve_function_markers.push_back(std::move(marker));
-        append_marker_bounds(rotated.x, rotated.y);
+        extend_bounds(rotated.x, rotated.y);
+    }
+    if (edit_mode_enabled_) {
+        for (const OtherTrackChangeMarker& source : other_track_change_marker_cache_) {
+            if (source.d < dmin_ || source.d > dmax_) continue;
+            out.other_track_change_markers.push_back(source);
+        }
     }
     auto append_repeater_marker = [&](const PlanRepeaterMarker& source, size_t row_index) {
         if (source.d < dmin_ || source.d > dmax_) return;
@@ -430,30 +398,20 @@ PlanData App::build_plan_data(bool include_other_tracks) const {
         marker.y = p.y;
         marker.row_index = row_index;
         out.repeater_markers.push_back(std::move(marker));
-        append_marker_bounds(p.x, p.y);
+        extend_bounds(p.x, p.y);
     };
-    for (size_t i = 0; i < repeater_marker_cache_.size() && i < repeater_row_visible_.size(); ++i) {
+    for (size_t i = 0; i < repeaters.size() && i < repeater_row_visible_.size(); ++i) {
         if (!repeater_row_visible_[i]) continue;
-        const RepeaterOverlayRow& source = repeater_marker_cache_[i];
+        const RepeaterOverlayRow& source = repeaters[i];
         if (!skip_dense_repeater_markers) {
             if (source.begin_marker) append_repeater_marker(*source.begin_marker, i);
             if (source.end_marker) append_repeater_marker(*source.end_marker, i);
         }
-        if (include_other_tracks && source.segment.bounds_valid) {
-            for (const PlanRepeaterSegment::Chunk& chunk : source.segment.chunks) {
-                if (!chunk.bounds_valid || chunk.d_max < dmin_ || chunk.d_min > dmax_) continue;
-                ImVec2 corners[] = {
-                    rotate_xy(chunk.x_min, chunk.y_min, angle),
-                    rotate_xy(chunk.x_max, chunk.y_min, angle),
-                    rotate_xy(chunk.x_max, chunk.y_max, angle),
-                    rotate_xy(chunk.x_min, chunk.y_max, angle),
-                };
-                for (ImVec2 p : corners) append_marker_bounds(p.x, p.y);
-            }
-        }
     }
 
-    if (show_curve_values_) {
+    const bool show_plan_curves = view_2d_.show_curve_values || mode_ == Mode::Edit;
+    const bool show_plan_gradients = view_2d_.show_gradient_pos || mode_ == Mode::Edit;
+    if (show_plan_curves) {
         std::vector<const TrackEvent*> radius;
         std::vector<route_value_sampling::Event> radius_events;
         double current_radius = 0.0;
@@ -466,8 +424,7 @@ PlanData App::build_plan_data(bool include_other_tracks) const {
                 event.source_row_index);
         }
         const double route_end = model_.own.at(model_.own.rows - 1, 0);
-        out.curve_sections = curve_sections(radius, false, dmin_, dmax_, route_end);
-        out.transition_sections = curve_sections(radius, true, dmin_, dmax_, route_end);
+        build_plan_curve_sections(out, radius, dmin_, dmax_, route_end);
         out.curve_interpolate_markers.reserve(radius_events.size());
         for (const route_value_sampling::Event& event : radius_events) {
             if (event.kind != route_value_sampling::EventKind::Interpolate ||
@@ -501,8 +458,8 @@ PlanData App::build_plan_data(bool include_other_tracks) const {
     if (edit_mode_enabled_) {
         for (const OwnTrackEditMarker& source : own_track_edit_marker_cache_) {
             if (source.d < dmin_ || source.d > dmax_) continue;
-            if ((!source.gradient && !show_curve_values_) ||
-                (source.gradient && !show_gradient_pos_)) {
+            if ((!source.gradient && !show_plan_curves) ||
+                (source.gradient && !show_plan_gradients)) {
                 continue;
             }
             OwnTrackEditMarker marker = source;
@@ -514,44 +471,107 @@ PlanData App::build_plan_data(bool include_other_tracks) const {
         }
     }
 
-    double pad = std::max({out.xmax - out.xmin, out.ymax - out.ymin, 1.0}) * 0.05;
-    out.xmin -= pad; out.xmax += pad; out.ymin -= pad; out.ymax += pad;
     return out;
 }
 
+void App::fit_plan_view(const PlanData& data, ImVec2 size) {
+    if (data.own.empty()) {
+        plan_view_.fit(data.xmin, data.ymin, data.xmax, data.ymax, size);
+        return;
+    }
+    const auto* projection = alignment_reprojection();
+    const double angle = -data.origin_angle;
+    double xmin = data.xmin, xmax = data.xmax;
+    double ymin = data.ymin, ymax = data.ymax;
+    const auto extend_bounds = [&](ImVec2 point) {
+        xmin = std::min(xmin, static_cast<double>(point.x));
+        xmax = std::max(xmax, static_cast<double>(point.x));
+        ymin = std::min(ymin, static_cast<double>(point.y));
+        ymax = std::max(ymax, static_cast<double>(point.y));
+    };
+    for (size_t index = 0; index < model_.other_tracks.size(); ++index) {
+        const auto& t = model_.other_tracks[index];
+        if (!t.visible || t.points.empty()) continue;
+        const Matrix& points = projection ? projection->other_tracks[index] : t.points;
+        double rmin = std::max(dmin_, t.range_min);
+        double rmax = std::min(dmax_, t.range_max);
+        size_t first = matrix_lower_bound_distance(points, rmin);
+        size_t last = matrix_upper_bound_distance(points, rmax);
+        if (last <= first) continue;
+        size_t count = last - first;
+        size_t step = std::max<size_t>(1, count / 4096);
+        auto append_other_bounds = [&](size_t row) {
+            ImVec2 q = rotate_xy(points.at(row, 1), points.at(row, 2), angle);
+            extend_bounds(q);
+        };
+        for (size_t r = first; r < last; r += step) append_other_bounds(r);
+        append_other_bounds(last - 1);
+    }
+    const auto& repeaters = projection ? projection->repeaters : *repeater_marker_cache_;
+    for (size_t i = 0; i < repeaters.size() && i < repeater_row_visible_.size(); ++i) {
+        if (!repeater_row_visible_[i]) continue;
+        const auto& row = repeaters[i];
+        const auto add_endpoint = [&](const auto& marker) {
+            if (marker && marker->d >= dmin_ && marker->d <= dmax_) {
+                extend_bounds(rotate_xy(marker->x, marker->y, angle));
+            }
+        };
+        add_endpoint(row.begin_marker);
+        add_endpoint(row.end_marker);
+        if (row.segment.bounds_valid) {
+            for (const PlanRepeaterSegment::Chunk& chunk : row.segment.chunks) {
+                if (!chunk.bounds_valid || chunk.d_max < dmin_ || chunk.d_min > dmax_) continue;
+                ImVec2 corners[] = {
+                    rotate_xy(chunk.x_min, chunk.y_min, angle),
+                    rotate_xy(chunk.x_max, chunk.y_min, angle),
+                    rotate_xy(chunk.x_max, chunk.y_max, angle),
+                    rotate_xy(chunk.x_min, chunk.y_max, angle),
+                };
+                for (ImVec2 p : corners) extend_bounds(p);
+            }
+        }
+    }
+    const double pad = std::max({xmax - xmin, ymax - ymin, 1.0}) * 0.05;
+    plan_view_.fit(xmin - pad, ymin - pad, xmax + pad, ymax + pad, size);
+}
+
 const PlanData& App::current_plan_data() {
+    const bool show_plan_curves = view_2d_.show_curve_values || mode_ == Mode::Edit;
+    const bool show_plan_gradients = view_2d_.show_gradient_pos || mode_ == Mode::Edit;
+    const std::uint64_t marker_revision = alignment_reprojection() ? plan_alignment_->marker_revision() : 0;
     std::uint32_t marker_visibility_mask = 0;
     auto include_visibility = [&](bool visible, unsigned bit) {
         if (visible) marker_visibility_mask |= std::uint32_t{1} << bit;
     };
-    include_visibility(show_beacon_markers_, 0);
-    include_visibility(show_pretrain_markers_, 1);
-    include_visibility(show_irregularity_markers_, 2);
-    include_visibility(show_map_sound_markers_, 3);
-    include_visibility(show_map_sound_3d_markers_, 4);
-    include_visibility(show_rolling_noise_markers_, 5);
-    include_visibility(show_flange_noise_markers_, 6);
-    include_visibility(show_joint_noise_markers_, 7);
-    include_visibility(show_background_markers_, 8);
-    include_visibility(show_adhesion_markers_, 9);
-    include_visibility(show_cab_illuminance_markers_, 10);
-    include_visibility(show_fog_markers_, 11);
-    include_visibility(show_draw_distance_markers_, 12);
-    include_visibility(show_section_markers_, 13);
-    include_visibility(show_curve_gauge_markers_, 14);
-    include_visibility(show_curve_center_markers_, 15);
-    include_visibility(show_curve_function_markers_, 16);
+    include_visibility(view_2d_.show_beacon_markers, 0);
+    include_visibility(view_2d_.show_pretrain_markers, 1);
+    include_visibility(view_2d_.show_irregularity_markers, 2);
+    include_visibility(view_2d_.show_map_sound_markers, 3);
+    include_visibility(view_2d_.show_map_sound_3d_markers, 4);
+    include_visibility(view_2d_.show_rolling_noise_markers, 5);
+    include_visibility(view_2d_.show_flange_noise_markers, 6);
+    include_visibility(view_2d_.show_joint_noise_markers, 7);
+    include_visibility(view_2d_.show_background_markers, 8);
+    include_visibility(view_2d_.show_adhesion_markers, 9);
+    include_visibility(view_2d_.show_cab_illuminance_markers, 10);
+    include_visibility(view_2d_.show_fog_markers, 11);
+    include_visibility(view_2d_.show_draw_distance_markers, 12);
+    include_visibility(view_2d_.show_section_markers, 13);
+    include_visibility(view_2d_.show_curve_gauge_markers, 14);
+    include_visibility(view_2d_.show_curve_center_markers, 15);
+    include_visibility(view_2d_.show_curve_function_markers, 16);
 
     const bool cache_matches = plan_data_cache_.valid &&
         plan_data_cache_.source_revision == plan_data_source_revision_ &&
+        plan_data_cache_.alignment_marker_revision == marker_revision &&
         plan_data_cache_.has_model == has_model_ &&
         plan_data_cache_.distance_min == dmin_ &&
         plan_data_cache_.distance_max == dmax_ &&
         plan_data_cache_.mode == mode_ &&
         plan_data_cache_.fitted == plan_view_.fitted &&
         plan_data_cache_.scale == plan_view_.scale &&
-        plan_data_cache_.show_curve_values == show_curve_values_ &&
-        plan_data_cache_.show_gradient_positions == show_gradient_pos_ &&
+        plan_data_cache_.show_curve_values == show_plan_curves &&
+        plan_data_cache_.show_gradient_positions == show_plan_gradients &&
         plan_data_cache_.edit_mode_enabled == edit_mode_enabled_ &&
         plan_data_cache_.marker_visibility_mask == marker_visibility_mask &&
         plan_data_cache_.structure_row_visible == structure_row_visible_ &&
@@ -560,16 +580,17 @@ const PlanData& App::current_plan_data() {
         plan_data_cache_.other_train_path_visible == other_train_path_visible_;
     if (cache_matches) return plan_data_cache_.data;
 
-    plan_data_cache_.data = build_plan_data(false);
+    plan_data_cache_.data = build_plan_data();
     plan_data_cache_.source_revision = plan_data_source_revision_;
+    plan_data_cache_.alignment_marker_revision = marker_revision;
     plan_data_cache_.has_model = has_model_;
     plan_data_cache_.distance_min = dmin_;
     plan_data_cache_.distance_max = dmax_;
     plan_data_cache_.mode = mode_;
     plan_data_cache_.fitted = plan_view_.fitted;
     plan_data_cache_.scale = plan_view_.scale;
-    plan_data_cache_.show_curve_values = show_curve_values_;
-    plan_data_cache_.show_gradient_positions = show_gradient_pos_;
+    plan_data_cache_.show_curve_values = show_plan_curves;
+    plan_data_cache_.show_gradient_positions = show_plan_gradients;
     plan_data_cache_.edit_mode_enabled = edit_mode_enabled_;
     plan_data_cache_.marker_visibility_mask = marker_visibility_mask;
     plan_data_cache_.structure_row_visible = structure_row_visible_;
@@ -588,13 +609,21 @@ ProfileData App::build_profile_data() const {
     ProfileData out;
     if (!has_model_ || model_.own.empty()) return out;
 
-    out.own_x.reserve(model_.own.rows);
-    out.own_y.reserve(model_.own.rows);
-    for (size_t r = 0; r < model_.own.rows; ++r) {
-        double d = model_.own.at(r, 0);
+    const bool draft_preview = mode_ == Mode::Edit && plan_alignment_->has_source(plan_data_source_revision_) &&
+        plan_alignment_->preview_revision() != 0;
+    const Matrix& own = draft_preview ? plan_alignment_->geometry(model_.own) : model_.own;
+    const auto* projection = alignment_reprojection();
+    const auto elevation_at = [&](double d) {
+        d = std::clamp(d, own.at(0, 0), own.at(own.rows - 1, 0));
+        return sample_matrix_track_point(own, d, true)->z;
+    };
+    out.own_x.reserve(own.rows);
+    out.own_y.reserve(own.rows);
+    for (size_t r = 0; r < own.rows; ++r) {
+        double d = own.at(r, 0);
         if (d < dmin_ || d > dmax_) continue;
         out.own_x.push_back(d);
-        out.own_y.push_back(model_.own.at(r, 3) - model_.height_origin);
+        out.own_y.push_back(own.at(r, 3) - model_.height_origin);
     }
     if (!out.own_y.empty()) {
         auto [mn, mx] = std::minmax_element(out.own_y.begin(), out.own_y.end());
@@ -617,22 +646,30 @@ ProfileData App::build_profile_data() const {
         out.curve_y.push_back(radius > 0 ? 1.0 : (radius < 0 ? -1.0 : 0.0));
     }
 
-    if (show_profile_other_) {
+    if (view_2d_.show_profile_other) {
         out.other.reserve(model_.other_tracks.size());
-        for (const auto& t : model_.other_tracks) {
+        for (size_t index = 0; index < model_.other_tracks.size(); ++index) {
+            const auto& t = model_.other_tracks[index];
             if (!t.visible || t.points.empty()) continue;
+            const Matrix& points = projection ? projection->other_tracks[index] : t.points;
             ProfileOther po;
+            po.track_index = index;
             po.key = t.key;
             po.color = t.color;
             double rmin = std::max(dmin_, t.range_min);
             double rmax = std::min(dmax_, t.range_max);
-            for (size_t r = 0; r < t.points.rows; ++r) {
-                double d = t.points.at(r, 0);
+            for (size_t r = 0; r < points.rows; ++r) {
+                double d = points.at(r, 0);
                 if (d < rmin || d > rmax) continue;
                 po.x.push_back(d);
-                po.y.push_back(t.points.at(r, 3) - model_.height_origin);
+                po.y.push_back(points.at(r, 3) - model_.height_origin);
             }
             if (!po.x.empty()) out.other.push_back(std::move(po));
+        }
+        if (edit_mode_enabled_) {
+            for (const auto& marker : other_track_change_marker_cache_) {
+                if (marker.d >= dmin_ && marker.d <= dmax_) out.other_track_changes.push_back(marker);
+            }
         }
     }
 
@@ -641,6 +678,7 @@ ProfileData App::build_profile_data() const {
     for (const auto& s : model_.stations) {
         if (s.distance >= dmin_ && s.distance <= dmax_) {
             out.stations.push_back(s);
+            if (draft_preview) out.stations.back().z = elevation_at(s.distance);
             out.station_mileage_labels.push_back(format_double(s.mileage, 0) + "m");
         }
     }
@@ -648,22 +686,39 @@ ProfileData App::build_profile_data() const {
     std::vector<TrackEvent> gradients;
     std::vector<TrackEvent> radii;
     for (const auto& e : model_.own_events) {
-        if (e.key == "gradient") gradients.push_back(e);
+        if (e.key == "gradient") {
+            auto& gradient = gradients.emplace_back(e);
+            if (draft_preview && e.source_row_index < model_.gradient_rows.size()) {
+                const auto* draft = plan_alignment_->preview_draft(
+                    model_.gradient_rows[e.source_row_index].edit_id);
+                if (draft && draft->distance) gradient.distance = *draft->distance;
+                if (draft && draft->gradient) gradient.number = draft->gradient->value();
+            }
+        }
         if (e.key == "radius") radii.push_back(e);
+    }
+    if (draft_preview) {
+        std::stable_sort(gradients.begin(), gradients.end(), [](const auto& a, const auto& b) {
+            return std::tie(a.distance, a.source_order) < std::tie(b.distance, b.source_order);
+        });
     }
     for (const auto& e : gradients) {
         if (e.distance >= dmin_ && e.distance <= dmax_) {
-            out.gradient_points.push_back({e.distance, interp_own_z(e.distance), ""});
+            out.gradient_points.push_back({e.distance, elevation_at(e.distance) - model_.height_origin, ""});
         }
     }
     for (const OwnTrackEditMarker& marker : own_track_edit_marker_cache_) {
-        if (!marker.gradient || marker.d < dmin_ || marker.d > dmax_) continue;
+        if (!marker.gradient) continue;
+        const auto* draft = draft_preview ? plan_alignment_->preview_draft(marker.edit_id) : nullptr;
+        const double d = draft ? draft->distance.value_or(marker.d) : marker.d;
+        if (d < dmin_ || d > dmax_) continue;
         OwnTrackEditMarker profile_marker = marker;
-        profile_marker.x = marker.d;
-        profile_marker.y = interp_own_z(marker.d);
+        profile_marker.d = profile_marker.x = d;
+        profile_marker.y = elevation_at(d) - model_.height_origin;
+        if (draft && draft->gradient) profile_marker.label = format_double(draft->gradient->value(), 6);
         out.gradient_edit_markers.push_back(std::move(profile_marker));
     }
-    double last_d = model_.own.empty() ? dmin_ : model_.own.at(0, 0);
+    double last_d = own.at(0, 0);
     double last_g = 0.0;
     bool in_transition = false;
     auto append_gradient_label = [&](double start, double end, double value) {
@@ -698,12 +753,18 @@ ProfileData App::build_profile_data() const {
 }
 
 const ProfileData& App::current_profile_data() {
+    const std::uint64_t alignment_revision =
+        mode_ == Mode::Edit && plan_alignment_->has_source(plan_data_source_revision_)
+        ? plan_alignment_->preview_revision() : 0;
+    const std::uint64_t marker_revision = alignment_reprojection() ? plan_alignment_->marker_revision() : 0;
     auto key_matches = [&]() {
         if (!profile_data_cache_.key) return false;
         const ProfileDataCacheKey& key = *profile_data_cache_.key;
-        if (key.source_revision != plan_data_source_revision_ || key.has_model != has_model_ ||
+        if (key.source_revision != plan_data_source_revision_ ||
+            key.alignment_revision != alignment_revision || key.alignment_marker_revision != marker_revision ||
+            key.has_model != has_model_ ||
             key.distance_min != dmin_ || key.distance_max != dmax_ ||
-            key.show_other != show_profile_other_ || key.language != lang_ ||
+            key.show_other != view_2d_.show_profile_other || key.language != lang_ ||
             key.other_tracks.size() != model_.other_tracks.size()) return false;
         return std::equal(key.other_tracks.begin(), key.other_tracks.end(),
             model_.other_tracks.begin(), [](const auto& cached, const OtherTrack& track) {
@@ -715,8 +776,8 @@ const ProfileData& App::current_profile_data() {
     };
     if (key_matches()) return profile_data_cache_.data;
     profile_data_cache_.data = build_profile_data();
-    ProfileDataCacheKey key{plan_data_source_revision_, has_model_, dmin_, dmax_,
-                            show_profile_other_, lang_, {}};
+    ProfileDataCacheKey key{plan_data_source_revision_, alignment_revision, marker_revision, has_model_, dmin_, dmax_,
+                            view_2d_.show_profile_other, lang_, {}};
     key.other_tracks.reserve(model_.other_tracks.size());
     for (const OtherTrack& track : model_.other_tracks) {
         key.other_tracks.push_back({track.key, track.visible, track.range_min, track.range_max,
@@ -732,6 +793,21 @@ const ProfileData& App::current_profile_data() {
 void App::clear_measure() {
     measure_distance_.reset();
     measure_text_.clear();
+}
+
+void App::set_2d_mode(Mode mode) {
+    if (mode == mode_) return;
+    if ((mode == Mode::Edit || mode == Mode::NewAtMileage) &&
+        (mode_ == Mode::Pan || mode_ == Mode::Measure)) {
+        previous_navigation_mode_ = mode_;
+    }
+    if (mode_ == Mode::Edit) plan_alignment_->cancel_drag();
+    if (other_track_drag_ && other_track_drag_->surface != OtherTrackDragSurface::Scene) {
+        cancel_other_track_drag();
+    }
+    if (is_2d_mileage_mode()) clear_measure();
+    mode_ = mode;
+    wake_main_window();
 }
 
 void App::update_measure(double distance) {
@@ -755,10 +831,12 @@ void App::update_measure(double distance) {
 
 void App::center_plan_at_distance(double distance) {
     if (!has_model_ || model_.own.empty()) return;
-    const double first = model_.own.at(0, 0);
-    const double last = model_.own.at(model_.own.rows - 1, 0);
+    const Matrix& own = mode_ == Mode::Edit && plan_alignment_->has_source(plan_data_source_revision_)
+        ? plan_alignment_->geometry(model_.own) : model_.own;
+    const double first = own.at(0, 0);
+    const double last = own.at(own.rows - 1, 0);
     const double clamped_distance = std::clamp(distance, first, last);
-    auto point = sample_matrix_track_point(model_.own, clamped_distance, true);
+    auto point = sample_matrix_track_point(own, clamped_distance, true);
     if (!point) return;
 
     ImVec2 rotated = rotate_xy(point->x, point->y, -current_plan_origin_angle());
@@ -774,7 +852,7 @@ void App::focus_plan_at_distance(double distance) {
     const auto point = sample_matrix_track_point(
         model_.own, clamped_distance, true);
     if (!point) return;
-    focus_plan_at_model_point(point->x, point->y);
+    focus_plan_at_model_point(point->x, point->y, clamped_distance);
 }
 
 std::optional<ImVec2> App::plan_point_from_model_xy(double x, double y) const {
@@ -782,37 +860,31 @@ std::optional<ImVec2> App::plan_point_from_model_xy(double x, double y) const {
     return rotate_xy(x, y, -current_plan_origin_angle());
 }
 
-void App::focus_plan_at_model_point(double x, double y) {
+void App::focus_plan_at_model_point(double x, double y, std::optional<double> distance) {
+    if (const auto* projection = alignment_reprojection(); projection && distance) {
+        projection->pose_at(*distance).move(x, y);
+    }
     auto p = plan_point_from_model_xy(x, y);
     if (!p) return;
     plan_view_.cx = p->x;
     plan_view_.cy = p->y;
     plan_view_.fitted = true;
     keep_plan_view_ = true;
-    show_plots_window_ = true;
+    window_visibility_.show_plots_window = true;
     focus_plots_next_ = true;
     plan_focus_arrow_ = *p;
     plan_focus_arrow_until_ = ImGui::GetTime() + 3.0;
 }
 
 void App::request_plot_focus(double distance, bool include_profile, bool include_radius) {
-    if (include_profile && show_profile_graph_) {
+    if (include_profile && view_2d_.show_profile_graph) {
         focus_profile_next_ = true;
         focus_profile_distance_ = distance;
     }
-    if (include_radius && show_radius_graph_) {
+    if (include_radius && view_2d_.show_radius_graph) {
         focus_radius_next_ = true;
         focus_radius_distance_ = distance;
     }
-}
-
-void App::handle_measure_plot_double_click(bool include_profile, bool include_radius) {
-    if (mode_ != Mode::Measure || !ImPlot::IsPlotHovered() || !ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) return;
-    ImPlotPoint p = ImPlot::GetPlotMousePos();
-    if (p.x < dmin_ || p.x > dmax_) return;
-    update_measure(p.x);
-    center_plan_at_distance(p.x);
-    request_plot_focus(p.x, include_profile, include_radius);
 }
 
 void App::jump_to_distance(double distance) {
@@ -828,23 +900,53 @@ void App::render_mode_grid_controls() {
     ImGui::AlignTextToFramePadding();
     ImGui::Text("%s:", tr("frame.mode").c_str());
     ImGui::SameLine();
-    Mode previous_mode = mode_;
-    int mode = mode_ == Mode::Pan ? 0 : 1;
-    if (ImGui::RadioButton(tr("mode.pan").c_str(), &mode, 0)) mode_ = Mode::Pan;
+    const Mode previous_mode = mode_;
+    if (toolbar_icons_.button(toolbar_icons::Icon::Move, tr("mode.pan").c_str(),
+                              previous_mode == Mode::Pan)) {
+        set_2d_mode(Mode::Pan);
+    }
     ImGui::SameLine();
-    if (ImGui::RadioButton(tr("mode.measure").c_str(), &mode, 1)) mode_ = Mode::Measure;
-    if (previous_mode != mode_ && mode_ == Mode::Pan) clear_measure();
+    if (toolbar_icons_.button(toolbar_icons::Icon::Measure, tr("mode.measure").c_str(),
+                              previous_mode == Mode::Measure)) {
+        set_2d_mode(Mode::Measure);
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!plan_alignment_actions_available());
+    if (toolbar_icons_.button(toolbar_icons::Icon::Edit, tr("mode.edit").c_str(),
+                              previous_mode == Mode::Edit)) {
+        set_2d_mode(Mode::Edit);
+    }
+    ImGui::EndDisabled();
+
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!edit_actions_available());
+    if (toolbar_icons_.button(toolbar_icons::Icon::MileageSelect,
+                              tr("menu.add_map_element_at_current_mileage").c_str(),
+                              previous_mode == Mode::NewAtMileage)) {
+        set_2d_mode(Mode::NewAtMileage);
+    }
+    ImGui::EndDisabled();
 
     ImGui::SameLine(0.0f, ImGui::GetStyle().ItemSpacing.x * 2.0f);
     ImGui::AlignTextToFramePadding();
     ImGui::Text("%s:", tr("frame.grid").c_str());
     ImGui::SameLine();
-    int grid = grid_mode_ == GridMode::Fixed ? 0 : (grid_mode_ == GridMode::Movable ? 1 : 2);
-    if (ImGui::RadioButton(tr("grid.fixed").c_str(), &grid, 0)) grid_mode_ = GridMode::Fixed;
+    const GridMode previous_grid_mode = grid_mode_;
+    if (toolbar_icons_.button(toolbar_icons::Icon::GridFixed, tr("grid.fixed").c_str(),
+                              previous_grid_mode == GridMode::Fixed)) {
+        grid_mode_ = GridMode::Fixed;
+    }
     ImGui::SameLine();
-    if (ImGui::RadioButton(tr("grid.movable").c_str(), &grid, 1)) grid_mode_ = GridMode::Movable;
+    if (toolbar_icons_.button(toolbar_icons::Icon::GridMovable, tr("grid.movable").c_str(),
+                              previous_grid_mode == GridMode::Movable)) {
+        grid_mode_ = GridMode::Movable;
+    }
     ImGui::SameLine();
-    if (ImGui::RadioButton(tr("grid.none").c_str(), &grid, 2)) grid_mode_ = GridMode::None;
+    if (toolbar_icons_.button(toolbar_icons::Icon::GridNone, tr("grid.none").c_str(),
+                              previous_grid_mode == GridMode::None)) {
+        grid_mode_ = GridMode::None;
+    }
+    if (grid_mode_ != previous_grid_mode) wake_main_window();
     ImGui::PopID();
 }
 
@@ -866,29 +968,47 @@ void App::finish_pending_load_timing_after_plan_data_ready() {
     finish_pending_load_timing(std::chrono::steady_clock::now());
 }
 
-void App::render_plan_canvas(ImVec2 size) {
+void App::render_plan_canvas(ImVec2 size, bool offscreen) {
     debug_plan_stage("start");
+    const bool alignment_mode = mode_ == Mode::Edit && !model_.own.empty();
+    const bool new_at_mileage_mode = mode_ == Mode::NewAtMileage;
+    if (alignment_mode) {
+        plan_alignment_->set_source(model_, plan_data_source_revision_, repeater_marker_cache_);
+    }
     const PlanData& data = current_plan_data();
     debug_plan_stage("build_plan_data");
-    ImGui::BeginChild("PlanCanvasChild", size, true, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    ImVec2 origin = ImGui::GetCursorScreenPos();
-    ImVec2 avail = ImGui::GetContentRegionAvail();
-    avail.x = std::max(avail.x, 50.0f);
-    avail.y = std::max(avail.y, 50.0f);
-    ImGui::InvisibleButton("PlanCanvasButton", avail, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+    if (!offscreen) {
+        ImGui::BeginChild("PlanCanvasChild", size, true, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    }
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    ImVec2 avail = size;
+    if (!offscreen) {
+        avail = ImGui::GetContentRegionAvail();
+        avail.x = std::max(avail.x, 50.0f);
+        avail.y = std::max(avail.y, 50.0f);
+    }
+    const bool canvas_pressed = ImGui::InvisibleButton(
+        "PlanCanvasButton", avail, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+    const bool left_click = new_at_mileage_mode && canvas_pressed &&
+        is_canvas_left_click(ImGui::GetItemID());
+    const bool mileage_mode_dragging = new_at_mileage_mode && ImGui::IsItemActive() &&
+        ImGui::IsMouseDragging(ImGuiMouseButton_Left);
     bool hovered = ImGui::IsItemHovered();
     bool picking_background_station = pick_slot_ != 0;
     if (hovered && picking_background_station) {
         set_crosshair_cursor();
     }
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    draw->AddRectFilled(origin, ImVec2(origin.x + avail.x, origin.y + avail.y), IM_COL32(12, 13, 15, 255));
-    draw->PushClipRect(origin, ImVec2(origin.x + avail.x, origin.y + avail.y), true);
+    const int first_index = begin_canvas_image_capture(CanvasImageView::Plan);
+    const ImVec2 end(origin.x + avail.x, origin.y + avail.y);
+    draw->AddRectFilled(origin, end, IM_COL32(12, 13, 15, 255));
+    draw->PushClipRect(origin, end, true);
 
+    const auto fit_plan = [&] {
+        fit_plan_view(current_plan_data(), avail);
+    };
     if (!data.own.empty() && (!plan_view_.fitted || !keep_plan_view_)) {
-        PlanData fit_data = build_plan_data(true);
-        const PlanData& bounds = fit_data.own.empty() ? data : fit_data;
-        plan_view_.fit(bounds.xmin, bounds.ymin, bounds.xmax, bounds.ymax, avail);
+        fit_plan();
         keep_plan_view_ = true;
     }
     debug_plan_stage("fit");
@@ -898,15 +1018,113 @@ void App::render_plan_canvas(ImVec2 size) {
     ImVec2 mouse = io.MousePos;
     if (touch.long_press) mouse = touch.long_press_pos;
     else if (touch.tap) mouse = touch.tap_pos;
+    const bool show_plan_curves = view_2d_.show_curve_values || alignment_mode;
+    const float marker_size_scale = marker_size_scale_from_percent(marker_size_percent_);
+    const float background_handle_scale =
+        ImGui::GetWindowDpiScale() * (ui_component_size_ / k_default_ui_component_size);
+    const bool background_mouse = io.MouseSource == ImGuiMouseSource_Mouse &&
+        touch.active_count == 0 && !touch.tap;
+    const bool background_input = process_background_drag(
+        origin, avail, background_handle_scale,
+        hovered && !plan_alignment_->dragging() && !other_track_drag_,
+        background_mouse);
+    const float marker_canvas_margin = std::max(12.0f, 12.0f * marker_size_scale);
+    const auto other_track_hit = [&](const PlanScreenTransform& transform, bool enabled)
+        -> std::optional<MarkerHit> {
+        if (!enabled || !edit_actions_available()) return std::nullopt;
+        std::optional<MarkerHit> best;
+        bool selected = false;
+        for (const auto& marker : data.other_track_change_markers) {
+            if (!model_.other_tracks[marker.track_index].visible) continue;
+            const auto point = position_other_track_marker(marker);
+            const auto [first, last] = other_track_display_range(marker.track_index);
+            if (point.d < std::max(dmin_, first) || point.d > std::min(dmax_, last)) continue;
+            const auto [x, y] = transform.model_to_plan(point.x, point.y);
+            const auto hit = canvas2d::marker_screen_distance_squared(
+                transform, x, y, mouse, origin, avail, marker_canvas_margin);
+            if (!hit || *hit > static_cast<double>(marker_canvas_margin) * marker_canvas_margin) continue;
+            const bool is_selected = marker.edit_id == other_track_selection_;
+            if (!best || canvas2d::prefer_marker_hit(is_selected, *hit, selected, best->dist_sq, false)) {
+                best = MarkerHit{marker.row_index, *hit};
+                selected = is_selected;
+            }
+        }
+        return best;
+    };
+    bool alignment_input = false;
+    if (alignment_mode) {
+        const auto input_transform = make_plan_transform(plan_view_, -data.origin_angle, origin, avail);
+        const bool can_start = hovered && !background_input && !picking_background_station &&
+            !touch.tap && touch.active_count == 0 && plan_alignment_actions_available();
+        const auto project_pointer = [&](size_t& segment) {
+            const Matrix& own = model_.own;
+            const auto [mx, my] = input_transform.screen_to_plan(mouse);
+            struct Projection { double squared, distance, x; };
+            const auto project_segment = [&](size_t index) {
+                const auto [ax, ay] = input_transform.model_to_plan(own.at(index, 1), own.at(index, 2));
+                const auto [bx, by] = input_transform.model_to_plan(own.at(index + 1, 1), own.at(index + 1, 2));
+                const double dx = bx - ax, dy = by - ay;
+                const double length_squared = dx * dx + dy * dy;
+                const double offset_x = mx - ax, offset_y = my - ay;
+                const double t = length_squared == 0.0 ? 0.0 : std::clamp(
+                    (dx * offset_x + dy * offset_y) / length_squared, 0.0, 1.0);
+                const double px = offset_x - t * dx, py = offset_y - t * dy;
+                return Projection{px * px + py * py,
+                    own.at(index, 0) + t * (own.at(index + 1, 0) - own.at(index, 0)),
+                    length_squared == 0.0 ? 0.0 : (dx * py - dy * px) / std::sqrt(length_squared)};
+            };
+            auto best = project_segment(segment);
+            const auto walk = [&](int direction) {
+                while (direction < 0 ? segment > 0 : segment + 2 < own.rows) {
+                    const size_t next = direction < 0 ? segment - 1 : segment + 1;
+                    const auto candidate = project_segment(next);
+                    if (candidate.squared >= best.squared) break;
+                    best = candidate;
+                    segment = next;
+                }
+            };
+            walk(-1);
+            walk(1);
+            return std::make_pair(best.distance, best.x);
+        };
+        if (!other_track_drag_ && !plan_alignment_->dragging() && can_start && !io.KeyCtrl &&
+            !offscreen && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            if (const auto hit = other_track_hit(input_transform, true);
+                hit && begin_other_track_drag(hit->row_index, OtherTrackDragSurface::Plan, mouse)) {
+                auto& gesture = *other_track_drag_;
+                const size_t row = matrix_lower_bound_distance(model_.own, *gesture.start[0]);
+                gesture.segment = row == 0 ? 0 : std::min(row - 1, model_.own.rows - 2);
+                gesture.plan_pointer_origin = project_pointer(gesture.segment);
+            }
+        }
+        if (other_track_drag_ && other_track_drag_->surface == OtherTrackDragSurface::Plan) {
+            const auto [distance, lateral] = project_pointer(other_track_drag_->segment);
+            const auto [initial_distance, initial_lateral] = other_track_drag_->plan_pointer_origin;
+            alignment_input = update_other_track_mouse_drag(
+                distance - initial_distance, lateral - initial_lateral, 0.0);
+        } else if (!other_track_drag_) {
+            const auto* input_overlay = plan_alignment_->overlay(
+                data, plan_data_cache_.generation, input_transform);
+            alignment_input = plan_alignment_->process_mouse(
+                data, input_overlay, plan_alignment_->geometry(model_.own), input_transform, mouse,
+                dmin_, dmax_, marker_size_scale, can_start,
+                show_plan_curves, plan_marker_selection_);
+        }
+        if (plan_data_cache_.alignment_marker_revision != plan_alignment_->marker_revision()) {
+            current_plan_data();
+        }
+    }
+    const bool canvas_tool_input = background_input || alignment_input;
+    const auto* projection = alignment_reprojection();
     auto nearest_measure_distance = [&]() -> std::optional<double> {
-        return nearest_plan_measure_distance(data, origin, avail, mouse);
+        return nearest_plan_measure_distance(origin, avail, mouse);
     };
     std::optional<double> hovered_measure_distance;
-    if (hovered && mode_ == Mode::Measure && !data.own.empty()) {
+    if (hovered && !background_input && mode_ == Mode::Measure && !data.own.empty()) {
         hovered_measure_distance = nearest_measure_distance();
         if (hovered_measure_distance) set_crosshair_cursor();
     }
-    if (hovered && io.MouseWheel != 0.0f) {
+    if (hovered && !canvas_tool_input && io.MouseWheel != 0.0f) {
         if (io.KeyShift) {
             plan_view_.rotation += io.MouseWheel * 5.0 * 3.14159265358979323846 / 180.0;
         } else {
@@ -914,7 +1132,8 @@ void App::render_plan_canvas(ImVec2 size) {
             plan_view_.scale = std::clamp(plan_view_.scale * factor, 0.001, 10000.0);
         }
     }
-    if (hovered && mode_ == Mode::Pan && pick_slot_ == 0 && touch.pinch && touch.active_count >= 2 &&
+    if (hovered && !canvas_tool_input && mode_ != Mode::Measure &&
+        pick_slot_ == 0 && touch.pinch && touch.active_count >= 2 &&
         point_near_canvas(touch.pinch_center, origin, avail, 0.0f)) {
         ImVec2 anchor_before = plan_view_.screen_to_world(touch.pinch_center, origin, avail);
         const double scale_delta = std::abs(static_cast<double>(touch.pinch_scale) - 1.0) < 0.004
@@ -932,17 +1151,14 @@ void App::render_plan_canvas(ImVec2 size) {
         plan_view_.rotating = false;
     }
 
-    size_t selected_repeater_count = static_cast<size_t>(std::count_if(
-        repeater_row_visible_.begin(), repeater_row_visible_.end(),
-        [](unsigned char visible) { return visible != 0; }));
-    bool dense_repeater_marker_lod = dense_repeater_overview_lod(selected_repeater_count, plan_view_.scale);
+    bool dense_repeater_marker_lod = dense_repeater_overview_lod(data.visible_repeater_count, plan_view_.scale);
     bool overview_marker_lod = dense_repeater_marker_lod;
-    const float marker_size_scale = marker_size_scale_from_percent(marker_size_percent_);
-    const float marker_canvas_margin = std::max(12.0f, 12.0f * marker_size_scale);
     const double marker_hover_radius = static_cast<double>(marker_canvas_margin);
     const double marker_hover_radius_sq = marker_hover_radius * marker_hover_radius;
     const bool marker_hits_enabled =
-        hovered && mode_ == Mode::Pan && !picking_background_station;
+        hovered && mode_ != Mode::Measure &&
+        !background_input && !picking_background_station &&
+        !plan_alignment_->dragging() && !other_track_drag_;
     auto nearest_marker_hit = [&](const auto& markers,
                                   const PlanScreenTransform& hit_transform,
                                   bool suppressed = false) -> std::optional<MarkerHit> {
@@ -951,8 +1167,16 @@ void App::render_plan_canvas(ImVec2 size) {
             marker_hits_enabled && !suppressed);
     };
     PlanScreenTransform hit_transform = make_plan_transform(plan_view_, -data.origin_angle, origin, avail);
+    const auto* alignment_overlay = alignment_mode
+        ? plan_alignment_->overlay(data, plan_data_cache_.generation, hit_transform) : nullptr;
+    const auto& curve_edit_markers = alignment_overlay
+        ? alignment_overlay->curve_markers : data.curve_edit_markers;
+    const auto& gradient_edit_markers = alignment_overlay
+        ? alignment_overlay->gradient_markers : data.gradient_edit_markers;
+    const auto& interpolate_markers = alignment_overlay
+        ? alignment_overlay->interpolate_markers : data.curve_interpolate_markers;
     std::optional<MarkerHit> hovered_station_hit =
-        nearest_marker_hit(data.stations, hit_transform, !show_stations_);
+        nearest_marker_hit(data.stations, hit_transform, !view_2d_.show_stations);
     std::optional<MarkerHit> hovered_structure_hit =
         nearest_marker_hit(data.structure_markers, hit_transform);
     std::optional<MarkerHit> hovered_repeater_hit =
@@ -992,106 +1216,23 @@ void App::render_plan_canvas(ImVec2 size) {
     std::optional<MarkerHit> hovered_draw_distance_hit =
         nearest_marker_hit(data.draw_distance_markers, hit_transform);
     std::optional<MarkerHit> hovered_speed_limit_hit =
-        nearest_marker_hit(data.speedlimits, hit_transform, !show_speedlimits_);
+        nearest_marker_hit(data.speedlimits, hit_transform, !view_2d_.show_speedlimits);
     std::optional<MarkerHit> hovered_curve_edit_hit =
-        nearest_marker_hit(data.curve_edit_markers, hit_transform);
+        nearest_marker_hit(curve_edit_markers, hit_transform);
     std::optional<MarkerHit> hovered_curve_interpolate_hit =
-        nearest_marker_hit(data.curve_interpolate_markers, hit_transform,
-                           !show_curve_values_);
+        nearest_marker_hit(interpolate_markers, hit_transform,
+                           !show_plan_curves);
     std::optional<MarkerHit> hovered_gradient_edit_hit =
-        nearest_marker_hit(data.gradient_edit_markers, hit_transform);
+        nearest_marker_hit(gradient_edit_markers, hit_transform);
     std::optional<MarkerHit> hovered_curve_gauge_hit =
         nearest_marker_hit(data.curve_gauge_markers, hit_transform);
     std::optional<MarkerHit> hovered_curve_center_hit =
         nearest_marker_hit(data.curve_center_markers, hit_transform);
     std::optional<MarkerHit> hovered_curve_function_hit =
         nearest_marker_hit(data.curve_function_markers, hit_transform);
-    std::optional<MarkerHit> hovered_other_track_change_hit;
-    if (hovered && mode_ == Mode::Pan && !picking_background_station &&
-        edit_actions_available()) {
-        double best = marker_hover_radius_sq;
-        for (const OtherTrackChangeMarker& marker : other_track_change_marker_cache_) {
-            if (marker.track_index >= model_.other_tracks.size()) continue;
-            const OtherTrack& track = model_.other_tracks[marker.track_index];
-            if (!track.visible || marker.d < std::max(dmin_, track.range_min) ||
-                marker.d > std::min(dmax_, track.range_max)) continue;
-            const ImVec2 point = hit_transform.model_to_screen(marker.x, marker.y);
-            if (!point_near_canvas(point, origin, avail, marker_canvas_margin)) continue;
-            const double dx = static_cast<double>(point.x - mouse.x);
-            const double dy = static_cast<double>(point.y - mouse.y);
-            const double dist_sq = dx * dx + dy * dy;
-            if (dist_sq <= best) {
-                best = dist_sq;
-                hovered_other_track_change_hit =
-                    MarkerHit{marker.row_index, dist_sq};
-            }
-        }
-    }
+    const auto hovered_other_track_change_hit = other_track_hit(hit_transform, marker_hits_enabled);
+    if (alignment_mode && hovered_other_track_change_hit && !io.KeyCtrl) set_move_cursor();
     debug_plan_stage("hit_test");
-    std::optional<size_t> hovered_station_row = hovered_station_hit
-        ? std::optional<size_t>(hovered_station_hit->row_index)
-        : std::nullopt;
-    std::optional<size_t> hovered_structure_row = hovered_structure_hit
-        ? std::optional<size_t>(hovered_structure_hit->row_index)
-        : std::nullopt;
-    std::optional<size_t> hovered_repeater_row = hovered_repeater_hit
-        ? std::optional<size_t>(hovered_repeater_hit->row_index)
-        : std::nullopt;
-    std::optional<size_t> hovered_signal_row = hovered_signal_hit
-        ? std::optional<size_t>(hovered_signal_hit->row_index)
-        : std::nullopt;
-    std::optional<size_t> hovered_section_row = hovered_section_hit
-        ? std::optional<size_t>(hovered_section_hit->row_index)
-        : std::nullopt;
-    std::optional<size_t> hovered_beacon_row = hovered_beacon_hit
-        ? std::optional<size_t>(hovered_beacon_hit->row_index)
-        : std::nullopt;
-    std::optional<size_t> hovered_pretrain_row = hovered_pretrain_hit
-        ? std::optional<size_t>(hovered_pretrain_hit->row_index)
-        : std::nullopt;
-    std::optional<size_t> hovered_other_train_stop_row = hovered_other_train_stop_hit
-        ? std::optional<size_t>(hovered_other_train_stop_hit->row_index)
-        : std::nullopt;
-    std::optional<size_t> hovered_irregularity_row = hovered_irregularity_hit
-        ? std::optional<size_t>(hovered_irregularity_hit->row_index)
-        : std::nullopt;
-    std::optional<size_t> hovered_rolling_noise_row = hovered_rolling_noise_hit
-        ? std::optional<size_t>(hovered_rolling_noise_hit->row_index)
-        : std::nullopt;
-    std::optional<size_t> hovered_map_sound_row = hovered_map_sound_hit
-        ? std::optional<size_t>(hovered_map_sound_hit->row_index)
-        : std::nullopt;
-    std::optional<size_t> hovered_map_sound_3d_row = hovered_map_sound_3d_hit
-        ? std::optional<size_t>(hovered_map_sound_3d_hit->row_index)
-        : std::nullopt;
-    std::optional<size_t> hovered_flange_noise_row = hovered_flange_noise_hit
-        ? std::optional<size_t>(hovered_flange_noise_hit->row_index)
-        : std::nullopt;
-    std::optional<size_t> hovered_joint_noise_row = hovered_joint_noise_hit
-        ? std::optional<size_t>(hovered_joint_noise_hit->row_index)
-        : std::nullopt;
-    std::optional<size_t> hovered_background_row = hovered_background_hit
-        ? std::optional<size_t>(hovered_background_hit->row_index)
-        : std::nullopt;
-    std::optional<size_t> hovered_adhesion_row = hovered_adhesion_hit
-        ? std::optional<size_t>(hovered_adhesion_hit->row_index)
-        : std::nullopt;
-    std::optional<size_t> hovered_cab_illuminance_row = hovered_cab_illuminance_hit
-        ? std::optional<size_t>(hovered_cab_illuminance_hit->row_index)
-        : std::nullopt;
-    std::optional<size_t> hovered_fog_row = hovered_fog_hit
-        ? std::optional<size_t>(hovered_fog_hit->row_index)
-        : std::nullopt;
-    std::optional<size_t> hovered_legacy_fog_row = hovered_legacy_fog_hit
-        ? std::optional<size_t>(hovered_legacy_fog_hit->row_index)
-        : std::nullopt;
-    std::optional<size_t> hovered_draw_distance_row = hovered_draw_distance_hit
-        ? std::optional<size_t>(hovered_draw_distance_hit->row_index)
-        : std::nullopt;
-    std::optional<size_t> hovered_speed_limit_row = hovered_speed_limit_hit
-        ? std::optional<size_t>(hovered_speed_limit_hit->row_index)
-        : std::nullopt;
-
     auto select_nearest_touch_marker = [&]() {
         std::optional<PlanMarkerSelection> best;
         double best_dist_sq = std::numeric_limits<double>::max();
@@ -1133,20 +1274,17 @@ void App::render_plan_canvas(ImVec2 size) {
         note(hovered_other_track_change_hit, PlanMarkerKind::OtherTrackChange);
         if (best) plan_marker_selection_ = *best;
     };
-    ImVec2 touch_tap_pos;
-    if (touch_input::consume_tap_in_rect(origin, ImVec2(origin.x + avail.x, origin.y + avail.y), &touch_tap_pos)) {
-        (void)touch_tap_pos;
+    const ImVec2 canvas_end(origin.x + avail.x, origin.y + avail.y);
+    if (touch_input::consume_tap_in_rect(origin, canvas_end)) {
         select_nearest_touch_marker();
     }
 
-    ImVec2 touch_long_press_pos;
-    bool touch_marker_context_requested =
-        touch_input::consume_long_press_in_rect(origin, ImVec2(origin.x + avail.x, origin.y + avail.y),
-                                                &touch_long_press_pos);
-    if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) || touch_marker_context_requested) {
+    const bool touch_marker_context_requested = touch_input::consume_long_press_in_rect(origin, canvas_end);
+    if (!background_input && (ImGui::IsMouseClicked(ImGuiMouseButton_Right) || touch_marker_context_requested)) {
         if (touch_marker_context_requested) plan_marker_selection_.clear();
         plan_context_menu_entries_ = collect_plan_context_entries(
-            data, mouse, origin, avail, marker_canvas_margin,
+            data, show_plan_curves ? &interpolate_markers : nullptr,
+            hit_transform, mouse, origin, avail, marker_canvas_margin,
             marker_hover_radius_sq, marker_hits_enabled);
         if (!plan_context_menu_entries_.empty()) {
             ImGui::OpenPopup("plan_marker_context");
@@ -1154,17 +1292,21 @@ void App::render_plan_canvas(ImVec2 size) {
     }
 
     const bool touch_multi_input = touch.active_count >= 2 || touch.pinch;
-    bool rotate_plan = hovered && !touch_multi_input && io.KeyCtrl && ImGui::IsMouseDown(ImGuiMouseButton_Left);
-    if (hovered && mode_ == Mode::Pan && !touch_multi_input &&
-        ImGui::IsMouseDown(ImGuiMouseButton_Left) && !rotate_plan) {
+    const bool was_rotating = plan_view_.rotating;
+    const bool rotate_plan = hovered && !canvas_tool_input && !touch_multi_input &&
+        io.KeyCtrl && ImGui::IsMouseDown(ImGuiMouseButton_Left);
+    if (hovered && !canvas_tool_input && mode_ != Mode::Measure &&
+        !touch_multi_input && !picking_background_station &&
+        ImGui::IsMouseDown(ImGuiMouseButton_Left) && !rotate_plan &&
+        (!new_at_mileage_mode || mileage_mode_dragging)) {
         if (!plan_view_.dragging) {
-            plan_view_.dragging = true;
-            plan_view_.last_mouse = mouse;
-        } else {
-            ImVec2 delta(mouse.x - plan_view_.last_mouse.x, mouse.y - plan_view_.last_mouse.y);
-            plan_view_.pan_by_screen_delta(delta);
-            plan_view_.last_mouse = mouse;
+            plan_view_.last_mouse = mileage_mode_dragging
+                ? io.MouseClickedPos[ImGuiMouseButton_Left] : mouse;
         }
+        plan_view_.dragging = true;
+        const ImVec2 delta(mouse.x - plan_view_.last_mouse.x, mouse.y - plan_view_.last_mouse.y);
+        plan_view_.pan_by_screen_delta(delta);
+        plan_view_.last_mouse = mouse;
         set_move_cursor();
     } else {
         plan_view_.dragging = false;
@@ -1185,7 +1327,7 @@ void App::render_plan_canvas(ImVec2 size) {
         plan_view_.rotating = false;
     }
 
-    if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+    if (hovered && !canvas_tool_input && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
         ImVec2 world = plan_view_.screen_to_world(mouse, origin, avail);
         if (pick_slot_ == 1) {
             if (auto uv = background_uv_from_world(world)) align_pick1_ = *uv;
@@ -1200,10 +1342,20 @@ void App::render_plan_canvas(ImVec2 size) {
                 update_measure(*clicked_distance);
                 request_plot_focus(*clicked_distance, true, true);
             }
-        } else if (!data.own.empty()) {
-            PlanData fit_data = build_plan_data(true);
-            const PlanData& bounds = fit_data.own.empty() ? data : fit_data;
-            plan_view_.fit(bounds.xmin, bounds.ymin, bounds.xmax, bounds.ymax, avail);
+        } else if (!new_at_mileage_mode && !data.own.empty()) {
+            fit_plan();
+        }
+    }
+
+    if (new_at_mileage_mode && hovered && edit_actions_available() &&
+        !background_input && !picking_background_station && !touch_multi_input &&
+        !plan_view_.dragging && !rotate_plan) {
+        hovered_measure_distance = nearest_measure_distance();
+        if (hovered_measure_distance) {
+            set_crosshair_cursor();
+            if (left_click && !was_rotating && !io.KeyCtrl) {
+                open_new_element_wizard(hovered_measure_distance);
+            }
         }
     }
 
@@ -1256,7 +1408,7 @@ void App::render_plan_canvas(ImVec2 size) {
         }
     }
 
-    draw_background(draw, plan_view_, origin, avail);
+    const auto background_quad = draw_background(draw, origin, avail);
     debug_plan_stage("background_grid");
 
     auto draw_section = [&](const Section& sec, ImU32 color, float width) {
@@ -1269,11 +1421,41 @@ void App::render_plan_canvas(ImVec2 size) {
                             static_cast<size_t>(last - data.own.begin()),
                             transform, origin, avail, color, width);
     };
-    if (show_curve_values_) {
+    const Matrix& alignment_track = alignment_mode ? plan_alignment_->geometry(model_.own) : model_.own;
+    if (alignment_mode) {
+        for (const auto& span : plan_alignment_->spans()) {
+            const double start = std::max(span.start, dmin_);
+            const double end_distance = std::min(span.end, dmax_);
+            if (start >= end_distance) continue;
+            const ImU32 color = span.transition ? IM_COL32(84, 84, 84, 220) : IM_COL32(130, 130, 130, 220);
+            const float width = (span.transition ? 8.0f : 10.0f) * marker_size_scale;
+            draw_matrix_plan_polyline(draw, alignment_track, start, end_distance, transform, origin, avail, color, width);
+        }
+    } else if (view_2d_.show_curve_values) {
         for (const auto& s : data.curve_sections) draw_section(s, IM_COL32(130, 130, 130, 220), 10.0f * marker_size_scale);
         for (const auto& s : data.transition_sections) draw_section(s, IM_COL32(84, 84, 84, 220), 8.0f * marker_size_scale);
     }
-    draw_polyline(draw, data.own, transform, origin, avail, IM_COL32(245, 245, 245, 255), line_widths.own_track_px);
+    const bool own_sampled = plan_data_cache_.mode == Mode::Pan &&
+        plan_data_cache_.fitted && plan_data_cache_.scale > 0.0;
+    if (alignment_overlay) {
+        draw_matrix_plan_polyline(draw, alignment_track, dmin_, dmax_, transform, origin, avail,
+                                  IM_COL32(245, 245, 245, 255), line_widths.own_track_px);
+    } else if (own_sampled && plan_data_cache_.scale != transform.scale) {
+        draw_matrix_plan_polyline(draw, model_.own, dmin_, dmax_, transform, origin, avail,
+                                  IM_COL32(245, 245, 245, 255), line_widths.own_track_px);
+    } else {
+        draw_polyline(draw, data.own, transform, origin, avail, IM_COL32(245, 245, 245, 255),
+                      line_widths.own_track_px, own_sampled);
+    }
+    const auto* radius_labels = alignment_mode
+        ? &plan_alignment_->radius_labels(alignment_track, transform, dmin_, dmax_, origin, avail)
+        : nullptr;
+    const auto radius_has_label = [&](std::string_view edit_id) {
+        if (!radius_labels || edit_id.empty()) return false;
+        const auto label = std::lower_bound(radius_labels->begin(), radius_labels->end(), edit_id,
+            [](const auto& candidate, std::string_view id) { return candidate.span->edit_id < id; });
+        return label != radius_labels->end() && label->span->edit_id == edit_id;
+    };
     auto draw_own_track_edit_markers = [&](const std::vector<OwnTrackEditMarker>& markers,
                                            PlanMarkerKind kind) {
         for (const OwnTrackEditMarker& marker : markers) {
@@ -1296,11 +1478,17 @@ void App::render_plan_canvas(ImVec2 size) {
             } else {
                 draw->AddCircleFilled(point, 5.0f * scale, color, 18);
             }
-            if (active) draw_plan_small_text(draw, point, color, marker.label);
+            if (active) {
+                if (!radius_has_label(marker.edit_id)) {
+                    draw_plan_small_text(draw, point, color, marker.label);
+                } else if (const auto cant = marker.label.find(", "); cant != std::string::npos) {
+                    draw_plan_small_text(draw, point, color, marker.label.substr(cant + 2));
+                }
+            }
         }
     };
-    draw_own_track_edit_markers(data.curve_edit_markers, PlanMarkerKind::Curve);
-    draw_own_track_edit_markers(data.gradient_edit_markers, PlanMarkerKind::Gradient);
+    draw_own_track_edit_markers(curve_edit_markers, PlanMarkerKind::Curve);
+    draw_own_track_edit_markers(gradient_edit_markers, PlanMarkerKind::Gradient);
     auto draw_curve_parameter_markers = [&](const std::vector<PlanCurveParameterMarker>& markers,
                                             PlanMarkerKind kind,
                                             const std::optional<MarkerHit>& hovered_hit) {
@@ -1333,19 +1521,25 @@ void App::render_plan_canvas(ImVec2 size) {
     draw_curve_parameter_markers(data.curve_function_markers,
                                  PlanMarkerKind::CurveFunction,
                                  hovered_curve_function_hit);
-    for (const auto& t : model_.other_tracks) {
+    for (size_t index = 0; index < model_.other_tracks.size(); ++index) {
+        const auto& t = model_.other_tracks[index];
         if (!t.visible || t.points.empty()) continue;
-        double rmin = std::max(dmin_, t.range_min);
-        double rmax = std::min(dmax_, t.range_max);
-        draw_matrix_plan_polyline(draw, t.points, rmin, rmax, transform, origin, avail, color_u32(t.color), line_widths.other_track_px);
+        const auto* preview = other_track_preview(index);
+        const Matrix& points = preview ? preview->points :
+            projection ? projection->other_tracks[index] : t.points;
+        const auto [first, last] = other_track_display_range(index);
+        double rmin = std::max(dmin_, first);
+        double rmax = std::min(dmax_, last);
+        draw_matrix_plan_polyline(draw, points, rmin, rmax, transform, origin, avail, color_u32(t.color), line_widths.other_track_px);
     }
     if (edit_actions_available()) {
-        for (const OtherTrackChangeMarker& marker : other_track_change_marker_cache_) {
-            if (marker.track_index >= model_.other_tracks.size()) continue;
-            const OtherTrack& track = model_.other_tracks[marker.track_index];
-            if (!track.visible || marker.d < std::max(dmin_, track.range_min) ||
-                marker.d > std::min(dmax_, track.range_max)) continue;
-            const ImVec2 point = transform.model_to_screen(marker.x, marker.y);
+        for (const OtherTrackChangeMarker& marker : data.other_track_change_markers) {
+            const auto& track = model_.other_tracks[marker.track_index];
+            if (!track.visible) continue;
+            const auto preview = position_other_track_marker(marker);
+            const auto [first, last] = other_track_display_range(marker.track_index);
+            if (preview.d < std::max(dmin_, first) || preview.d > std::min(dmax_, last)) continue;
+            const ImVec2 point = transform.model_to_screen(preview.x, preview.y);
             if (!point_near_canvas(point, origin, avail)) continue;
             const bool hovered_marker = hovered_other_track_change_hit &&
                 hovered_other_track_change_hit->row_index == marker.row_index;
@@ -1360,7 +1554,7 @@ void App::render_plan_canvas(ImVec2 size) {
             draw_map_marker_icon(
                 draw, MapMarkerVisualKind::OtherTrackChange, point,
                 (radius + 1.5f) / 0.64f, 0.0f, &track.color);
-            if (active) draw_plan_small_text(draw, point, color, marker.label);
+            if (active) draw_plan_small_text(draw, point, color, other_track_marker_label(marker));
         }
     }
     debug_plan_stage("tracks");
@@ -1391,7 +1585,7 @@ void App::render_plan_canvas(ImVec2 size) {
         for (const PlanOtherTrainStopMarker& marker : data.other_train_stop_markers) {
             ImVec2 p = transform.plan_to_screen(marker.x, marker.y);
             if (!point_near_canvas(p, origin, avail)) continue;
-            bool marker_hovered = hovered_other_train_stop_row && marker.row_index == *hovered_other_train_stop_row;
+            bool marker_hovered = hovered_other_train_stop_hit && marker.row_index == hovered_other_train_stop_hit->row_index;
             bool marker_active = marker_emphasized(PlanMarkerKind::OtherTrainStop, marker.row_index, marker_hovered);
             draw_selected_marker_ring(p, PlanMarkerKind::OtherTrainStop, marker.row_index, other_train_stop_color);
             float radius = 4.4f * marker_size_scale * (marker_active ? 1.25f : 1.0f);
@@ -1413,14 +1607,14 @@ void App::render_plan_canvas(ImVec2 size) {
     }
     debug_plan_stage("other_train_paths");
 
-    if (show_stations_) {
+    if (view_2d_.show_stations) {
         const float station_marker_radius = k_default_station_marker_size * marker_size_scale;
         const float station_label_offset = std::max(8.0f, station_marker_radius + 4.0f);
         for (const auto& st : data.stations) {
             ImVec2 p = transform.plan_to_screen(st.x, st.y);
             if (!point_near_canvas(p, origin, avail)) continue;
             const bool marker_hovered =
-                hovered_station_row && st.row_index == *hovered_station_row;
+                hovered_station_hit && st.row_index == hovered_station_hit->row_index;
             const bool marker_active =
                 marker_emphasized(PlanMarkerKind::Station, st.row_index, marker_hovered);
             const ImU32 marker_color =
@@ -1430,13 +1624,13 @@ void App::render_plan_canvas(ImVec2 size) {
             draw_map_marker_icon(
                 draw, MapMarkerVisualKind::Station, p,
                 station_marker_radius / 0.46f * (marker_active ? 1.2f : 1.0f));
-            if (!overview_marker_lod && show_station_names_) {
+            if (!overview_marker_lod && view_2d_.show_station_names) {
                 draw->AddText(
                     ImVec2(p.x + station_label_offset, p.y - 16),
                     marker_color,
                     st.station.name.c_str());
             }
-            if (!overview_marker_lod && show_station_mileage_) {
+            if (!overview_marker_lod && view_2d_.show_station_mileage) {
                 draw->AddText(ImVec2(p.x + station_label_offset, p.y + 4),
                               IM_COL32(255, 216, 77, 255),
                               st.mileage_label.c_str());
@@ -1444,12 +1638,12 @@ void App::render_plan_canvas(ImVec2 size) {
         }
     }
 
-    if (show_speedlimits_) {
+    if (view_2d_.show_speedlimits) {
         for (const auto& sp : data.speedlimits) {
             ImVec2 p = transform.plan_to_screen(sp.x, sp.y);
             if (!point_near_canvas(p, origin, avail)) continue;
-            const bool marker_hovered = hovered_speed_limit_row &&
-                sp.row_index == *hovered_speed_limit_row;
+            const bool marker_hovered = hovered_speed_limit_hit &&
+                sp.row_index == hovered_speed_limit_hit->row_index;
             const bool marker_active = marker_emphasized(
                 PlanMarkerKind::SpeedLimit, sp.row_index, marker_hovered);
             const ImU32 marker_color =
@@ -1475,13 +1669,13 @@ void App::render_plan_canvas(ImVec2 size) {
         }
     }
 
-    if (show_curve_values_) {
+    if (show_plan_curves) {
         const ImU32 curve_color = IM_COL32(136, 255, 136, 255);
         const ImVec4 curve_theme = ImGui::ColorConvertU32ToFloat4(curve_color);
         for (size_t marker_index = 0;
-             marker_index < data.curve_interpolate_markers.size(); ++marker_index) {
+             marker_index < interpolate_markers.size(); ++marker_index) {
             const PlanCurveInterpolateMarker& marker =
-                data.curve_interpolate_markers[marker_index];
+                interpolate_markers[marker_index];
             const ImVec2 p = transform.plan_to_screen(marker.x, marker.y);
             if (!point_near_canvas(p, origin, avail)) continue;
             const bool marker_hovered = hovered_curve_interpolate_hit &&
@@ -1506,7 +1700,7 @@ void App::render_plan_canvas(ImVec2 size) {
                 8.0f * marker_size_scale * (marker_active ? 1.28f : 1.0f) /
                     0.88f,
                 rotation, &curve_theme);
-            if (!overview_marker_lod || marker_active) {
+            if ((!overview_marker_lod || marker_active) && !radius_has_label(marker.edit_id)) {
                 draw->AddText(
                     ImVec2(p.x + std::max(10.0f, 10.0f * marker_size_scale), p.y - 15),
                     curve_color, marker.label.c_str());
@@ -1521,7 +1715,7 @@ void App::render_plan_canvas(ImVec2 size) {
             if (!point_near_canvas(p, origin, avail)) continue;
             double dx = static_cast<double>(p.x - mouse.x);
             double dy = static_cast<double>(p.y - mouse.y);
-            bool marker_hovered = hovered_signal_row && *hovered_signal_row == marker.row_index &&
+            bool marker_hovered = hovered_signal_hit && hovered_signal_hit->row_index == marker.row_index &&
                 dx * dx + dy * dy <= marker_hover_radius_sq;
             bool marker_active = marker_emphasized(PlanMarkerKind::Signal, marker.row_index, marker_hovered);
             if (overview_marker_lod && !marker_active) {
@@ -1538,7 +1732,7 @@ void App::render_plan_canvas(ImVec2 size) {
 
     auto draw_colored_marker_set = [&](const std::vector<PlanMarker>& markers,
                                        PlanMarkerKind kind,
-                                       const std::optional<size_t>& hovered_row,
+                                       const std::optional<MarkerHit>& hovered_hit,
                                        MapMarkerVisualKind visual_kind,
                                        float icon_half_extent) {
         const ImU32 color = map_marker_theme_color_u32(visual_kind);
@@ -1547,7 +1741,7 @@ void App::render_plan_canvas(ImVec2 size) {
             if (!point_near_canvas(point, origin, avail)) continue;
             const double dx = static_cast<double>(point.x - mouse.x);
             const double dy = static_cast<double>(point.y - mouse.y);
-            const bool marker_hovered = hovered_row && *hovered_row == marker.row_index &&
+            const bool marker_hovered = hovered_hit && hovered_hit->row_index == marker.row_index &&
                 dx * dx + dy * dy <= marker_hover_radius_sq;
             const bool marker_active = marker_emphasized(kind, marker.row_index, marker_hovered);
             draw_selected_marker_ring(point, kind, marker.row_index, color);
@@ -1560,12 +1754,12 @@ void App::render_plan_canvas(ImVec2 size) {
     };
 
     draw_colored_marker_set(data.section_markers, PlanMarkerKind::Section,
-                            hovered_section_row,
+                            hovered_section_hit,
                             MapMarkerVisualKind::Section, 14.0f);
     debug_plan_stage("section_markers");
 
     draw_colored_marker_set(data.beacon_markers, PlanMarkerKind::Beacon,
-                            hovered_beacon_row, MapMarkerVisualKind::Beacon, 7.0f);
+                            hovered_beacon_hit, MapMarkerVisualKind::Beacon, 7.0f);
     debug_plan_stage("beacon_markers");
 
     if (!data.pretrain_markers.empty()) {
@@ -1574,8 +1768,8 @@ void App::render_plan_canvas(ImVec2 size) {
             if (!point_near_canvas(point, origin, avail)) continue;
             const double dx = static_cast<double>(point.x - mouse.x);
             const double dy = static_cast<double>(point.y - mouse.y);
-            const bool marker_hovered = hovered_pretrain_row &&
-                *hovered_pretrain_row == marker.row_index &&
+            const bool marker_hovered = hovered_pretrain_hit &&
+                hovered_pretrain_hit->row_index == marker.row_index &&
                 dx * dx + dy * dy <= marker_hover_radius_sq;
             const bool marker_active = marker_emphasized(
                 PlanMarkerKind::PreTrain, marker.row_index, marker_hovered);
@@ -1589,103 +1783,67 @@ void App::render_plan_canvas(ImVec2 size) {
     debug_plan_stage("pretrain_markers");
 
     draw_colored_marker_set(data.irregularity_markers, PlanMarkerKind::Irregularity,
-                            hovered_irregularity_row,
+                            hovered_irregularity_hit,
                             MapMarkerVisualKind::Irregularity, 7.0f);
     debug_plan_stage("irregularity_markers");
 
     draw_colored_marker_set(data.map_sound_markers, PlanMarkerKind::MapSound,
-                            hovered_map_sound_row,
+                            hovered_map_sound_hit,
                             MapMarkerVisualKind::MapSound, 8.0f);
     debug_plan_stage("map_sound_markers");
 
     draw_colored_marker_set(data.map_sound_3d_markers, PlanMarkerKind::MapSound3D,
-                            hovered_map_sound_3d_row,
+                            hovered_map_sound_3d_hit,
                             MapMarkerVisualKind::MapSound3D, 8.0f);
     debug_plan_stage("map_sound_3d_markers");
 
     draw_colored_marker_set(data.rolling_noise_markers, PlanMarkerKind::RollingNoise,
-                            hovered_rolling_noise_row,
+                            hovered_rolling_noise_hit,
                             MapMarkerVisualKind::RollingNoise, 7.2f);
     debug_plan_stage("rolling_noise_markers");
 
     draw_colored_marker_set(data.flange_noise_markers, PlanMarkerKind::FlangeNoise,
-                            hovered_flange_noise_row,
+                            hovered_flange_noise_hit,
                             MapMarkerVisualKind::FlangeNoise, 7.0f);
     debug_plan_stage("flange_noise_markers");
 
     draw_colored_marker_set(data.joint_noise_markers, PlanMarkerKind::JointNoise,
-                            hovered_joint_noise_row,
+                            hovered_joint_noise_hit,
                             MapMarkerVisualKind::JointNoise, 7.0f);
     debug_plan_stage("joint_noise_markers");
 
     draw_colored_marker_set(data.background_markers, PlanMarkerKind::Background,
-                            hovered_background_row,
+                            hovered_background_hit,
                             MapMarkerVisualKind::Background, 6.0f);
     debug_plan_stage("background_change_markers");
 
     draw_colored_marker_set(data.adhesion_markers, PlanMarkerKind::Adhesion,
-                            hovered_adhesion_row,
+                            hovered_adhesion_hit,
                             MapMarkerVisualKind::Adhesion, 7.2f);
     debug_plan_stage("adhesion_markers");
 
     draw_colored_marker_set(data.cab_illuminance_markers, PlanMarkerKind::CabIlluminance,
-                            hovered_cab_illuminance_row,
+                            hovered_cab_illuminance_hit,
                             MapMarkerVisualKind::CabIlluminance, 8.0f);
     debug_plan_stage("cab_illuminance_markers");
 
-    if (!data.fog_markers.empty()) {
-        for (const PlanMarker& marker : data.fog_markers) {
-            const ImVec2 point = transform.plan_to_screen(marker.x, marker.y);
-            if (!point_near_canvas(point, origin, avail)) continue;
-            const double dx = static_cast<double>(point.x - mouse.x);
-            const double dy = static_cast<double>(point.y - mouse.y);
-            const bool marker_hovered = hovered_fog_row && *hovered_fog_row == marker.row_index &&
-                dx * dx + dy * dy <= marker_hover_radius_sq;
-            const bool marker_active = marker_emphasized(
-                PlanMarkerKind::Fog, marker.row_index, marker_hovered);
-            const ImU32 color =
-                map_marker_theme_color_u32(MapMarkerVisualKind::Fog);
-            draw_selected_marker_ring(point, PlanMarkerKind::Fog, marker.row_index, color);
-            draw_map_marker_icon(
-                draw, MapMarkerVisualKind::Fog, point,
-                7.0f * marker_size_scale *
-                    (marker_active ? 1.28f : 1.0f));
-            if (marker_active) draw_plan_small_text(draw, point, color, marker.label);
-        }
-    }
+    draw_colored_marker_set(data.fog_markers, PlanMarkerKind::Fog,
+                            hovered_fog_hit, MapMarkerVisualKind::Fog, 7.0f);
     debug_plan_stage("fog_markers");
 
-    if (!data.legacy_fog_markers.empty()) {
-        for (const PlanMarker& marker : data.legacy_fog_markers) {
-            const ImVec2 point = transform.plan_to_screen(marker.x, marker.y);
-            if (!point_near_canvas(point, origin, avail)) continue;
-            const double dx = static_cast<double>(point.x - mouse.x);
-            const double dy = static_cast<double>(point.y - mouse.y);
-            const bool marker_hovered =
-                hovered_legacy_fog_row && *hovered_legacy_fog_row == marker.row_index &&
-                dx * dx + dy * dy <= marker_hover_radius_sq;
-            const bool marker_active = marker_emphasized(
-                PlanMarkerKind::LegacyFog, marker.row_index, marker_hovered);
-            const ImU32 color =
-                map_marker_theme_color_u32(MapMarkerVisualKind::Fog);
-            draw_selected_marker_ring(point, PlanMarkerKind::LegacyFog, marker.row_index, color);
-            draw_map_marker_icon(
-                draw, MapMarkerVisualKind::Fog, point,
-                7.0f * marker_size_scale *
-                    (marker_active ? 1.28f : 1.0f));
-            if (marker_active) draw_plan_small_text(draw, point, color, marker.label);
-        }
-    }
+    draw_colored_marker_set(data.legacy_fog_markers, PlanMarkerKind::LegacyFog,
+                            hovered_legacy_fog_hit, MapMarkerVisualKind::Fog, 7.0f);
     debug_plan_stage("legacy_fog_markers");
 
     draw_colored_marker_set(data.draw_distance_markers, PlanMarkerKind::DrawDistance,
-                            hovered_draw_distance_row,
+                            hovered_draw_distance_hit,
                             MapMarkerVisualKind::DrawDistance, 7.0f);
     debug_plan_stage("draw_distance_markers");
 
-    if (!repeater_marker_cache_.empty() || !data.repeater_markers.empty()) {
+    const auto& repeaters = projection ? projection->repeaters : *repeater_marker_cache_;
+    if (!repeaters.empty() || !data.repeater_markers.empty()) {
         ImU32 repeater_color = IM_COL32(255, 105, 190, 255);
-        draw_repeater_segment_chunks(draw, repeater_marker_cache_, repeater_row_visible_,
+        draw_repeater_segment_chunks(draw, repeaters, repeater_row_visible_,
                                      dmin_, dmax_, transform, origin, avail, repeater_color, 1.25f * marker_size_scale);
         debug_plan_stage("repeater_segments");
         if (!dense_repeater_marker_lod) {
@@ -1696,7 +1854,7 @@ void App::render_plan_canvas(ImVec2 size) {
                 if (!point_near_canvas(p, origin, avail)) continue;
                 double dx = static_cast<double>(p.x - mouse.x);
                 double dy = static_cast<double>(p.y - mouse.y);
-                bool marker_hovered = hovered_repeater_row && *hovered_repeater_row == marker.row_index &&
+                bool marker_hovered = hovered_repeater_hit && hovered_repeater_hit->row_index == marker.row_index &&
                     dx * dx + dy * dy <= marker_hover_radius_sq;
                 bool marker_active = marker_emphasized(PlanMarkerKind::Repeater, marker.row_index, marker_hovered);
                 draw_selected_marker_ring(p, PlanMarkerKind::Repeater, marker.row_index, repeater_color);
@@ -1713,7 +1871,7 @@ void App::render_plan_canvas(ImVec2 size) {
         for (const auto& marker : data.structure_markers) {
             ImVec2 p = transform.plan_to_screen(marker.x, marker.y);
             if (!point_near_canvas(p, origin, avail)) continue;
-            bool marker_hovered = hovered_structure_row && *hovered_structure_row == marker.row_index;
+            bool marker_hovered = hovered_structure_hit && hovered_structure_hit->row_index == marker.row_index;
             bool marker_active = marker_emphasized(PlanMarkerKind::Structure, marker.row_index, marker_hovered);
             draw_selected_marker_ring(p, PlanMarkerKind::Structure, marker.row_index, structure_color);
             float marker_scale = marker_size_scale *
@@ -1724,7 +1882,12 @@ void App::render_plan_canvas(ImVec2 size) {
     }
     debug_plan_stage("structure_markers");
 
-    if (show_curve_values_) {
+    if (radius_labels) {
+        for (const auto& label : *radius_labels) {
+            draw->AddText(ImVec2(label.anchor.x + 8, label.anchor.y - 16),
+                          IM_COL32(136, 255, 136, 255), label.span->label.c_str());
+        }
+    } else if (view_2d_.show_curve_values) {
         for (const auto& sec : data.curve_sections) {
             double mid = (sec.start + sec.end) * 0.5;
             auto it = std::lower_bound(data.own.begin(), data.own.end(), mid, [](const TrackPoint& p, double d) { return p.d < d; });
@@ -1740,7 +1903,7 @@ void App::render_plan_canvas(ImVec2 size) {
         update_measure(*hovered_measure_distance);
     }
 
-    if (mode_ == Mode::Measure && measure_distance_ && !data.own.empty()) {
+    if (is_2d_mileage_mode() && measure_distance_ && !data.own.empty()) {
         auto it = std::lower_bound(data.own.begin(), data.own.end(), *measure_distance_, [](const TrackPoint& p, double d) { return p.d < d; });
         if (it == data.own.end()) {
             --it;
@@ -1761,7 +1924,7 @@ void App::render_plan_canvas(ImVec2 size) {
         }
     }
 
-    if (show_scene_current_position_on_plan_ && scene_preview_started_ && scene_preview_canvas_) {
+    if (view_3d_.show_scene_current_position_on_plan && scene_preview_started_ && scene_preview_canvas_) {
         Canvas3DSceneCameraPose pose = scene_preview_canvas_->scene_camera_pose();
         if (pose.valid && std::isfinite(pose.x) && std::isfinite(pose.y) && std::isfinite(pose.theta)) {
             ImVec2 p = transform.model_to_screen(pose.x, pose.y);
@@ -1776,9 +1939,20 @@ void App::render_plan_canvas(ImVec2 size) {
 
     draw->AddText(ImVec2(origin.x + 8, origin.y + 8), IM_COL32(255, 255, 255, 255), tr("canvas.plan").c_str());
     draw_scalebar(draw, plan_view_, origin, avail);
+    if (alignment_mode) {
+        plan_alignment_->draw_drag_label(canvas2d::AlignmentDragSurface::Plan,
+                                         draw, mouse, marker_size_scale);
+    }
+    if (background_quad) {
+        draw_background_handles(draw, *background_quad, background_handle_scale,
+                                hovered && background_mouse && !alignment_input);
+    }
     draw->PopClipRect();
+    end_canvas_image_capture(first_index, origin, end);
     debug_plan_stage("overlays_done");
-    render_plan_marker_context_menu("plan_marker_context", plan_context_menu_entries_);
-    ImGui::EndChild();
+    if (!offscreen) {
+        render_plan_marker_context_menu("plan_marker_context", plan_context_menu_entries_);
+        ImGui::EndChild();
+    }
     debug_plan_stage("end");
 }

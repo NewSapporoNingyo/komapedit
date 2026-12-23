@@ -175,25 +175,26 @@ private:
 
 void draw_polyline_range(ImDrawList* draw, const std::vector<TrackPoint>& points,
                                 size_t first, size_t last, const PlanScreenTransform& transform,
-                                ImVec2 origin, ImVec2 size, ImU32 color, float thickness) {
+                                ImVec2 origin, ImVec2 size, ImU32 color, float thickness, bool sampled) {
     if (last <= first + 1 || first >= points.size()) return;
     last = std::min(last, points.size());
     ScreenPolylineBuilder builder(draw, origin, size, color, thickness);
-    double min_d_step = std::max(0.0, 0.45 / std::max(std::abs(transform.scale), 1e-9));
-    double last_appended_d = -std::numeric_limits<double>::infinity();
-    for (size_t i = first; i < last; ++i) {
-        bool endpoint = i == first || i + 1 == last;
-        if (!endpoint && points[i].d - last_appended_d < min_d_step) continue;
-        builder.append(transform.plan_to_screen(points[i].x, points[i].y));
-        last_appended_d = points[i].d;
+    const auto append = [&](size_t index, double) {
+        builder.append(transform.plan_to_screen(points[index].x, points[index].y));
+    };
+    if (sampled) {
+        for (size_t index = first; index < last; ++index) append(index, points[index].d);
+    } else {
+        sample_plan_polyline(first, last, plan_polyline_distance_step(transform.scale),
+                             [&](size_t index) { return points[index].d; }, append);
     }
     builder.finish();
 }
 
 void draw_polyline(ImDrawList* draw, const std::vector<TrackPoint>& points,
                           const PlanScreenTransform& transform, ImVec2 origin, ImVec2 size,
-                          ImU32 color, float thickness) {
-    draw_polyline_range(draw, points, 0, points.size(), transform, origin, size, color, thickness);
+                          ImU32 color, float thickness, bool sampled) {
+    draw_polyline_range(draw, points, 0, points.size(), transform, origin, size, color, thickness, sampled);
 }
 
 void draw_matrix_plan_polyline(ImDrawList* draw, const Matrix& points, double rmin, double rmax,
@@ -205,15 +206,11 @@ void draw_matrix_plan_polyline(ImDrawList* draw, const Matrix& points, double rm
     if (last <= first + 1) return;
 
     ScreenPolylineBuilder builder(draw, origin, size, color, thickness);
-    double min_d_step = std::max(0.0, 0.45 / std::max(std::abs(transform.scale), 1e-9));
-    double last_appended_d = -std::numeric_limits<double>::infinity();
-    for (size_t row = first; row < last; ++row) {
-        double d = points.at(row, 0);
-        bool endpoint = row == first || row + 1 == last;
-        if (!endpoint && d - last_appended_d < min_d_step) continue;
-        builder.append(transform.model_to_screen(points.at(row, 1), points.at(row, 2)));
-        last_appended_d = d;
-    }
+    sample_plan_polyline(first, last, plan_polyline_distance_step(transform.scale),
+                         [&](size_t row) { return points.at(row, 0); },
+                         [&](size_t row, double) {
+                             builder.append(transform.model_to_screen(points.at(row, 1), points.at(row, 2)));
+                         });
     builder.finish();
 }
 

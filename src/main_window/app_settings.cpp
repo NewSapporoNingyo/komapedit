@@ -10,6 +10,7 @@
 #endif
 
 #include "app_settings.h"
+#include "debug_headless.h"
 #include "runtime_paths.h"
 
 #include "imgui.h"
@@ -29,45 +30,32 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
 std::string normalized_storage_path(const std::string& path) {
     if (trim_ascii(path).empty()) return {};
-    try {
-        std::filesystem::path p = utf8_to_wide(path);
-        std::error_code ec;
-        std::filesystem::path abs = std::filesystem::absolute(p, ec);
-        if (ec) abs = p;
-        return narrow_path(abs.lexically_normal());
-    } catch (...) {
-        return path;
-    }
+    const std::filesystem::path input = utf8_to_wide(path);
+    std::error_code ec;
+    const auto absolute = std::filesystem::absolute(input, ec);
+    return narrow_path((ec ? input : absolute).lexically_normal());
 }
 
 std::string normalized_path_key(const std::string& path) {
     if (trim_ascii(path).empty()) return {};
-    try {
-        std::filesystem::path p = utf8_to_wide(path);
-        std::error_code ec;
-        std::filesystem::path abs = std::filesystem::absolute(p, ec);
-        if (ec) abs = p;
-        std::filesystem::path canonical = std::filesystem::weakly_canonical(abs, ec);
-        if (!ec) abs = canonical;
-        return ascii_lower(narrow_path(abs.lexically_normal()));
-    } catch (...) {
-        return ascii_lower(trim_ascii(path));
-    }
+    const std::filesystem::path input = utf8_to_wide(path);
+    std::error_code ec;
+    const auto absolute = std::filesystem::absolute(input, ec);
+    const auto& resolved = ec ? input : absolute;
+    const auto canonical = std::filesystem::weakly_canonical(resolved, ec);
+    return ascii_lower(narrow_path((ec ? resolved : canonical).lexically_normal()));
 }
 
 std::string display_name_from_path(const std::string& path) {
-    try {
-        std::filesystem::path p = utf8_to_wide(path);
-        std::string name = narrow_path(p.filename());
-        return name.empty() ? path : name;
-    } catch (...) {
-        return path;
-    }
+    const std::filesystem::path input = utf8_to_wide(path);
+    const std::string name = narrow_path(input.filename());
+    return name.empty() ? path : name;
 }
 
 float clamp_font_size(float value) {
@@ -232,6 +220,7 @@ std::string language_to_string(Language lang) {
         case Language::Zh: return "zh";
         case Language::ZhTw: return "zh-TW";
         case Language::ZhHk: return "zh-HK";
+        case Language::Ko: return "ko";
     }
     return "zh";
 }
@@ -243,6 +232,7 @@ std::optional<Language> language_from_string(const std::string& text) {
     if (value == "zh") return Language::Zh;
     if (value == "zh-TW") return Language::ZhTw;
     if (value == "zh-HK") return Language::ZhHk;
+    if (value == "ko") return Language::Ko;
     return std::nullopt;
 }
 
@@ -340,14 +330,7 @@ std::optional<double> parse_finite_number(const std::string& value) {
         if (position == exponent_start) return std::nullopt;
     }
     if (position != text.size()) return std::nullopt;
-    try {
-        size_t used = 0;
-        const double parsed = std::stod(text, &used);
-        if (used != text.size() || !std::isfinite(parsed)) return std::nullopt;
-        return parsed;
-    } catch (...) {
-        return std::nullopt;
-    }
+    return parse_complete_finite_number(text);
 }
 
 std::optional<float> parse_bounded_float(
@@ -467,6 +450,33 @@ static constexpr std::array<std::pair<std::string_view, bool View3DSettings::*>,
         {"scene_performance_warning_enabled", &View3DSettings::scene_performance_warning_enabled},
     }};
 
+template<class Settings, size_t N>
+static bool same_bool_settings(
+    const Settings& left, const Settings& right,
+    const std::array<std::pair<std::string_view, bool Settings::*>, N>& fields) {
+    return std::all_of(fields.begin(), fields.end(), [&](const auto& field) {
+        return left.*field.second == right.*field.second;
+    });
+}
+
+bool WindowVisibilitySettings::operator==(const WindowVisibilitySettings& other) const {
+    return same_bool_settings(*this, other, k_window_visibility_bool_fields);
+}
+
+bool View2DSettings::operator==(const View2DSettings& other) const {
+    return mode == other.mode && grid_mode == other.grid_mode &&
+        same_bool_settings(*this, other, k_view_2d_bool_fields);
+}
+
+bool View3DSettings::operator==(const View3DSettings& other) const {
+    return scene_draw_distance_m == other.scene_draw_distance_m &&
+        scene_edit_component_size_percent == other.scene_edit_component_size_percent &&
+        scene_camera_speed_percent == other.scene_camera_speed_percent &&
+        scene_instance_warning_threshold == other.scene_instance_warning_threshold &&
+        scene_instance_critical_warning_threshold == other.scene_instance_critical_warning_threshold &&
+        same_bool_settings(*this, other, k_view_3d_bool_fields);
+}
+
 static bool write_user_settings(std::ostream& out, const UserSettings& settings) {
     out << "[General]\n";
     out << "language=" << language_to_string(settings.language) << "\n";
@@ -507,7 +517,16 @@ static bool write_user_settings(std::ostream& out, const UserSettings& settings)
     return static_cast<bool>(out);
 }
 
+static bool ensure_output_directory(const std::filesystem::path& path) {
+    const auto directory = path.parent_path();
+    if (directory.empty()) return true;
+    std::error_code error;
+    std::filesystem::create_directories(directory, error);
+    return !error;
+}
+
 bool save_user_settings(const UserSettings& settings) {
+    if (!ensure_output_directory(settings.path)) return false;
     std::ofstream out(settings.path, std::ios::binary | std::ios::trunc);
     if (!out) return false;
     const bool written = write_user_settings(out, settings);
@@ -691,7 +710,7 @@ static bool write_imgui_layout(std::ostream& out, const char* data, size_t size)
 bool save_imgui_layout(const std::filesystem::path& path) {
     size_t size = 0;
     const char* data = ImGui::SaveIniSettingsToMemory(&size);
-    if (!data || size == 0) return false;
+    if (!data || size == 0 || !ensure_output_directory(path)) return false;
 
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (!out) return false;
@@ -708,6 +727,7 @@ bool imgui_layout_save_pending() {
 bool ensure_history_file(const std::filesystem::path& path) {
     std::error_code ec;
     if (std::filesystem::exists(path, ec) && !ec) return true;
+    if (!ensure_output_directory(path)) return false;
     std::ofstream out(path, std::ios::binary);
     return static_cast<bool>(out);
 }
@@ -890,6 +910,7 @@ bool save_history_entries(const std::filesystem::path& path, const std::vector<R
 }
 
 bool save_history_state(const std::filesystem::path& path, const HistoryState& history) {
+    if (!ensure_output_directory(path)) return false;
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (!out) return false;
     const bool written = write_history_entries(out, history.recent_maps);
@@ -910,21 +931,8 @@ bool save_history_state(const std::filesystem::path& path, const HistoryState& h
 
 #ifndef NDEBUG
 bool debug_settings_write_failure_contract() {
-    class FailingBuffer : public std::streambuf {
-    public:
-        explicit FailingBuffer(bool fail_on_flush) : fail_on_flush_(fail_on_flush) {}
-    private:
-        bool fail_on_flush_;
-        std::streamsize xsputn(const char*, std::streamsize count) override {
-            return fail_on_flush_ ? count : 0;
-        }
-        int_type overflow(int_type value) override {
-            return fail_on_flush_ ? traits_type::not_eof(value) : traits_type::eof();
-        }
-        int sync() override { return -1; }
-    };
     for (bool fail_on_flush : {false, true}) {
-        FailingBuffer settings_buffer(fail_on_flush), history_buffer(fail_on_flush), layout_buffer(fail_on_flush);
+        HeadlessFailingOutputBuffer settings_buffer(fail_on_flush), history_buffer(fail_on_flush), layout_buffer(fail_on_flush);
         std::ostream settings_out(&settings_buffer), history_out(&history_buffer), layout_out(&layout_buffer);
         if (write_user_settings(settings_out, UserSettings{}) ||
             write_history_entries(history_out, {RecentMapEntry{"map.txt", {}}}) ||

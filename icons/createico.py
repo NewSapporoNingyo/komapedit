@@ -1,7 +1,10 @@
+from pathlib import Path
+
 from PIL import Image
 
-input_file = "komapedit_logo.png"
-output_file = "komapedit_logo.ico"
+icon_dir = Path(__file__).resolve().parent
+input_file = icon_dir / "komapedit_logo.png"
+output_file = icon_dir / "komapedit_logo.ico"
 
 sizes = [
     (16, 16),

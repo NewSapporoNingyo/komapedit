@@ -17,6 +17,7 @@
 #endif
 
 #include "kme.h"
+#include "../canvas2d/canvas2d_alignment.h"
 #include "app_settings.h"
 #include "debug_headless.h"
 #include "touch_input.h"
@@ -82,68 +83,34 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg
 
 namespace {
 
+constexpr char k_distance_jump_arrow[] = u8"→";
+
 std::string_view source_file_name(std::string_view source_path) noexcept {
     const size_t separator = source_path.find_last_of("\\/");
     return separator == std::string_view::npos ? source_path : source_path.substr(separator + 1);
 }
 
-bool ends_with_cpp(std::string_view text) noexcept {
-    constexpr std::string_view suffix = ".cpp";
-    return text.size() >= suffix.size() && text.substr(text.size() - suffix.size()) == suffix;
-}
-
 std::string format_console_log(std::string_view source_path, LogSeverity severity,
-                               std::string text) {
-    std::string_view source_name = source_file_name(source_path);
-    if (source_name.empty()) source_name = "unknown";
-
-    const size_t closing_bracket = text.find(']');
-    if (closing_bracket == std::string::npos) {
-        const char* severity_prefix = severity == LogSeverity::Warning ? "[WARN]"
-            : severity == LogSeverity::Error ? "[ERROR]" : "[INFO]";
-        std::string formatted(severity_prefix);
-        formatted.reserve(formatted.size() + source_name.size() + 2 + text.size());
-        formatted.append(source_name.data(), source_name.size());
-        formatted.append(": ");
-        formatted.append(text);
-        return formatted;
-    }
-
-    size_t payload_begin = closing_bracket + 1;
-    while (payload_begin < text.size() &&
-           (text[payload_begin] == ' ' || text[payload_begin] == '\t')) {
-        ++payload_begin;
-    }
-    const size_t colon = text.find(':', payload_begin);
-    const size_t whitespace = text.find_first_of(" \t\r\n", payload_begin);
-    if (colon != std::string::npos &&
-        (whitespace == std::string::npos || colon < whitespace) &&
-        ends_with_cpp(std::string_view(text).substr(payload_begin, colon - payload_begin))) {
-        payload_begin = colon + 1;
-        while (payload_begin < text.size() &&
-               (text[payload_begin] == ' ' || text[payload_begin] == '\t')) {
-            ++payload_begin;
-        }
-    }
-
-    std::string formatted;
-    formatted.reserve(closing_bracket + 1 + source_name.size() + 2 + text.size() - payload_begin);
-    formatted.append(text.data(), closing_bracket + 1);
-    formatted.append(source_name.data(), source_name.size());
-    formatted.append(": ");
-    formatted.append(text.data() + payload_begin, text.size() - payload_begin);
+                               std::string_view text) {
+    const std::string_view source_name = source_file_name(source_path);
+    const char* severity_prefix = severity == LogSeverity::Warning ? "[WARN]"
+        : severity == LogSeverity::Error ? "[ERROR]" : "[INFO]";
+    std::string formatted(severity_prefix);
+    formatted.reserve(formatted.size() + source_name.size() + 2 + text.size());
+    formatted.append(source_name);
+    formatted += ": ";
+    formatted.append(text);
     return formatted;
 }
 
 } // namespace
 
 void App::add_log_at(std::string_view source_path, std::string text) {
-    const LogSeverity severity = classify_log_severity(text);
-    add_log_at(source_path, severity, std::move(text));
+    add_log_at(source_path, LogSeverity::Info, std::move(text));
 }
 
 void App::add_log_at(std::string_view source_path, LogSeverity severity, std::string text) {
-    append_log(severity, format_console_log(source_path, severity, std::move(text)));
+    append_log(severity, format_console_log(source_path, severity, text));
 }
 
 void App::add_forwarded_log(std::string text) {
@@ -268,21 +235,8 @@ bool App::export_csv_to_directory(const std::filesystem::path& dir, std::string&
 
 #ifndef NDEBUG
 bool App::debug_csv_write_failure_contract() {
-    class FailingBuffer : public std::streambuf {
-    public:
-        explicit FailingBuffer(bool fail_on_flush) : fail_on_flush_(fail_on_flush) {}
-    private:
-        bool fail_on_flush_;
-        std::streamsize xsputn(const char*, std::streamsize count) override {
-            return fail_on_flush_ ? count : 0;
-        }
-        int_type overflow(int_type value) override {
-            return fail_on_flush_ ? traits_type::not_eof(value) : traits_type::eof();
-        }
-        int sync() override { return -1; }
-    };
     for (bool fail_on_flush : {false, true}) {
-        FailingBuffer buffer(fail_on_flush);
+        HeadlessFailingOutputBuffer buffer(fail_on_flush);
         std::ostream out(&buffer);
         if (write_csv_matrix(out, Matrix{{1.0}, 1, 1}, "distance")) return false;
     }
@@ -359,146 +313,25 @@ void App::setup_initial_dockspace(ImGuiID dockspace_id) {
     ImGui::DockBuilderFinish(dockspace_id);
 }
 
-WindowVisibilitySettings App::current_window_visibility() const {
-    WindowVisibilitySettings visibility;
-    visibility.show_othertracks_window = show_othertracks_window_;
-    visibility.show_station_list_window = show_station_list_window_;
-    visibility.show_structures_window = show_structures_window_;
-    visibility.show_structures_between_window = show_structures_between_window_;
-    visibility.show_structure_models_window = show_structure_models_window_;
-    visibility.show_other_trains_window = show_other_trains_window_;
-    visibility.show_sound_list_window = show_sound_list_window_;
-    visibility.show_sound_3d_list_window = show_sound_3d_list_window_;
-    visibility.show_repeaters_window = show_repeaters_window_;
-    visibility.show_signal_aspects_window = show_signal_aspects_window_;
-    visibility.show_signals_window = show_signals_window_;
-    visibility.show_sections_window = show_sections_window_;
-    visibility.show_variables_window = show_variables_window_;
-    visibility.show_creator_messages_window = show_creator_messages_window_;
-    visibility.show_beacons_window = show_beacons_window_;
-    visibility.show_irregularities_window = show_irregularities_window_;
-    visibility.show_map_sounds_window = show_map_sounds_window_;
-    visibility.show_map_sound_3d_window = show_map_sound_3d_window_;
-    visibility.show_rolling_noises_window = show_rolling_noises_window_;
-    visibility.show_flange_noises_window = show_flange_noises_window_;
-    visibility.show_joint_noises_window = show_joint_noises_window_;
-    visibility.show_backgrounds_window = show_backgrounds_window_;
-    visibility.show_adhesions_window = show_adhesions_window_;
-    visibility.show_cab_illuminance_window = show_cab_illuminance_window_;
-    visibility.show_fogs_window = show_fogs_window_;
-    visibility.show_legacy_fogs_window = show_legacy_fogs_window_;
-    visibility.show_lighting_window = show_lighting_window_;
-    visibility.show_draw_distances_window = show_draw_distances_window_;
-    visibility.show_speed_limits_window = show_speed_limits_window_;
-    visibility.show_file_structure_window = show_file_structure_window_;
-    visibility.show_console_window = show_console_window_;
-    visibility.show_plots_window = show_plots_window_;
-    visibility.show_model_preview_window = show_model_preview_window_;
-    visibility.show_scene_preview_window = show_scene_preview_window_;
-    return visibility;
+const WindowVisibilitySettings& App::current_window_visibility() const {
+    return window_visibility_;
 }
 
 void App::apply_window_visibility_settings(const WindowVisibilitySettings& visibility) {
-    show_othertracks_window_ = visibility.show_othertracks_window;
-    show_station_list_window_ = visibility.show_station_list_window;
-    show_structures_window_ = visibility.show_structures_window;
-    show_structures_between_window_ = visibility.show_structures_between_window;
-    show_structure_models_window_ = visibility.show_structure_models_window;
-    show_other_trains_window_ = visibility.show_other_trains_window;
-    show_sound_list_window_ = visibility.show_sound_list_window;
-    show_sound_3d_list_window_ = visibility.show_sound_3d_list_window;
-    show_repeaters_window_ = visibility.show_repeaters_window;
-    show_signal_aspects_window_ = visibility.show_signal_aspects_window;
-    show_signals_window_ = visibility.show_signals_window;
-    show_sections_window_ = visibility.show_sections_window;
-    show_variables_window_ = visibility.show_variables_window;
-    show_creator_messages_window_ = visibility.show_creator_messages_window;
-    show_beacons_window_ = visibility.show_beacons_window;
-    show_irregularities_window_ = visibility.show_irregularities_window;
-    show_map_sounds_window_ = visibility.show_map_sounds_window;
-    show_map_sound_3d_window_ = visibility.show_map_sound_3d_window;
-    show_rolling_noises_window_ = visibility.show_rolling_noises_window;
-    show_flange_noises_window_ = visibility.show_flange_noises_window;
-    show_joint_noises_window_ = visibility.show_joint_noises_window;
-    show_backgrounds_window_ = visibility.show_backgrounds_window;
-    show_adhesions_window_ = visibility.show_adhesions_window;
-    show_cab_illuminance_window_ = visibility.show_cab_illuminance_window;
-    show_fogs_window_ = visibility.show_fogs_window;
-    show_legacy_fogs_window_ = visibility.show_legacy_fogs_window;
-    show_lighting_window_ = visibility.show_lighting_window;
-    show_draw_distances_window_ = visibility.show_draw_distances_window;
-    show_speed_limits_window_ = visibility.show_speed_limits_window;
-    show_file_structure_window_ = visibility.show_file_structure_window;
-    show_console_window_ = visibility.show_console_window;
-    show_plots_window_ = visibility.show_plots_window;
-    show_model_preview_window_ = visibility.show_model_preview_window;
-    show_scene_preview_window_ = visibility.show_scene_preview_window;
+    window_visibility_ = visibility;
 }
 
 View2DSettings App::current_view_2d_settings() const {
-    View2DSettings view;
-    view.show_stations = show_stations_;
-    view.show_station_names = show_station_names_;
-    view.show_station_mileage = show_station_mileage_;
-    view.show_gradient_pos = show_gradient_pos_;
-    view.show_gradient_values = show_gradient_values_;
-    view.show_curve_values = show_curve_values_;
-    view.show_curve_gauge_markers = show_curve_gauge_markers_;
-    view.show_curve_center_markers = show_curve_center_markers_;
-    view.show_curve_function_markers = show_curve_function_markers_;
-    view.show_profile_other = show_profile_other_;
-    view.show_speedlimits = show_speedlimits_;
-    view.show_section_markers = show_section_markers_;
-    view.show_irregularity_markers = show_irregularity_markers_;
-    view.show_beacon_markers = show_beacon_markers_;
-    view.show_pretrain_markers = show_pretrain_markers_;
-    view.show_map_sound_markers = show_map_sound_markers_;
-    view.show_map_sound_3d_markers = show_map_sound_3d_markers_;
-    view.show_rolling_noise_markers = show_rolling_noise_markers_;
-    view.show_flange_noise_markers = show_flange_noise_markers_;
-    view.show_joint_noise_markers = show_joint_noise_markers_;
-    view.show_background_markers = show_background_markers_;
-    view.show_adhesion_markers = show_adhesion_markers_;
-    view.show_cab_illuminance_markers = show_cab_illuminance_markers_;
-    view.show_fog_markers = show_fog_markers_;
-    view.show_draw_distance_markers = show_draw_distance_markers_;
-    view.show_profile_graph = show_profile_graph_;
-    view.show_radius_graph = show_radius_graph_;
-    view.show_background_image = bg_show_;
-    view.mode = mode_ == Mode::Measure ? 1 : 0;
+    View2DSettings view = view_2d_;
+    const Mode navigation_mode = mode_ == Mode::Edit || mode_ == Mode::NewAtMileage
+        ? previous_navigation_mode_ : mode_;
+    view.mode = navigation_mode == Mode::Measure ? 1 : 0;
     view.grid_mode = grid_mode_ == GridMode::Movable ? 1 : (grid_mode_ == GridMode::None ? 2 : 0);
     return view;
 }
 
 void App::apply_view_2d_settings(const View2DSettings& settings) {
-    show_stations_ = settings.show_stations;
-    show_station_names_ = settings.show_station_names;
-    show_station_mileage_ = settings.show_station_mileage;
-    show_gradient_pos_ = settings.show_gradient_pos;
-    show_gradient_values_ = settings.show_gradient_values;
-    show_curve_values_ = settings.show_curve_values;
-    show_curve_gauge_markers_ = settings.show_curve_gauge_markers;
-    show_curve_center_markers_ = settings.show_curve_center_markers;
-    show_curve_function_markers_ = settings.show_curve_function_markers;
-    show_profile_other_ = settings.show_profile_other;
-    show_speedlimits_ = settings.show_speedlimits;
-    show_section_markers_ = settings.show_section_markers;
-    show_irregularity_markers_ = settings.show_irregularity_markers;
-    show_beacon_markers_ = settings.show_beacon_markers;
-    show_pretrain_markers_ = settings.show_pretrain_markers;
-    show_map_sound_markers_ = settings.show_map_sound_markers;
-    show_map_sound_3d_markers_ = settings.show_map_sound_3d_markers;
-    show_rolling_noise_markers_ = settings.show_rolling_noise_markers;
-    show_flange_noise_markers_ = settings.show_flange_noise_markers;
-    show_joint_noise_markers_ = settings.show_joint_noise_markers;
-    show_background_markers_ = settings.show_background_markers;
-    show_adhesion_markers_ = settings.show_adhesion_markers;
-    show_cab_illuminance_markers_ = settings.show_cab_illuminance_markers;
-    show_fog_markers_ = settings.show_fog_markers;
-    show_draw_distance_markers_ = settings.show_draw_distance_markers;
-    show_profile_graph_ = settings.show_profile_graph;
-    show_radius_graph_ = settings.show_radius_graph;
-    bg_show_ = settings.show_background_image;
+    view_2d_ = settings;
     mode_ = normalize_view_2d_mode(settings.mode) == 1 ? Mode::Measure : Mode::Pan;
     switch (normalize_grid_mode(settings.grid_mode)) {
         case 1:
@@ -513,50 +346,28 @@ void App::apply_view_2d_settings(const View2DSettings& settings) {
     }
 }
 
-View3DSettings App::current_view_3d_settings() const {
-    View3DSettings view;
-    view.show_scene_owntrack_markers = show_scene_owntrack_markers_;
-    view.show_scene_current_position_on_plan = show_scene_current_position_on_plan_;
-    view.scene_fog_enabled = scene_fog_enabled_;
-    view.scene_map_draw_distance_enabled = scene_map_draw_distance_enabled_;
-    view.scene_auto_load_on_map_open = scene_auto_load_on_map_open_;
-    view.scene_draw_distance_m = scene_draw_distance_m_;
-    view.scene_edit_component_size_percent = scene_edit_component_size_percent_;
-    view.scene_camera_speed_percent = scene_camera_speed_percent_;
-    view.scene_performance_warning_enabled = scene_performance_warning_enabled_;
-    view.scene_instance_warning_threshold = scene_instance_warning_threshold_;
-    view.scene_instance_critical_warning_threshold =
-        scene_instance_critical_warning_threshold_;
-    return view;
+const View3DSettings& App::current_view_3d_settings() const {
+    return view_3d_;
 }
 
 void App::apply_view_3d_settings(const View3DSettings& settings) {
-    show_scene_owntrack_markers_ = settings.show_scene_owntrack_markers;
-    show_scene_current_position_on_plan_ = settings.show_scene_current_position_on_plan;
-    scene_fog_enabled_ = settings.scene_fog_enabled;
-    scene_map_draw_distance_enabled_ = settings.scene_map_draw_distance_enabled;
-    scene_auto_load_on_map_open_ = settings.scene_auto_load_on_map_open;
-    scene_draw_distance_m_ = clamp_scene_draw_distance(settings.scene_draw_distance_m);
-    scene_edit_component_size_percent_ =
-        clamp_scene_edit_component_size_percent(settings.scene_edit_component_size_percent);
-    scene_camera_speed_percent_ = std::clamp(settings.scene_camera_speed_percent,
-                                              k_min_scene_camera_speed_percent,
-                                              k_max_scene_camera_speed_percent);
-    scene_performance_warning_enabled_ = settings.scene_performance_warning_enabled;
-    scene_instance_warning_threshold_ = settings.scene_instance_warning_threshold;
-    scene_instance_critical_warning_threshold_ =
-        settings.scene_instance_critical_warning_threshold;
+    view_3d_ = settings;
+    view_3d_.scene_draw_distance_m = clamp_scene_draw_distance(view_3d_.scene_draw_distance_m);
+    view_3d_.scene_edit_component_size_percent =
+        clamp_scene_edit_component_size_percent(view_3d_.scene_edit_component_size_percent);
+    view_3d_.scene_camera_speed_percent = std::clamp(view_3d_.scene_camera_speed_percent,
+        k_min_scene_camera_speed_percent, k_max_scene_camera_speed_percent);
     normalize_scene_instance_warning_thresholds(
-        scene_instance_warning_threshold_, scene_instance_critical_warning_threshold_);
-    apply_scene_draw_distance_to_canvas(scene_draw_distance_m_);
-    apply_scene_edit_component_size_to_canvas(scene_edit_component_size_percent_);
-    apply_scene_fog_effect_to_canvas(scene_fog_enabled_);
-    apply_scene_map_draw_distance_to_canvas(scene_map_draw_distance_enabled_);
-    apply_scene_camera_speed_to_canvas(scene_camera_speed_percent_);
+        view_3d_.scene_instance_warning_threshold, view_3d_.scene_instance_critical_warning_threshold);
+    apply_scene_draw_distance_to_canvas(view_3d_.scene_draw_distance_m);
+    apply_scene_edit_component_size_to_canvas(view_3d_.scene_edit_component_size_percent);
+    apply_scene_fog_effect_to_canvas(view_3d_.scene_fog_enabled);
+    apply_scene_map_draw_distance_to_canvas(view_3d_.scene_map_draw_distance_enabled);
+    apply_scene_camera_speed_to_canvas(view_3d_.scene_camera_speed_percent);
     apply_scene_performance_warning_to_canvas(
-        scene_performance_warning_enabled_,
-        scene_instance_warning_threshold_,
-        scene_instance_critical_warning_threshold_);
+        view_3d_.scene_performance_warning_enabled,
+        view_3d_.scene_instance_warning_threshold,
+        view_3d_.scene_instance_critical_warning_threshold);
 }
 
 void App::apply_scene_draw_distance_to_canvas(int distance_m) {
@@ -598,26 +409,26 @@ void App::apply_scene_performance_warning_to_canvas(bool enabled,
 }
 
 void App::sync_scene_settings_dialog_state_from_current() {
-    pending_scene_draw_distance_m_ = scene_draw_distance_m_;
-    scene_draw_distance_before_dialog_m_ = scene_draw_distance_m_;
-    pending_scene_edit_component_size_percent_ = scene_edit_component_size_percent_;
-    scene_edit_component_size_before_dialog_percent_ = scene_edit_component_size_percent_;
-    pending_scene_camera_speed_percent_ = scene_camera_speed_percent_;
-    scene_camera_speed_percent_before_dialog_ = scene_camera_speed_percent_;
-    pending_scene_fog_enabled_ = scene_fog_enabled_;
-    scene_fog_enabled_before_dialog_ = scene_fog_enabled_;
-    pending_scene_map_draw_distance_enabled_ = scene_map_draw_distance_enabled_;
-    scene_map_draw_distance_enabled_before_dialog_ = scene_map_draw_distance_enabled_;
-    pending_scene_auto_load_on_map_open_ = scene_auto_load_on_map_open_;
-    scene_auto_load_on_map_open_before_dialog_ = scene_auto_load_on_map_open_;
-    pending_scene_performance_warning_enabled_ = scene_performance_warning_enabled_;
-    scene_performance_warning_enabled_before_dialog_ = scene_performance_warning_enabled_;
-    pending_scene_instance_warning_threshold_ = scene_instance_warning_threshold_;
-    scene_instance_warning_threshold_before_dialog_ = scene_instance_warning_threshold_;
+    pending_scene_draw_distance_m_ = view_3d_.scene_draw_distance_m;
+    scene_draw_distance_before_dialog_m_ = view_3d_.scene_draw_distance_m;
+    pending_scene_edit_component_size_percent_ = view_3d_.scene_edit_component_size_percent;
+    scene_edit_component_size_before_dialog_percent_ = view_3d_.scene_edit_component_size_percent;
+    pending_scene_camera_speed_percent_ = view_3d_.scene_camera_speed_percent;
+    scene_camera_speed_percent_before_dialog_ = view_3d_.scene_camera_speed_percent;
+    pending_scene_fog_enabled_ = view_3d_.scene_fog_enabled;
+    scene_fog_enabled_before_dialog_ = view_3d_.scene_fog_enabled;
+    pending_scene_map_draw_distance_enabled_ = view_3d_.scene_map_draw_distance_enabled;
+    scene_map_draw_distance_enabled_before_dialog_ = view_3d_.scene_map_draw_distance_enabled;
+    pending_scene_auto_load_on_map_open_ = view_3d_.scene_auto_load_on_map_open;
+    scene_auto_load_on_map_open_before_dialog_ = view_3d_.scene_auto_load_on_map_open;
+    pending_scene_performance_warning_enabled_ = view_3d_.scene_performance_warning_enabled;
+    scene_performance_warning_enabled_before_dialog_ = view_3d_.scene_performance_warning_enabled;
+    pending_scene_instance_warning_threshold_ = view_3d_.scene_instance_warning_threshold;
+    scene_instance_warning_threshold_before_dialog_ = view_3d_.scene_instance_warning_threshold;
     pending_scene_instance_critical_warning_threshold_ =
-        scene_instance_critical_warning_threshold_;
+        view_3d_.scene_instance_critical_warning_threshold;
     scene_instance_critical_warning_threshold_before_dialog_ =
-        scene_instance_critical_warning_threshold_;
+        view_3d_.scene_instance_critical_warning_threshold;
 }
 
 bool App::scene_settings_preview_differs_from_dialog_baseline() const {
@@ -653,23 +464,31 @@ void App::restore_scene_settings_preview() {
         scene_instance_warning_threshold_before_dialog_;
     pending_scene_instance_critical_warning_threshold_ =
         scene_instance_critical_warning_threshold_before_dialog_;
-    apply_scene_draw_distance_to_canvas(scene_draw_distance_m_);
-    apply_scene_edit_component_size_to_canvas(scene_edit_component_size_percent_);
-    apply_scene_camera_speed_to_canvas(scene_camera_speed_percent_);
-    apply_scene_fog_effect_to_canvas(scene_fog_enabled_);
-    apply_scene_map_draw_distance_to_canvas(scene_map_draw_distance_enabled_);
+    apply_scene_draw_distance_to_canvas(view_3d_.scene_draw_distance_m);
+    apply_scene_edit_component_size_to_canvas(view_3d_.scene_edit_component_size_percent);
+    apply_scene_camera_speed_to_canvas(view_3d_.scene_camera_speed_percent);
+    apply_scene_fog_effect_to_canvas(view_3d_.scene_fog_enabled);
+    apply_scene_map_draw_distance_to_canvas(view_3d_.scene_map_draw_distance_enabled);
     apply_scene_performance_warning_to_canvas(
-        scene_performance_warning_enabled_,
-        scene_instance_warning_threshold_,
-        scene_instance_critical_warning_threshold_);
+        view_3d_.scene_performance_warning_enabled,
+        view_3d_.scene_instance_warning_threshold,
+        view_3d_.scene_instance_critical_warning_threshold);
 }
 
-bool App::persist_user_settings() {
+void App::capture_runtime_settings() {
     settings_.window_visibility = current_window_visibility();
     settings_.view_2d = current_view_2d_settings();
     settings_.view_3d = current_view_3d_settings();
+}
+
+bool App::persist_user_settings() {
+    capture_runtime_settings();
+    return write_runtime_settings();
+}
+
+bool App::write_runtime_settings() {
     if (!save_user_settings(settings_)) {
-        if (!settings_save_pending_) KME_ADD_LOG(LogSeverity::Warning, "[WARN]Failed to save settings; retrying.");
+        if (!settings_save_pending_) KME_ADD_LOG(LogSeverity::Warning, "Failed to save settings; retrying.");
         settings_save_pending_ = true;
         settings_save_retry_at_ = std::chrono::steady_clock::now() + std::chrono::seconds(1);
         return false;
@@ -683,10 +502,13 @@ bool App::persist_user_settings() {
 
 std::uint32_t App::idle_wait_timeout_ms() const {
     const bool layout_pending = ImGui::GetCurrentContext() && ImGui::GetIO().WantSaveIniSettings;
-    if (!settings_save_pending_ && !layout_pending) return INFINITE;
-    auto deadline = settings_save_pending_ ? settings_save_retry_at_ : imgui_layout_save_retry_at_;
+    const bool hot_edit_pending = hot_edit_submit_ && !hot_edit_input_active_ && !hot_edit_gesture_active_;
+    if (!settings_save_pending_ && !layout_pending && !hot_edit_pending) return INFINITE;
+    auto deadline = std::chrono::steady_clock::time_point::max();
+    if (settings_save_pending_) deadline = settings_save_retry_at_;
     if (layout_pending) deadline = std::min(deadline, imgui_layout_save_retry_at_);
-    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+    if (hot_edit_pending) deadline = std::min(deadline, hot_edit_due_);
+    const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(
         deadline - std::chrono::steady_clock::now()).count();
     return static_cast<std::uint32_t>(std::clamp<std::chrono::milliseconds::rep>(remaining, 0, 1000));
 }
@@ -711,12 +533,13 @@ void App::service_pending_persistence(const std::filesystem::path& layout_path) 
 }
 
 void App::save_runtime_settings_if_changed() {
-    const bool changed = current_window_visibility() != last_saved_window_visibility_ ||
-        current_view_2d_settings() != last_saved_view_2d_settings_ ||
-        current_view_3d_settings() != last_saved_view_3d_settings_;
+    capture_runtime_settings();
+    const bool changed = settings_.window_visibility != last_saved_window_visibility_ ||
+        settings_.view_2d != last_saved_view_2d_settings_ ||
+        settings_.view_3d != last_saved_view_3d_settings_;
     if ((changed || settings_save_pending_) &&
         (!settings_save_pending_ || std::chrono::steady_clock::now() >= settings_save_retry_at_)) {
-        persist_user_settings();
+        write_runtime_settings();
     }
 }
 
@@ -763,6 +586,7 @@ void App::render_menu() {
             reload_current_map_and_model_preview();
         }
         if (ImGui::MenuItem(tr("menu.export_csv").c_str(), nullptr, false, has_model_)) export_csv();
+        render_canvas_image_menu();
         if (ImGui::MenuItem(tr("menu.exit").c_str(), nullptr, false,
                             !operation_pending)) {
             request_exit();
@@ -810,44 +634,44 @@ void App::render_menu() {
     if (ImGui::BeginMenu(tr("menu.map_info").c_str())) {
         struct MapInfoMenuEntry {
             const char* label_key;
-            bool App::*window_visible;
+            bool WindowVisibilitySettings::*window_visible;
         };
         static constexpr std::array<MapInfoMenuEntry, 35> k_map_info_menu_entries = {{
             {"aux.station", nullptr},
-            {"menu.map_info.station", &App::show_station_list_window_},
+            {"menu.map_info.station", &WindowVisibilitySettings::show_station_list_window},
             {"aux.scenery", nullptr},
-            {"menu.map_info.structures", &App::show_structures_window_},
-            {"menu.map_info.structures_put_between", &App::show_structures_between_window_},
-            {"menu.map_info.structure_models", &App::show_structure_models_window_},
-            {"menu.map_info.repeaters", &App::show_repeaters_window_},
-            {"menu.map_info.other_trains", &App::show_other_trains_window_},
+            {"menu.map_info.structures", &WindowVisibilitySettings::show_structures_window},
+            {"menu.map_info.structures_put_between", &WindowVisibilitySettings::show_structures_between_window},
+            {"menu.map_info.structure_models", &WindowVisibilitySettings::show_structure_models_window},
+            {"menu.map_info.repeaters", &WindowVisibilitySettings::show_repeaters_window},
+            {"menu.map_info.other_trains", &WindowVisibilitySettings::show_other_trains_window},
             {"aux.track_geometry", nullptr},
-            {"menu.map_info.othertracks", &App::show_othertracks_window_},
-            {"menu.map_info.irregularities", &App::show_irregularities_window_},
-            {"menu.map_info.adhesions", &App::show_adhesions_window_},
+            {"menu.map_info.othertracks", &WindowVisibilitySettings::show_othertracks_window},
+            {"menu.map_info.irregularities", &WindowVisibilitySettings::show_irregularities_window},
+            {"menu.map_info.adhesions", &WindowVisibilitySettings::show_adhesions_window},
             {"aux.signal", nullptr},
-            {"menu.map_info.signal_aspects", &App::show_signal_aspects_window_},
-            {"menu.map_info.signals", &App::show_signals_window_},
-            {"menu.map_info.sections", &App::show_sections_window_},
-            {"menu.map_info.beacons", &App::show_beacons_window_},
-            {"menu.map_info.speed_limits", &App::show_speed_limits_window_},
+            {"menu.map_info.signal_aspects", &WindowVisibilitySettings::show_signal_aspects_window},
+            {"menu.map_info.signals", &WindowVisibilitySettings::show_signals_window},
+            {"menu.map_info.sections", &WindowVisibilitySettings::show_sections_window},
+            {"menu.map_info.beacons", &WindowVisibilitySettings::show_beacons_window},
+            {"menu.map_info.speed_limits", &WindowVisibilitySettings::show_speed_limits_window},
             {"aux.sound", nullptr},
-            {"menu.map_info.sound_files", &App::show_sound_list_window_},
-            {"menu.map_info.sound_3d_files", &App::show_sound_3d_list_window_},
-            {"menu.map_info.map_sounds", &App::show_map_sounds_window_},
-            {"menu.map_info.map_sound_3d", &App::show_map_sound_3d_window_},
-            {"menu.map_info.rolling_noises", &App::show_rolling_noises_window_},
-            {"menu.map_info.flange_noises", &App::show_flange_noises_window_},
-            {"menu.map_info.joint_noises", &App::show_joint_noises_window_},
+            {"menu.map_info.sound_files", &WindowVisibilitySettings::show_sound_list_window},
+            {"menu.map_info.sound_3d_files", &WindowVisibilitySettings::show_sound_3d_list_window},
+            {"menu.map_info.map_sounds", &WindowVisibilitySettings::show_map_sounds_window},
+            {"menu.map_info.map_sound_3d", &WindowVisibilitySettings::show_map_sound_3d_window},
+            {"menu.map_info.rolling_noises", &WindowVisibilitySettings::show_rolling_noises_window},
+            {"menu.map_info.flange_noises", &WindowVisibilitySettings::show_flange_noises_window},
+            {"menu.map_info.joint_noises", &WindowVisibilitySettings::show_joint_noises_window},
             {"aux.effects", nullptr},
-            {"menu.map_info.backgrounds", &App::show_backgrounds_window_},
-            {"menu.map_info.cab_illuminance", &App::show_cab_illuminance_window_},
-            {"menu.map_info.fogs", &App::show_fogs_window_},
-            {"menu.map_info.legacy_fogs", &App::show_legacy_fogs_window_},
-            {"menu.map_info.lighting", &App::show_lighting_window_},
-            {"menu.map_info.draw_distances", &App::show_draw_distances_window_},
+            {"menu.map_info.backgrounds", &WindowVisibilitySettings::show_backgrounds_window},
+            {"menu.map_info.cab_illuminance", &WindowVisibilitySettings::show_cab_illuminance_window},
+            {"menu.map_info.fogs", &WindowVisibilitySettings::show_fogs_window},
+            {"menu.map_info.legacy_fogs", &WindowVisibilitySettings::show_legacy_fogs_window},
+            {"menu.map_info.lighting", &WindowVisibilitySettings::show_lighting_window},
+            {"menu.map_info.draw_distances", &WindowVisibilitySettings::show_draw_distances_window},
             {"aux.other", nullptr},
-            {"menu.map_info.variables", &App::show_variables_window_},
+            {"menu.map_info.variables", &WindowVisibilitySettings::show_variables_window},
         }};
         bool has_category = false;
         for (const MapInfoMenuEntry& entry : k_map_info_menu_entries) {
@@ -865,62 +689,62 @@ void App::render_menu() {
                     focus_scenario_file_next_ = true;
                 }
             }
-            bool& window_visible = this->*entry.window_visible;
+            bool& window_visible = window_visibility_.*entry.window_visible;
             ImGui::MenuItem(tr(entry.label_key).c_str(), nullptr, &window_visible);
         }
         ImGui::EndMenu();
     }
     auto render_aux_info_menu_items = [&]() {
         ImGui::MenuItem(tr("aux.station").c_str(), nullptr, false, false);
-        ImGui::MenuItem(tr("chk.station_pos").c_str(), nullptr, &show_stations_);
-        ImGui::MenuItem(tr("chk.station_name").c_str(), nullptr, &show_station_names_);
-        ImGui::MenuItem(tr("chk.station_mileage").c_str(), nullptr, &show_station_mileage_);
+        ImGui::MenuItem(tr("chk.station_pos").c_str(), nullptr, &view_2d_.show_stations);
+        ImGui::MenuItem(tr("chk.station_name").c_str(), nullptr, &view_2d_.show_station_names);
+        ImGui::MenuItem(tr("chk.station_mileage").c_str(), nullptr, &view_2d_.show_station_mileage);
         ImGui::Separator();
         ImGui::MenuItem(tr("aux.track_geometry").c_str(), nullptr, false, false);
-        ImGui::MenuItem(tr("chk.gradient_pos").c_str(), nullptr, &show_gradient_pos_);
-        ImGui::MenuItem(tr("chk.gradient_val").c_str(), nullptr, &show_gradient_values_);
-        ImGui::MenuItem(tr("chk.curve_val").c_str(), nullptr, &show_curve_values_);
+        ImGui::MenuItem(tr("chk.gradient_pos").c_str(), nullptr, &view_2d_.show_gradient_pos);
+        ImGui::MenuItem(tr("chk.gradient_val").c_str(), nullptr, &view_2d_.show_gradient_values);
+        ImGui::MenuItem(tr("chk.curve_val").c_str(), nullptr, &view_2d_.show_curve_values);
         ImGui::MenuItem(tr("chk.curve_gauge_markers").c_str(), nullptr,
-                        &show_curve_gauge_markers_);
+                        &view_2d_.show_curve_gauge_markers);
         ImGui::MenuItem(tr("chk.curve_center_markers").c_str(), nullptr,
-                        &show_curve_center_markers_);
+                        &view_2d_.show_curve_center_markers);
         ImGui::MenuItem(tr("chk.curve_function_markers").c_str(), nullptr,
-                        &show_curve_function_markers_);
-        ImGui::MenuItem(tr("chk.irregularity_markers").c_str(), nullptr, &show_irregularity_markers_);
-        ImGui::MenuItem(tr("chk.adhesion_markers").c_str(), nullptr, &show_adhesion_markers_);
+                        &view_2d_.show_curve_function_markers);
+        ImGui::MenuItem(tr("chk.irregularity_markers").c_str(), nullptr, &view_2d_.show_irregularity_markers);
+        ImGui::MenuItem(tr("chk.adhesion_markers").c_str(), nullptr, &view_2d_.show_adhesion_markers);
         ImGui::Separator();
         ImGui::MenuItem(tr("aux.signal").c_str(), nullptr, false, false);
-        ImGui::MenuItem(tr("chk.speedlimit").c_str(), nullptr, &show_speedlimits_);
+        ImGui::MenuItem(tr("chk.speedlimit").c_str(), nullptr, &view_2d_.show_speedlimits);
         ImGui::MenuItem(tr("chk.section_markers").c_str(), nullptr,
-                        &show_section_markers_);
-        ImGui::MenuItem(tr("chk.beacon_markers").c_str(), nullptr, &show_beacon_markers_);
-        ImGui::MenuItem(tr("chk.pretrain_markers").c_str(), nullptr, &show_pretrain_markers_);
+                        &view_2d_.show_section_markers);
+        ImGui::MenuItem(tr("chk.beacon_markers").c_str(), nullptr, &view_2d_.show_beacon_markers);
+        ImGui::MenuItem(tr("chk.pretrain_markers").c_str(), nullptr, &view_2d_.show_pretrain_markers);
         ImGui::Separator();
         ImGui::MenuItem(tr("aux.sound").c_str(), nullptr, false, false);
-        ImGui::MenuItem(tr("chk.map_sound_markers").c_str(), nullptr, &show_map_sound_markers_);
-        ImGui::MenuItem(tr("chk.map_sound_3d_markers").c_str(), nullptr, &show_map_sound_3d_markers_);
-        ImGui::MenuItem(tr("chk.rolling_noise_markers").c_str(), nullptr, &show_rolling_noise_markers_);
-        ImGui::MenuItem(tr("chk.flange_noise_markers").c_str(), nullptr, &show_flange_noise_markers_);
-        ImGui::MenuItem(tr("chk.joint_noise_markers").c_str(), nullptr, &show_joint_noise_markers_);
+        ImGui::MenuItem(tr("chk.map_sound_markers").c_str(), nullptr, &view_2d_.show_map_sound_markers);
+        ImGui::MenuItem(tr("chk.map_sound_3d_markers").c_str(), nullptr, &view_2d_.show_map_sound_3d_markers);
+        ImGui::MenuItem(tr("chk.rolling_noise_markers").c_str(), nullptr, &view_2d_.show_rolling_noise_markers);
+        ImGui::MenuItem(tr("chk.flange_noise_markers").c_str(), nullptr, &view_2d_.show_flange_noise_markers);
+        ImGui::MenuItem(tr("chk.joint_noise_markers").c_str(), nullptr, &view_2d_.show_joint_noise_markers);
         ImGui::Separator();
         ImGui::MenuItem(tr("aux.effects").c_str(), nullptr, false, false);
-        ImGui::MenuItem(tr("chk.background_markers").c_str(), nullptr, &show_background_markers_);
-        ImGui::MenuItem(tr("chk.cab_illuminance_markers").c_str(), nullptr, &show_cab_illuminance_markers_);
-        ImGui::MenuItem(tr("chk.fog_markers").c_str(), nullptr, &show_fog_markers_);
-        ImGui::MenuItem(tr("chk.draw_distance_markers").c_str(), nullptr, &show_draw_distance_markers_);
+        ImGui::MenuItem(tr("chk.background_markers").c_str(), nullptr, &view_2d_.show_background_markers);
+        ImGui::MenuItem(tr("chk.cab_illuminance_markers").c_str(), nullptr, &view_2d_.show_cab_illuminance_markers);
+        ImGui::MenuItem(tr("chk.fog_markers").c_str(), nullptr, &view_2d_.show_fog_markers);
+        ImGui::MenuItem(tr("chk.draw_distance_markers").c_str(), nullptr, &view_2d_.show_draw_distance_markers);
         ImGui::Separator();
         ImGui::MenuItem(tr("aux.scene_3d").c_str(), nullptr, false, false);
-        if (ImGui::MenuItem(tr("chk.scene_owntrack_markers").c_str(), nullptr, &show_scene_owntrack_markers_)) {
+        if (ImGui::MenuItem(tr("chk.scene_owntrack_markers").c_str(), nullptr, &view_3d_.show_scene_owntrack_markers)) {
             sync_scene_preview_track_visibility();
         }
         ImGui::MenuItem(tr("chk.scene_current_position_on_plan").c_str(), nullptr,
-                        &show_scene_current_position_on_plan_, scene_preview_started_);
+                        &view_3d_.show_scene_current_position_on_plan, scene_preview_started_);
         ImGui::Separator();
         ImGui::MenuItem(tr("aux.other").c_str(), nullptr, false, false);
         ImGui::MenuItem(tr("frame.creator_messages").c_str(), nullptr,
-                        &show_creator_messages_window_);
+                        &window_visibility_.show_creator_messages_window);
         if (ImGui::MenuItem(tr("frame.file_structure_diagram").c_str(), nullptr,
-                            &show_file_structure_window_) && show_file_structure_window_) {
+                            &window_visibility_.show_file_structure_window) && window_visibility_.show_file_structure_window) {
             focus_file_structure_next_ = true;
         }
         const bool can_preview_root = has_model_ && !model_.file_structure.empty() &&
@@ -930,37 +754,39 @@ void App::render_menu() {
             open_text_preview(model_.file_structure.front().absolute_path, true);
         }
         ImGui::EndDisabled();
-        ImGui::MenuItem(tr("chk.console_window").c_str(), nullptr, &show_console_window_);
+        ImGui::MenuItem(tr("chk.console_window").c_str(), nullptr, &window_visibility_.show_console_window);
     };
 
     if (ImGui::BeginMenu(tr("menu.view_2d").c_str())) {
-        if (ImGui::MenuItem(tr("chk.view_2d_window").c_str(), nullptr, &show_plots_window_) && show_plots_window_) {
+        if (ImGui::MenuItem(tr("chk.view_2d_window").c_str(), nullptr, &window_visibility_.show_plots_window) && window_visibility_.show_plots_window) {
             focus_plots_next_ = true;
         }
         ImGui::Separator();
         ImGui::MenuItem(tr("frame.chart_visibility").c_str(), nullptr, false, false);
-        if (ImGui::MenuItem(tr("chk.gradient_graph").c_str(), nullptr, &show_profile_graph_) && show_profile_graph_) reset_profile_axes_next_ = true;
-        if (ImGui::MenuItem(tr("chk.curve_graph").c_str(), nullptr, &show_radius_graph_) && show_radius_graph_) reset_radius_axes_next_ = true;
-        ImGui::MenuItem(tr("chk.gradient_pos").c_str(), nullptr, &show_gradient_pos_);
-        ImGui::MenuItem(tr("chk.gradient_val").c_str(), nullptr, &show_gradient_values_);
-        ImGui::MenuItem(tr("chk.prof_othert").c_str(), nullptr, &show_profile_other_);
+        if (ImGui::MenuItem(tr("chk.gradient_graph").c_str(), nullptr, &view_2d_.show_profile_graph) && view_2d_.show_profile_graph) reset_profile_axes_next_ = true;
+        if (ImGui::MenuItem(tr("chk.curve_graph").c_str(), nullptr, &view_2d_.show_radius_graph) && view_2d_.show_radius_graph) reset_radius_axes_next_ = true;
+        ImGui::MenuItem(tr("chk.gradient_pos").c_str(), nullptr, &view_2d_.show_gradient_pos);
+        ImGui::MenuItem(tr("chk.gradient_val").c_str(), nullptr, &view_2d_.show_gradient_values);
+        ImGui::MenuItem(tr("chk.prof_othert").c_str(), nullptr, &view_2d_.show_profile_other);
         ImGui::Separator();
         ImGui::MenuItem(tr("frame.bgimage").c_str(), nullptr, false, false);
         if (ImGui::MenuItem(tr("button.import_bg").c_str())) {
             std::string p = open_image_dialog();
             if (!p.empty() && load_background_image(p)) {
-                bg_show_ = true;
+                view_2d_.show_background_image = true;
                 sync_pending_background_values();
                 save_current_background_to_history();
             }
         }
-        ImGui::MenuItem(tr("chk.bgimg_show").c_str(), nullptr, &bg_show_);
+        ImGui::MenuItem(tr("chk.bgimg_show").c_str(), nullptr, &view_2d_.show_background_image);
         if (ImGui::MenuItem(tr("button.adjust_bg").c_str())) {
-            sync_pending_background_values();
-            popups_.background_adjust = true;
+            if (!show_background_adjust_) sync_pending_background_values();
+            show_background_adjust_ = true;
+            focus_background_adjust_next_ = true;
         }
         if (ImGui::MenuItem(tr("button.align_to_station").c_str(), nullptr, false,
                             has_model_ && model_.stations.size() >= 2 && !bg_image_.path.empty())) {
+            cancel_background_drag();
             align_pick1_.reset();
             align_pick2_.reset();
             pick_slot_ = 0;
@@ -969,9 +795,9 @@ void App::render_menu() {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu(tr("menu.view_3d").c_str())) {
-        ImGui::MenuItem(tr("menu.structure_model_preview").c_str(), nullptr, &show_model_preview_window_);
-        if (ImGui::MenuItem(tr("menu.scene_preview").c_str(), nullptr, &show_scene_preview_window_) &&
-            show_scene_preview_window_) {
+        ImGui::MenuItem(tr("menu.structure_model_preview").c_str(), nullptr, &window_visibility_.show_model_preview_window);
+        if (ImGui::MenuItem(tr("menu.scene_preview").c_str(), nullptr, &window_visibility_.show_scene_preview_window) &&
+            window_visibility_.show_scene_preview_window) {
             focus_scene_preview_next_ = true;
         }
         ImGui::EndMenu();
@@ -995,6 +821,7 @@ void App::render_menu() {
         }
         if (ImGui::MenuItem("English", nullptr, lang_ == Language::En)) set_language(Language::En);
         if (ImGui::MenuItem("日本語", nullptr, lang_ == Language::Ja)) set_language(Language::Ja);
+        if (ImGui::MenuItem("한국어", nullptr, lang_ == Language::Ko)) set_language(Language::Ko);
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu(tr("menu.help").c_str())) {
@@ -1019,7 +846,8 @@ void App::render_toolbar() {
     const ImVec4 toolbar_bg = main_bar_background_color();
     const bool operation_pending = edit_ui_operation_pending();
 
-    const float button_height = ImGui::GetFrameHeight();
+    const auto icon_size = toolbar_icons::size_for_dpi(ImGui::GetMainViewport()->DpiScale);
+    const float button_height = toolbar_icons::button_size(icon_size).y;
     const float toolbar_padding_y = button_height * 0.25f;
     const float toolbar_height = button_height + toolbar_padding_y * 2.0f;
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings;
@@ -1034,7 +862,7 @@ void App::render_toolbar() {
         };
 
         ImGui::BeginDisabled(operation_pending);
-        if (ImGui::Button(tr("button.open").c_str())) {
+        if (toolbar_icons_.button(toolbar_icons::Icon::Open, tr("button.open").c_str())) {
             std::string p = open_map_dialog();
             if (!p.empty()) open_document(p, true);
         }
@@ -1046,14 +874,18 @@ void App::render_toolbar() {
              (has_model_ && !file_path_.empty()) ||
              (model_preview_canvas_ && model_preview_canvas_->has_model()));
         ImGui::BeginDisabled(!can_reload);
-        if (ImGui::Button(tr("button.reload").c_str())) reload_current_map_and_model_preview();
+        if (toolbar_icons_.button(toolbar_icons::Icon::Reload, tr("button.reload").c_str())) {
+            reload_current_map_and_model_preview();
+        }
         ImGui::EndDisabled();
 
         ImGui::SameLine();
         const bool can_reload_geometry = !operation_pending && !load_state_.running &&
             ((!scenario_source_path_.empty()) || (has_model_ && !file_path_.empty()));
         ImGui::BeginDisabled(!can_reload_geometry);
-        if (ImGui::Button(tr("button.reload_geometry").c_str())) reload_current_map_geometry();
+        if (toolbar_icons_.button(toolbar_icons::Icon::ReloadGeometry, tr("button.reload_geometry").c_str())) {
+            reload_current_map_geometry();
+        }
         ImGui::EndDisabled();
 
         render_section_separator();
@@ -1066,7 +898,8 @@ void App::render_toolbar() {
 
         ImGui::SameLine();
         ImGui::BeginDisabled(operation_pending || !edit_actions_available());
-        if (ImGui::Button(tr("button.add_map_element").c_str())) {
+        if (toolbar_icons_.button(toolbar_icons::Icon::AddMapElement, tr("button.add_map_element").c_str(),
+                                  false, toolbar_icons::ButtonWidth::Double)) {
             open_new_element_wizard();
         }
         ImGui::EndDisabled();
@@ -1074,18 +907,33 @@ void App::render_toolbar() {
         ImGui::SameLine();
         ImGui::BeginDisabled(operation_pending ||
                              !(edit_actions_available() || scenario_edit_actions_available()) ||
-                             !(has_pending_edits() || has_scenario_unsaved_changes()) ||
-                             has_unapplied_editable_list_drafts());
-        if (ImGui::Button(tr("button.save").c_str())) {
+                             !(has_unsaved_edit_state() || hot_edit_input_active_));
+        if (toolbar_icons_.button(toolbar_icons::Icon::Save, tr("button.save").c_str())) {
             request_edit_ui_operation(PendingEditUiOperation::Save);
+        }
+        ImGui::EndDisabled();
+
+        ImGui::SameLine();
+        ImGui::BeginDisabled(operation_pending || !edit_actions_available() ||
+            (!map_edit_history_cursor_ && !map_edit_queue_busy()));
+        if (toolbar_icons_.button(toolbar_icons::Icon::Undo, tr("button.undo").c_str())) {
+            request_edit_ui_operation(PendingEditUiOperation::Undo);
+        }
+        ImGui::EndDisabled();
+
+        ImGui::SameLine();
+        ImGui::BeginDisabled(operation_pending || !edit_actions_available() ||
+            map_edit_history_cursor_ == map_edit_history_.size());
+        if (toolbar_icons_.button(toolbar_icons::Icon::Redo, tr("button.redo").c_str())) {
+            request_edit_ui_operation(PendingEditUiOperation::Redo);
         }
         ImGui::EndDisabled();
 
         ImGui::SameLine();
         ImGui::BeginDisabled(operation_pending ||
                              !(edit_actions_available() || scenario_edit_actions_available()) ||
-                             !has_unsaved_edit_state());
-        if (ImGui::Button(tr("button.revert").c_str())) {
+                             (!has_unsaved_edit_state() && map_edit_history_.empty()));
+        if (toolbar_icons_.button(toolbar_icons::Icon::Revert, tr("button.revert_all").c_str())) {
             popups_.revert_all_edits_confirm = true;
         }
         ImGui::EndDisabled();
@@ -1137,12 +985,12 @@ void App::render_status_bar() {
         const bool count_region_hovered = ImGui::IsItemHovered();
         const bool open_diagnostics = ImGui::IsItemClicked();
 
-        const ImVec4 count_background = darkened_theme_color(theme_color_);
+        const ImU32 count_background = ImGui::GetColorU32(darkened_theme_color(theme_color_));
         ImDrawList* draw_list = ImGui::GetWindowDrawList();
         draw_list->AddRectFilled(count_region_min,
                                  ImVec2(count_region_min.x + count_region_size.x,
                                         count_region_min.y + count_region_size.y),
-                                 ImGui::GetColorU32(count_background));
+                                 count_background);
         const float text_y = count_region_min.y +
                              (status_bar_height - error_text_size.y) * 0.5f;
         const float error_text_x = count_region_min.x + horizontal_padding;
@@ -1156,8 +1004,37 @@ void App::render_status_bar() {
         if (count_region_hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         if (open_diagnostics) ImGui::OpenPopup("##StatusDiagnosticsPopup");
 
+        constexpr std::array<char, 3> edit_symbols{'+', '-', 'M'};
+        const std::array<size_t, 3> edit_counts{
+            pending_edit_counts_.added, pending_edit_counts_.deleted, pending_edit_counts_.modified};
+        std::array<std::array<char, 32>, 3> edit_count_text{};
+        std::array<float, 3> edit_count_text_width{};
+        float edit_count_width = horizontal_padding * 2.0f + count_spacing * 2.0f;
+        for (size_t i = 0; i < edit_counts.size(); ++i) {
+            auto& label = edit_count_text[i];
+            std::snprintf(label.data(), label.size(), "%c %zu", edit_symbols[i], edit_counts[i]);
+            edit_count_text_width[i] = ImGui::CalcTextSize(label.data()).x;
+            edit_count_width += edit_count_text_width[i];
+        }
+        const ImVec2 edit_count_max(ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                                    count_region_min.y + status_bar_height);
+        const ImVec2 edit_count_min(edit_count_max.x - edit_count_width, count_region_min.y);
+        draw_list->AddRectFilled(edit_count_min, edit_count_max, count_background);
+        float edit_count_x = edit_count_min.x + horizontal_padding;
+        const ImU32 edit_count_color = ImGui::GetColorU32(ImGuiCol_Text);
+        for (size_t i = 0; i < edit_count_text.size(); ++i) {
+            draw_list->AddText(ImVec2(edit_count_x, text_y), edit_count_color, edit_count_text[i].data());
+            edit_count_x += edit_count_text_width[i] + count_spacing;
+        }
+        if (ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(edit_count_min, edit_count_max)) {
+            ImGui::SetTooltip("%s", tr("status.edit.pending_counts").c_str());
+        }
+
         ImGui::SameLine(0.0f, horizontal_padding);
         ImGui::SetCursorPosY((status_bar_height - status_font_size) * 0.5f);
+        const ImVec2 status_text_min = ImGui::GetCursorScreenPos();
+        const float status_text_right = std::max(status_text_min.x, edit_count_min.x - horizontal_padding);
+        ImGui::PushClipRect(status_text_min, ImVec2(status_text_right, edit_count_max.y), true);
         // Route edits and saves do not reload the current map. Show the Route
         // warning while scenario_route_changed_ is set; a saved warning remains
         // until Scenario reload even if a draft restores the original paths.
@@ -1168,7 +1045,8 @@ void App::render_status_bar() {
             ImGui::SameLine(0.0f, 0.0f);
             ImGui::TextUnformatted(program_status_elapsed_suffix_.c_str());
         }
-        if (edit_ui_operation_pending() &&
+        ImGui::PopClipRect();
+        if (pending_edit_ui_operation_.operation != PendingEditUiOperation::None &&
             std::string_view(program_status_key_) ==
                 pending_edit_ui_operation_.progress_status_key) {
             pending_edit_ui_operation_.progress_rendered = true;
@@ -1227,7 +1105,7 @@ void App::render_station_jump_combo() {
     ImGui::BeginDisabled(!can_jump);
     const ImGuiStyle& style = ImGui::GetStyle();
     const float reserved_width =
-        distance_jump_control_width(tr("label.distance_jump").c_str(), tr("button.jump").c_str()) + style.ItemSpacing.x;
+        distance_jump_control_width(tr("label.distance_jump").c_str(), k_distance_jump_arrow) + style.ItemSpacing.x;
     const float available_width = ImGui::GetContentRegionAvail().x;
     float combo_width = std::min(360.0f, available_width);
     if (available_width > reserved_width + 120.0f) {
@@ -1272,20 +1150,25 @@ void App::render_distance_jump_control() {
     ImGui::SameLine();
     const bool can_jump = has_track && valid_distance;
     ImGui::BeginDisabled(!can_jump);
-    if (ImGui::Button(tr("button.jump").c_str()) || (enter_pressed && can_jump)) {
+    const auto icon_size = toolbar_icons::size_for_dpi(ImGui::GetWindowDpiScale());
+    const bool jump_pressed = ImGui::Button(k_distance_jump_arrow, ImVec2(0.0f, toolbar_icons::button_size(icon_size).y));
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s", tr("button.jump").c_str());
+    }
+    if (jump_pressed || (enter_pressed && can_jump)) {
         jump_to_distance(distance);
     }
     ImGui::EndDisabled();
 }
 
 void App::render_console() {
-    if (!show_console_window_) return;
+    if (!window_visibility_.show_console_window) return;
     std::string title = tr("frame.console") + "###Console";
-    if (!ImGui::Begin(title.c_str(), &show_console_window_)) {
+    if (!ImGui::Begin(title.c_str(), &window_visibility_.show_console_window)) {
         ImGui::End();
         return;
     }
-    if (ImGui::Button(tr("button.clear").c_str())) {
+    if (toolbar_icons_.button(toolbar_icons::Icon::Clear, tr("button.clear").c_str())) {
         std::lock_guard<std::mutex> lock(log_mutex_);
         logs_.clear();
         ++log_revision_;
@@ -1293,7 +1176,7 @@ void App::render_console() {
         warn_count_.store(0, std::memory_order_relaxed);
     }
     ImGui::SameLine();
-    if (ImGui::Button(tr("button.copy").c_str())) {
+    if (toolbar_icons_.button(toolbar_icons::Icon::Copy, tr("button.copy").c_str())) {
         std::string console_text;
         {
             std::lock_guard<std::mutex> lock(log_mutex_);
@@ -1343,15 +1226,21 @@ void App::handle_shortcuts() {
         reload_current_map_and_model_preview();
     }
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_S)) {
+        if (hot_edit_input_active_) ImGui::ClearActiveID();
         request_edit_ui_operation(PendingEditUiOperation::Save);
     }
 }
 
 void App::render() {
     process_pending_edit_ui_operation();
+    const std::string plan_preview_error = plan_alignment_->poll();
+    if (!plan_preview_error.empty()) KME_ADD_LOG(LogSeverity::Error, "2D alignment preview: " + plan_preview_error);
     touch_input::new_frame();
     poll_loader();
+    poll_map_edit_queue();
+    poll_other_track_preview();
     handle_shortcuts();
+    hot_edit_input_active_ = false;
     render_menu();
     render_toolbar();
     render_status_bar();
@@ -1360,6 +1249,7 @@ void App::render() {
     render_othertracks_window();
     render_station_list_window();
     render_console();
+    render_background_adjust_window();
     render_plots();
     render_file_structure_window();
     render_text_preview_window();
@@ -1406,6 +1296,20 @@ void App::render() {
     render_popups();
     render_creator_message_popup();
     process_distance_resolution_retry();
+    if (auto completed = plan_alignment_->take_edit_completion()) {
+        ++plan_edit_version_;
+        schedule_hot_edit("plan:" + completed->first, [this] { apply_plan_alignment_drafts(); },
+                          completed->second);
+    }
+    if (auto completed = std::exchange(other_track_edit_completion_, std::nullopt)) {
+        apply_other_track_draft(*completed);
+    }
+    const bool gesture_active = plan_alignment_->dragging() || other_track_drag_.has_value() ||
+        inspector_.scene_rotation_draft.has_value() ||
+        inspector_.scene_translation_draft.has_value();
+    if (hot_edit_gesture_active_ && !gesture_active) wake_main_window();
+    hot_edit_gesture_active_ = gesture_active;
+    flush_hot_edit(false);
     finish_edit_timing();
     touch_input::apply_touch_scroll_to_hovered_window();
     save_runtime_settings_if_changed();

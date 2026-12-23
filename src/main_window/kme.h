@@ -7,9 +7,13 @@
 
 #pragma once
 
+#include "canvas_export.h"
 #include "multilanguage.h"
 #include "operation_timing.h"
-#include "../canvas2d/canvas2d_view_state.h"
+#include "repeater_linkage.h"
+#include "toolbar_icons.h"
+#include "../canvas2d/canvas2d_background.h"
+#include "../shared/other_track_geometry.h"
 
 #include "imgui.h"
 
@@ -23,6 +27,8 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <functional>
+#include <future>
 #include <iosfwd>
 #include <limits>
 #include <memory>
@@ -40,16 +46,20 @@
 struct ID3D11Device;
 struct ID3D11ShaderResourceView;
 class Canvas3D;
+enum class Canvas3DPlacementGizmoMode;
 enum class Canvas3DSceneMarkerListKind : std::uint8_t;
 struct Canvas3DPlacementDragUpdate;
 struct Canvas3DPlacementEditTarget;
 struct Canvas3DSceneMarkerVisibility;
+struct Canvas3DSceneUiText;
 struct KvEditReportSnapshot;
+struct KvEditReplay;
 struct KvMapSnapshot;
-namespace repeater_linkage {
-struct Event;
+namespace canvas2d {
+class AlignmentEditor;
+struct AlignmentReprojection;
+struct PlanScreenTransform;
 }
-
 template <typename T>
 inline void release_com(T*& pointer) {
     if (pointer) {
@@ -78,6 +88,7 @@ struct HeadlessAutoInsertDiagnosticsOptions;
 struct HeadlessResourceListReplaceOptions;
 struct HeadlessResourceListInsertOptions;
 struct HeadlessNewFileWizardOptions;
+struct HeadlessNewProjectOptions;
 struct HeadlessScenarioCreateOptions;
 struct HeadlessScenarioLifecycleOptions;
 struct HeadlessFreshResourceListWorkflowOptions;
@@ -131,7 +142,7 @@ inline constexpr size_t k_max_console_log_lines = 100000;
 inline constexpr const char* k_own_track_lookup_aliases[] = {"", "0", "1", "\\", "own", "main"};
 
 struct KmeByteHash64 {
-    std::uint64_t value = 1469598103934665603ULL;
+    std::uint64_t value = 14695981039346656037ULL;
     void byte(unsigned char input) {
         value = (value ^ input) * 1099511628211ULL;
     }
@@ -152,10 +163,12 @@ inline std::string trim_ascii(const std::string& text) {
     return text.substr(first, last - first);
 }
 
+inline constexpr unsigned char ascii_lower(unsigned char ch) noexcept {
+    return ch >= 'A' && ch <= 'Z' ? static_cast<unsigned char>(ch + ('a' - 'A')) : ch;
+}
+
 inline std::string ascii_lower(std::string text) {
-    for (char& ch : text) {
-        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-    }
+    for (char& ch : text) ch = static_cast<char>(ascii_lower(static_cast<unsigned char>(ch)));
     return text;
 }
 
@@ -182,6 +195,10 @@ inline std::string trim_gui_ascii_copy(const std::string& text) {
     return text.substr(first, last - first + 1);
 }
 
+inline std::string normalize_train_lookup_key(const std::string& key) {
+    return ascii_lower(trim_gui_ascii_copy(key));
+}
+
 inline bool is_own_track_lookup_alias(const std::string& normalized_key) {
     for (const char* alias : k_own_track_lookup_aliases) {
         if (normalized_key == alias) return true;
@@ -203,6 +220,7 @@ struct CanvasLineWidthSettings {
 
 std::wstring utf8_to_wide(const std::string& text);
 std::string wide_to_utf8(const std::wstring& text);
+bool is_canvas_left_click(ImGuiID input_id);
 void set_crosshair_cursor();
 void set_move_cursor();
 std::string format_double(double value, int precision = 6);
@@ -269,6 +287,8 @@ struct TrackEvent {
     double number = 0.0;
     std::string text;
     size_t source_row_index = std::numeric_limits<size_t>::max();
+    int source_order = 0;
+    bool continues = false;
 };
 
 struct OwnTrackEditMarker {
@@ -292,6 +312,17 @@ struct OtherTrack {
     double range_min = 0.0;
     double range_max = 0.0;
     ImVec4 color = ImVec4(0.2f, 0.7f, 1.0f, 1.0f);
+    std::vector<size_t> change_rows;
+    double source_min = 0.0;
+    double source_max = 0.0;
+};
+
+struct OtherTrackControl {
+    double distance = 0.0;
+    size_t track_index = 0;
+    size_t parameter_count = 0;
+    other_track_geometry::Arguments arguments;
+    other_track_geometry::PositionFields position;
 };
 
 struct Station {
@@ -467,6 +498,8 @@ struct TableRow {
     std::map<std::string, std::string> cells;
     std::string edit_id;
     EditSourceInfo source;
+    std::vector<std::string> resource_comments;
+    std::vector<std::string> repeater_keys;
 };
 
 struct TableColumnDef {
@@ -495,6 +528,8 @@ struct CachedTableRow {
     size_t repeater_chain_begin_index = 0;
     size_t repeater_chain_begin_count = 1;
     bool invalid_track_key = false;
+    std::vector<std::string> resource_comments;
+    std::string glare_comment_tooltip;
 };
 
 struct CachedRepeaterRow : CachedTableRow {
@@ -503,7 +538,8 @@ struct CachedRepeaterRow : CachedTableRow {
 
 struct CachedOtherTrainStopGroup {
     std::string train_key;
-    std::string enable_time = "-";
+    std::optional<CachedTableRow> enable;
+    bool has_definition = false;
     std::vector<size_t> row_indices;
 };
 
@@ -530,8 +566,11 @@ struct CreatorMessageTableLayout {
 
 struct TableUiCache {
     bool valid = false;
+    const ImFont* font = nullptr;
     float font_size = 0.0f;
     float cell_padding_x = 0.0f;
+    float dpi_scale = 0.0f;
+    Language language = Language::En;
     std::vector<CachedTableRow> station_position_rows;
     std::vector<CachedTableRow> station_definition_rows;
     std::vector<CachedTableRow> structure_rows;
@@ -544,6 +583,9 @@ struct TableUiCache {
     std::vector<CachedTableRow> section_speed_limit_rows;
     size_t section_begin_value_columns = 0;
     size_t section_speed_limit_value_columns = 0;
+    std::vector<std::string> section_begin_value_headers;
+    std::vector<std::string> section_speed_limit_value_headers;
+    bool has_multiline_variable_values = false;
     std::vector<CachedVariableRow> variable_rows;
     std::vector<CachedTableRow> creator_message_rows;
     CreatorMessageTableLayout creator_message_layout;
@@ -617,9 +659,11 @@ struct TableUiCache {
 };
 
 const std::string& table_cell(const TableRow& row, const std::string& key);
+std::string format_other_track_change_label(const TableRow& row, std::string_view parameters,
+                                            bool scene_board);
 std::vector<TableRow> hydrate_creator_message_rows(const KvMapSnapshot& snapshot);
 double table_cell_number(const TableRow& row, const std::string& key);
-std::vector<repeater_linkage::Event> table_repeater_events(
+repeater_linkage::Linkage link_repeater_rows(
     const std::vector<TableRow>& rows);
 std::vector<std::string> section_row_values(const TableRow& row);
 std::string join_table_values(const std::vector<std::string>& values,
@@ -645,6 +689,7 @@ struct MapModel {
     std::vector<TableRow> curve_rows;
     std::vector<TableRow> gradient_rows;
     std::vector<TableRow> other_track_changes;
+    std::vector<OtherTrackControl> other_track_controls;
     std::vector<SpeedLimit> speedlimits;
     std::vector<TableRow> speed_limit_rows;
     std::vector<double> controlpoints;
@@ -661,6 +706,7 @@ struct MapModel {
     std::vector<TableRow> sound_3d_list;
     std::vector<TableRow> structures_between;
     std::vector<TableRow> repeaters;
+    repeater_linkage::Linkage repeater_links;
     std::vector<TableRow> signal_aspects;
     std::vector<TableRow> signals;
     std::vector<TableRow> section_begins;
@@ -698,43 +744,60 @@ struct MapModel {
     bool has_cp_arb = false;
 };
 
+struct EditMetadataTableRows {
+    const char* label;
+    std::vector<TableRow> MapModel::* member;
+    bool editable = true;
+};
+
+inline constexpr std::array<EditMetadataTableRows, 39> k_edit_metadata_table_rows = {{
+    {"curve", &MapModel::curve_rows},
+    {"gradient", &MapModel::gradient_rows},
+    {"otherTrack.change", &MapModel::other_track_changes},
+    {"station.put", &MapModel::station_list_rows},
+    {"station.list", &MapModel::station_definition_rows},
+    {"structure.put", &MapModel::structures},
+    {"structure.between", &MapModel::structures_between},
+    {"structure.model", &MapModel::structure_models},
+    {"otherTrain.definition", &MapModel::other_trains, false},
+    {"otherTrain.enable", &MapModel::other_train_enables},
+    {"otherTrain.stop", &MapModel::other_train_stops},
+    {"otherTrain.structureKey", &MapModel::other_train_structure_keys, false},
+    {"otherTrain.sound3DKey", &MapModel::other_train_sound_3d_keys, false},
+    {"signal.aspect", &MapModel::signal_aspects},
+    {"signal.put", &MapModel::signals},
+    {"beacon.put", &MapModel::beacons},
+    {"preTrain.pass", &MapModel::pretrains},
+    {"sound.list", &MapModel::sound_list},
+    {"sound3D.list", &MapModel::sound_3d_list},
+    {"repeater", &MapModel::repeaters},
+    {"irregularity.change", &MapModel::irregularities},
+    {"mapSound.play", &MapModel::map_sounds},
+    {"mapSound3D.put", &MapModel::map_sound_3d},
+    {"rollingNoise.change", &MapModel::rolling_noises},
+    {"flangeNoise.change", &MapModel::flange_noises},
+    {"jointNoise.play", &MapModel::joint_noises},
+    {"background.change", &MapModel::backgrounds},
+    {"adhesion.change", &MapModel::adhesions},
+    {"cabIlluminance.change", &MapModel::cab_illuminance},
+    {"fog.change", &MapModel::fogs},
+    {"legacyFog.change", &MapModel::legacy_fogs},
+    {"light.ambient", &MapModel::light_ambient},
+    {"light.diffuse", &MapModel::light_diffuse},
+    {"light.direction", &MapModel::light_direction},
+    {"drawDistance.change", &MapModel::draw_distances},
+    {"speedlimit", &MapModel::speed_limit_rows},
+    {"section.begin", &MapModel::section_begins},
+    {"section.speedLimit", &MapModel::section_speed_limits},
+    {"creator.message", &MapModel::creator_messages},
+}};
+
 template <typename Model>
-auto inspector_rows_for_kind(Model& model, const std::string& row_kind)
+auto inspector_rows_for_kind(Model& model, std::string_view row_kind)
     -> decltype(&model.structure_models) {
-    if (row_kind == "structure.model") return &model.structure_models;
-    if (row_kind == "structure.put") return &model.structures;
-    if (row_kind == "structure.between") return &model.structures_between;
-    if (row_kind == "station.put") return &model.station_list_rows;
-    if (row_kind == "station.list") return &model.station_definition_rows;
-    if (row_kind == "sound.list") return &model.sound_list;
-    if (row_kind == "sound3D.list") return &model.sound_3d_list;
-    if (row_kind == "repeater") return &model.repeaters;
-    if (row_kind == "signal.put") return &model.signals;
-    if (row_kind == "signal.aspect") return &model.signal_aspects;
-    if (row_kind == "irregularity.change") return &model.irregularities;
-    if (row_kind == "beacon.put") return &model.beacons;
-    if (row_kind == "preTrain.pass") return &model.pretrains;
-    if (row_kind == "mapSound.play") return &model.map_sounds;
-    if (row_kind == "mapSound3D.put") return &model.map_sound_3d;
-    if (row_kind == "rollingNoise.change") return &model.rolling_noises;
-    if (row_kind == "flangeNoise.change") return &model.flange_noises;
-    if (row_kind == "jointNoise.play") return &model.joint_noises;
-    if (row_kind == "background.change") return &model.backgrounds;
-    if (row_kind == "adhesion.change") return &model.adhesions;
-    if (row_kind == "cabIlluminance.change") return &model.cab_illuminance;
-    if (row_kind == "fog.change") return &model.fogs;
-    if (row_kind == "legacyFog.change") return &model.legacy_fogs;
-    if (row_kind == "light.ambient") return &model.light_ambient;
-    if (row_kind == "light.diffuse") return &model.light_diffuse;
-    if (row_kind == "light.direction") return &model.light_direction;
-    if (row_kind == "drawDistance.change") return &model.draw_distances;
-    if (row_kind == "speedlimit") return &model.speed_limit_rows;
-    if (row_kind == "section.begin") return &model.section_begins;
-    if (row_kind == "section.speedLimit") return &model.section_speed_limits;
-    if (row_kind == "curve") return &model.curve_rows;
-    if (row_kind == "gradient") return &model.gradient_rows;
-    if (row_kind == "otherTrack.change") return &model.other_track_changes;
-    if (row_kind == "creator.message") return &model.creator_messages;
+    for (const auto& rows : k_edit_metadata_table_rows) {
+        if (rows.editable && row_kind == rows.label) return &(model.*rows.member);
+    }
     return nullptr;
 }
 
@@ -799,12 +862,49 @@ struct PlanMarker {
     size_t row_index = 0;
 };
 
-struct PlanCurveParameterMarker : PlanMarker {
-    std::string value_label;
-};
+using PlanCurveParameterMarker = PlanMarker;
 
 struct OtherTrackChangeMarker : PlanMarker {
     size_t track_index = 0;
+    double elevation = 0.0;
+};
+
+enum class OtherTrackDragSurface { Plan, Profile, Scene };
+
+using OtherTrackDragFields = std::array<std::optional<double>, 3>;
+
+struct OtherTrackDraft {
+    OtherTrackDragFields fields;
+    std::uint64_t revision = 0;
+    std::string plan_label;
+    std::string scene_label;
+};
+
+struct OtherTrackDrag {
+    OtherTrackDragSurface surface;
+    size_t row_index;
+    std::string edit_id;
+    OtherTrackDragFields start;
+    std::optional<OtherTrackDraft> previous;
+    ImVec2 mouse;
+    double distance_per_pixel = 0.0;
+    double height_per_pixel = 0.0;
+    size_t segment = 0;
+    std::pair<double, double> plan_pointer_origin{};
+};
+
+struct OtherTrackPreview {
+    Matrix points;
+    double first = 0.0;
+    double last = 0.0;
+    std::vector<std::pair<std::string, double>> moved_markers;
+    std::vector<std::pair<std::string, std::string>> marker_labels;
+};
+
+struct OtherTrackPreviewResult {
+    std::uint64_t source_revision = 0;
+    std::uint64_t draft_revision = 0;
+    std::map<size_t, OtherTrackPreview> tracks;
 };
 
 using PlanStructureMarker = PlanMarker;
@@ -937,6 +1037,7 @@ struct OtherTrainPathOverlay {
 
 struct PlanData {
     std::vector<TrackPoint> own;
+    size_t visible_repeater_count = 0;
     std::vector<PlanStation> stations;
     std::vector<PlanSpeed> speedlimits;
     std::vector<PlanStructureMarker> structure_markers;
@@ -967,6 +1068,7 @@ struct PlanData {
     std::vector<Section> curve_sections;
     std::vector<Section> transition_sections;
     std::vector<PlanCurveInterpolateMarker> curve_interpolate_markers;
+    std::vector<OtherTrackChangeMarker> other_track_change_markers;
     double origin_angle = 0.0;
     double xmin = -1.0;
     double ymin = -1.0;
@@ -975,6 +1077,7 @@ struct PlanData {
 };
 
 struct ProfileOther {
+    size_t track_index = 0;
     std::string key;
     std::vector<double> x;
     std::vector<double> y;
@@ -999,6 +1102,7 @@ struct ProfileData {
     std::vector<LabelPoint> gradient_labels;
     std::vector<LabelPoint> radius_labels;
     std::vector<OwnTrackEditMarker> gradient_edit_markers;
+    std::vector<OtherTrackChangeMarker> other_track_changes;
     double ymin = -5.0;
     double ymax = 5.0;
 };
@@ -1061,42 +1165,7 @@ struct WindowVisibilitySettings {
     bool show_model_preview_window = true;
     bool show_scene_preview_window = true;
 
-    bool operator==(const WindowVisibilitySettings& other) const {
-        return show_othertracks_window == other.show_othertracks_window &&
-            show_station_list_window == other.show_station_list_window &&
-            show_structures_window == other.show_structures_window &&
-            show_structures_between_window == other.show_structures_between_window &&
-            show_structure_models_window == other.show_structure_models_window &&
-            show_other_trains_window == other.show_other_trains_window &&
-            show_sound_list_window == other.show_sound_list_window &&
-            show_sound_3d_list_window == other.show_sound_3d_list_window &&
-            show_repeaters_window == other.show_repeaters_window &&
-            show_signal_aspects_window == other.show_signal_aspects_window &&
-            show_signals_window == other.show_signals_window &&
-            show_sections_window == other.show_sections_window &&
-            show_variables_window == other.show_variables_window &&
-            show_creator_messages_window == other.show_creator_messages_window &&
-            show_beacons_window == other.show_beacons_window &&
-            show_irregularities_window == other.show_irregularities_window &&
-            show_map_sounds_window == other.show_map_sounds_window &&
-            show_map_sound_3d_window == other.show_map_sound_3d_window &&
-            show_rolling_noises_window == other.show_rolling_noises_window &&
-            show_flange_noises_window == other.show_flange_noises_window &&
-            show_joint_noises_window == other.show_joint_noises_window &&
-            show_backgrounds_window == other.show_backgrounds_window &&
-            show_adhesions_window == other.show_adhesions_window &&
-            show_cab_illuminance_window == other.show_cab_illuminance_window &&
-            show_fogs_window == other.show_fogs_window &&
-            show_legacy_fogs_window == other.show_legacy_fogs_window &&
-            show_lighting_window == other.show_lighting_window &&
-            show_draw_distances_window == other.show_draw_distances_window &&
-            show_speed_limits_window == other.show_speed_limits_window &&
-            show_file_structure_window == other.show_file_structure_window &&
-            show_console_window == other.show_console_window &&
-            show_plots_window == other.show_plots_window &&
-            show_model_preview_window == other.show_model_preview_window &&
-            show_scene_preview_window == other.show_scene_preview_window;
-    }
+    bool operator==(const WindowVisibilitySettings& other) const;
 
     bool operator!=(const WindowVisibilitySettings& other) const {
         return !(*this == other);
@@ -1138,38 +1207,7 @@ struct View2DSettings {
     int mode = 0;
     int grid_mode = 0;
 
-    bool operator==(const View2DSettings& other) const {
-        return show_stations == other.show_stations &&
-            show_station_names == other.show_station_names &&
-            show_station_mileage == other.show_station_mileage &&
-            show_gradient_pos == other.show_gradient_pos &&
-            show_gradient_values == other.show_gradient_values &&
-            show_curve_values == other.show_curve_values &&
-            show_curve_gauge_markers == other.show_curve_gauge_markers &&
-            show_curve_center_markers == other.show_curve_center_markers &&
-            show_curve_function_markers == other.show_curve_function_markers &&
-            show_profile_other == other.show_profile_other &&
-            show_speedlimits == other.show_speedlimits &&
-            show_section_markers == other.show_section_markers &&
-            show_irregularity_markers == other.show_irregularity_markers &&
-            show_beacon_markers == other.show_beacon_markers &&
-            show_pretrain_markers == other.show_pretrain_markers &&
-            show_map_sound_markers == other.show_map_sound_markers &&
-            show_map_sound_3d_markers == other.show_map_sound_3d_markers &&
-            show_rolling_noise_markers == other.show_rolling_noise_markers &&
-            show_flange_noise_markers == other.show_flange_noise_markers &&
-            show_joint_noise_markers == other.show_joint_noise_markers &&
-            show_background_markers == other.show_background_markers &&
-            show_adhesion_markers == other.show_adhesion_markers &&
-            show_cab_illuminance_markers == other.show_cab_illuminance_markers &&
-            show_fog_markers == other.show_fog_markers &&
-            show_draw_distance_markers == other.show_draw_distance_markers &&
-            show_profile_graph == other.show_profile_graph &&
-            show_radius_graph == other.show_radius_graph &&
-            show_background_image == other.show_background_image &&
-            mode == other.mode &&
-            grid_mode == other.grid_mode;
-    }
+    bool operator==(const View2DSettings& other) const;
 
     bool operator!=(const View2DSettings& other) const {
         return !(*this == other);
@@ -1190,20 +1228,7 @@ struct View3DSettings {
     int scene_instance_critical_warning_threshold =
         k_default_scene_instance_critical_warning_threshold;
 
-    bool operator==(const View3DSettings& other) const {
-        return show_scene_owntrack_markers == other.show_scene_owntrack_markers &&
-            show_scene_current_position_on_plan == other.show_scene_current_position_on_plan &&
-            scene_fog_enabled == other.scene_fog_enabled &&
-            scene_map_draw_distance_enabled == other.scene_map_draw_distance_enabled &&
-            scene_auto_load_on_map_open == other.scene_auto_load_on_map_open &&
-            scene_draw_distance_m == other.scene_draw_distance_m &&
-            scene_edit_component_size_percent == other.scene_edit_component_size_percent &&
-            scene_camera_speed_percent == other.scene_camera_speed_percent &&
-            scene_performance_warning_enabled == other.scene_performance_warning_enabled &&
-            scene_instance_warning_threshold == other.scene_instance_warning_threshold &&
-            scene_instance_critical_warning_threshold ==
-                other.scene_instance_critical_warning_threshold;
-    }
+    bool operator==(const View3DSettings& other) const;
 
     bool operator!=(const View3DSettings& other) const {
         return !(*this == other);
@@ -1226,7 +1251,7 @@ struct UserSettings {
 };
 
 struct TableFindState {
-    char query[256] = {};
+    std::string query;
     std::string committed;
     std::vector<size_t> matches;
     std::vector<unsigned char> row_matches;
@@ -1239,6 +1264,7 @@ struct TableFindState {
     bool exact = false;
     bool panel_expanded = true;
     bool unused_has_run = false;
+    std::uint64_t draft_revision = 0;
 };
 
 enum class MapElementNumericConstraint {
@@ -1276,6 +1302,7 @@ enum class NewElementTemplateCategory {
     Station,
     TrackGeometry,
     OtherTrack,
+    OtherTrain,
     Signal,
     Sound,
     Effects,
@@ -1302,6 +1329,7 @@ enum class MapElementKeySource {
     Sound,
     Sound3D,
     SignalAspect,
+    Train,
 };
 
 struct MapElementEditFieldState {
@@ -1356,10 +1384,21 @@ struct MapElementPendingChange {
     bool confirm_repeater_change_point = false;
 };
 
+using MapEditLedger = std::map<std::string, MapElementPendingChange>;
+
+struct MapEditLedgerEntry {
+    std::string id;
+    std::optional<MapElementPendingChange> before;
+    std::optional<MapElementPendingChange> after;
+};
+
+using MapEditStep = std::vector<MapEditLedgerEntry>;
+
 struct MapElementPreviewSnapshot {
     std::string row_kind;
     TableRow row;
     size_t row_index = 0;
+    std::optional<OtherTrackControl> other_track_control;
 };
 
 struct RepeaterInspectorDraft {
@@ -1372,6 +1411,12 @@ struct RepeaterInspectorDraft {
 // when independent inspector windows are added later.
 struct MapElementInspectorSessionState {
     std::map<std::string, RepeaterInspectorDraft> repeater_drafts;
+};
+
+struct SceneRotationDraft {
+    std::string field_key;
+    std::string start_text;
+    double start_degrees = 0.0;
 };
 
 struct MapElementInspectorState {
@@ -1406,12 +1451,16 @@ struct MapElementInspectorState {
     bool source_zero_offset_method = false;
     bool coordinate_offsets_enabled = false;
     bool coordinate_offset_discard_prompt_requested = false;
-    bool z_rebase_prompt_requested = false;
+    double reviewed_z_offset = 0.0;
+    std::optional<double> pending_z_rebase;
     bool source_signal_short_form = false;
     bool signal_full_form_conversion_draft = false;
     bool signal_full_form_prompt_requested = false;
     std::string pending_signal_full_form_field;
     std::string pending_signal_full_form_value;
+    std::optional<Canvas3DPlacementGizmoMode> scene_gizmo_mode;
+    std::optional<SceneRotationDraft> scene_rotation_draft;
+    std::optional<std::pair<std::string, std::string>> scene_translation_draft;
     std::vector<MapElementEditFieldState> fields;
     std::vector<std::string> owned_edit_ids;
     std::vector<std::string> repeater_chain_edit_ids;
@@ -1434,7 +1483,16 @@ struct MapElementInspectorRequest {
         : edit_id(std::move(requested_edit_id)), row_kind(std::move(requested_row_kind)) {}
 };
 
+struct WizardUsageLayout {
+    ImFont* font = nullptr;
+    float font_size = 0.0f;
+    float width = 0.0f;
+    float dpi = 0.0f;
+    std::unordered_map<std::string, std::vector<std::string>> lines;
+};
+
 struct NewElementWizardState {
+    WizardUsageLayout usage_layout;
     bool open = false;
     int selected_template = 0;
     std::string target_file_path;
@@ -1443,7 +1501,6 @@ struct NewElementWizardState {
     int built_template = -1;
     std::string built_target_file;
     std::optional<double> distance_prefill;
-    uint64_t insert_sequence = 0;
     bool repeater_add_begin = true;
     bool repeater_add_end = true;
     bool repeater_change_point_prompt_requested = false;
@@ -1457,6 +1514,7 @@ struct NewElementWizardState {
     std::optional<MapElementInspectorRequest> return_inspector_request;
     bool close_after_successful_apply = false;
     bool apply_then_open_created_element = false;
+    bool awaiting_validation = false;
     MapElementInspectorState form;
 };
 
@@ -1468,6 +1526,7 @@ enum class NewFileKind : std::uint8_t {
     Sound3D,
     Station,
     Scenario,
+    Project,
 };
 
 // Wizard draft for the eight official BveTs Scenario 2.00 fields. Empty
@@ -1486,6 +1545,7 @@ struct NewFileScenarioDraft {
 };
 
 struct NewFileWizardState {
+    WizardUsageLayout usage_layout;
     bool open = false;
     int selected_template = 0;
     bool use_csv_extension = false;
@@ -1493,6 +1553,7 @@ struct NewFileWizardState {
     std::vector<std::string> target_file_candidates;
     std::string target_file_path;
     std::string file_name;
+    std::string project_name;
     std::string directory;
     NewFileScenarioDraft scenario_draft;
 };
@@ -1570,6 +1631,9 @@ struct MapViewRestoreState {
         double range_max;
     };
     std::map<std::string, OtherTrackSettings> other_tracks;
+    using OtherTrainDefinitionKey = std::array<std::string, 6>;
+    std::string other_train_map_key;
+    std::map<OtherTrainDefinitionKey, std::vector<unsigned char>> other_train_visibility;
     bool has_cp = false;
     std::array<double, 3> cp{0.0, 0.0, 25.0};
     View2D plan_view;
@@ -1616,6 +1680,9 @@ struct ScenarioPreview {
 };
 
 struct KvScenarioSnapshot;
+struct KvStringRef;
+std::optional<std::string_view> snapshot_string_view(
+    const char* data, std::uint64_t size, KvStringRef reference);
 ScenarioPreview hydrate_scenario_snapshot(const KvScenarioSnapshot& snapshot);
 
 bool map_element_inspector_field_forced_read_only(
@@ -1666,6 +1733,7 @@ struct DistanceResolutionWorkflowState {
     std::map<std::string, MapElementPendingChange> candidate_changes;
     std::optional<MapElementInspectorRequest> reload_request;
     bool applying_delete = false;
+    bool applying_plan_alignment = false;
     std::string origin_edit_id;
     // The other groups' manual choices are part of this context. A failed
     // expression at one boundary must not reject it at another boundary.
@@ -1732,7 +1800,6 @@ struct EditableListDraftRow {
     std::string target_edit_id;
     std::string local_draft_id;
     std::string target_source_file;
-    std::string target_expected_source_hash;
     int target_line = 0;
     int target_column = 0;
     std::vector<std::string> original_values;
@@ -1751,6 +1818,9 @@ struct EditableListDraftRow {
     size_t original_secondary_structure_field_count = 0;
     bool secondary_row_deleted = false;
     bool secondary_row_added = false;
+    std::vector<std::string> original_comments;
+    std::vector<std::string> comments;
+    std::string glare_comment_tooltip;
 };
 
 struct EditableListEditState {
@@ -1764,8 +1834,9 @@ struct EditableListEditState {
     bool edit_buffer_fresh = false;
     bool rows_initialized = false;
     std::uint64_t next_local_draft_id = 1;
+    std::uint64_t revision = 0;
+    std::optional<std::uint64_t> submitted_revision;
     std::vector<EditableListDraftRow> rows;
-    std::vector<size_t> visible_rows;
     std::vector<EditableListDisplayRow> display_rows;
     size_t structure_key_columns = 0;
 };
@@ -1809,32 +1880,43 @@ struct DeferredEditableListAction {
         AppendSignalCell,
         RemoveLastSignalCell,
         TrimSignalCells,
+        EditComment,
+        DeleteComment,
     };
     EditableListEditState* edit = nullptr;
     const EditableListSpec* spec = nullptr;
     Kind kind = Kind::InsertBelow;
     int visible_row = -1;
-    int column = -1;
+    int field_column = -1;
     bool select_secondary = false;
+    int display_column = -1;
+    size_t comment_index = 0;
 };
 
+struct EditableListCommentDialog {
+    EditableListEditState* edit;
+    const EditableListSpec* spec;
+    std::string edit_id;
+    size_t comment_index;
+    std::string text;
+    bool popup_requested = true;
+};
+
+const std::string& resource_list_comment(const std::vector<std::string>& comments,
+                                         size_t index);
+std::string make_glare_comment_tooltip(const std::vector<std::string>& comments);
 bool editable_list_row_has_draft(const EditableListDraftRow& row);
 const std::string& editable_list_row_identity(const EditableListDraftRow& row);
 std::string editable_list_field_name(const EditableListSpec& spec,
                                      size_t field_index);
-std::vector<size_t> editable_list_visible_row_indices(
-    const std::vector<EditableListDraftRow>& rows);
 bool move_editable_list_draft_row(
     std::vector<EditableListDraftRow>& rows,
-    const std::vector<size_t>& visible_rows,
     int visible_row, int direction);
 bool clear_editable_list_draft_cell(
     std::vector<EditableListDraftRow>& rows,
-    const std::vector<size_t>& visible_rows,
     int visible_row, int column);
 bool delete_editable_list_draft_row(
     std::vector<EditableListDraftRow>& rows,
-    const std::vector<size_t>& visible_rows,
     int visible_row);
 void rebuild_editable_list_display_rows(
     EditableListEditState& edit,
@@ -1843,6 +1925,7 @@ bool build_editable_list_pending_changes(
     const EditableListSpec& spec,
     const std::vector<EditableListDraftRow>& rows,
     const std::map<std::string, MapElementPendingChange>& existing_changes,
+    const std::map<std::string, MapElementPreviewSnapshot>& original_rows,
     std::map<std::string, MapElementPendingChange>& candidate_changes,
     std::string& error_message);
 
@@ -1880,6 +1963,12 @@ struct CreatorMessageDraft {
     bool deleted = false;
 };
 
+struct OtherTrainEnableDraft {
+    std::optional<std::string> time;
+    std::optional<std::string> distance;
+    std::uint64_t revision = 0;
+};
+
 struct CreatorMessageCellEdit {
     std::string edit_id;
     std::string baseline;
@@ -1895,6 +1984,11 @@ struct CreatorMessagePopupState {
     std::vector<std::string> contents;
 };
 
+struct MapHandleDeleter {
+    void operator()(void* handle) const;
+};
+using MapHandle = std::unique_ptr<void, MapHandleDeleter>;
+
 class App {
 public:
     using GuiTiming = kme::timing::GuiTiming;
@@ -1906,16 +2000,24 @@ public:
     ~App();
 
     void render();
+    void complete_canvas_image_export();
+    // The calling session owns a CanvasImageContext and an initialized COM apartment.
+    bool export_canvas_image(const CanvasImageRequest& request, std::string& error);
+    friend class CanvasImageRenderer;
     void add_log_at(std::string_view source_path, std::string text);
     void add_log_at(std::string_view source_path, LogSeverity severity, std::string text);
     void add_forwarded_log(std::string text);
     void append_log(LogSeverity severity, std::string text);
     void refresh_diagnostics_snapshot();
     void request_exit();
+    void enable_live_map_edits() { live_map_edits_ = true; }
     bool on_frame_presented();
     std::uint32_t idle_wait_timeout_ms() const;
     void service_pending_persistence(const std::filesystem::path& layout_path);
 #ifndef NDEBUG
+    static int run_debug_headless_canvas_export(const std::string& path,
+                                                 const std::string& output_dir,
+                                                 const std::string& output_path);
     static int run_debug_headless_plan_benchmark(const std::string& path, int frames,
                                                  double unit_distance, double pan_pixels,
                                                  double max_frame_ms, const std::string& output_path,
@@ -1969,6 +2071,7 @@ public:
         const HeadlessResourceListInsertOptions& options);
     static int run_debug_headless_new_file_wizard(
         const HeadlessNewFileWizardOptions& options);
+    static int run_debug_headless_new_project(const HeadlessNewProjectOptions& options);
     static int run_debug_headless_scenario_create(
         const HeadlessScenarioCreateOptions& options);
     static int run_debug_headless_scenario_lifecycle(
@@ -1980,9 +2083,11 @@ public:
     static int run_debug_headless_table_find(const std::string& output_path);
     static bool debug_section_inspector_lifecycle(std::ostream& out);
     static bool debug_curve_interpolate_contract(double unit_distance, std::ostream& out);
+    static bool debug_plan_alignment_contract(double unit_distance, std::ostream& out);
+    static bool debug_other_track_drag_contract(double unit_distance, std::ostream& out);
     static bool debug_csv_write_failure_contract();
     static bool debug_background_texture_contract(
-        ID3D11Device* device, const std::string& image_path, std::ostream& out);
+        ID3D11Device* device, const std::string& image_path, std::ostream& out, bool test_pointer_drag);
     static bool debug_repeater_overview_indices();
     ImVec2 debug_other_track_change_marker_screen_position(
         const OtherTrackChangeMarker& marker, double model_angle,
@@ -1990,6 +2095,11 @@ public:
 #endif
 
 private:
+#ifndef NDEBUG
+    static void debug_check_pending_edit_counts(const std::filesystem::path& map_path,
+                                                const std::filesystem::path& other_map_path,
+                                                double unit_distance, std::ostream& out);
+#endif
     class EditTimingScope {
     public:
         EditTimingScope(App& app, const char* operation)
@@ -2000,23 +2110,29 @@ private:
         GuiTiming::Activation activation_;
     };
     GuiTiming::Trace* begin_edit_timing(const char* operation) noexcept;
+    GuiTiming::Trace* active_edit_timing() noexcept { return edit_timing_ ? &*edit_timing_ : nullptr; }
     void end_edit_timing() noexcept;
     void finish_edit_timing() noexcept;
-    std::unique_ptr<GuiTiming::Trace> edit_timing_;
+    std::optional<GuiTiming::Trace> edit_timing_;
     GuiTiming::Trace last_edit_timing_;
     double last_edit_seconds_ = 0.0;
     unsigned edit_timing_depth_ = 0;
     bool edit_timing_wait_scene_frame_ = false;
+    bool edit_timing_started_with_scene_ = false;
     size_t edit_timing_change_count_ = 0;
     std::uint64_t edit_timing_sequence_ = 0;
-    std::string edit_timing_operation_;
-    std::string edit_timing_outcome_;
+    std::string_view edit_timing_operation_;
+    std::string_view edit_timing_outcome_;
     const char* edit_timing_status_key_ = "status.ready";
     ID3D11Device* device_ = nullptr;
+    toolbar_icons::Cache toolbar_icons_;
     float dpi_scale_ = 1.0f;
     bool viewports_enabled_ = false;
     Translation i18n_;
     UserSettings settings_;
+    WindowVisibilitySettings window_visibility_;
+    View2DSettings view_2d_;
+    View3DSettings view_3d_;
     Language lang_ = Language::Zh;
     float font_size_ = k_default_font_size;
     float pending_font_size_ = k_default_font_size;
@@ -2030,34 +2146,24 @@ private:
     CanvasLineWidthSettings canvas_line_widths_;
     CanvasLineWidthSettings pending_canvas_line_widths_;
     CanvasLineWidthSettings canvas_line_widths_before_dialog_;
-    int scene_draw_distance_m_ = k_default_scene_draw_distance_m;
     int pending_scene_draw_distance_m_ = k_default_scene_draw_distance_m;
     int scene_draw_distance_before_dialog_m_ = k_default_scene_draw_distance_m;
-    int scene_edit_component_size_percent_ = k_default_scene_edit_component_size_percent;
     int pending_scene_edit_component_size_percent_ = k_default_scene_edit_component_size_percent;
     int scene_edit_component_size_before_dialog_percent_ = k_default_scene_edit_component_size_percent;
-    bool scene_fog_enabled_ = k_default_scene_fog_enabled;
     bool pending_scene_fog_enabled_ = k_default_scene_fog_enabled;
     bool scene_fog_enabled_before_dialog_ = k_default_scene_fog_enabled;
-    bool scene_map_draw_distance_enabled_ = k_default_scene_map_draw_distance_enabled;
     bool pending_scene_map_draw_distance_enabled_ = k_default_scene_map_draw_distance_enabled;
     bool scene_map_draw_distance_enabled_before_dialog_ = k_default_scene_map_draw_distance_enabled;
-    bool scene_auto_load_on_map_open_ = k_default_scene_auto_load_on_map_open;
     bool pending_scene_auto_load_on_map_open_ = k_default_scene_auto_load_on_map_open;
     bool scene_auto_load_on_map_open_before_dialog_ = k_default_scene_auto_load_on_map_open;
-    int scene_camera_speed_percent_ = k_default_scene_camera_speed_percent;
     int pending_scene_camera_speed_percent_ = k_default_scene_camera_speed_percent;
     int scene_camera_speed_percent_before_dialog_ = k_default_scene_camera_speed_percent;
-    bool scene_performance_warning_enabled_ = k_default_scene_performance_warning_enabled;
     bool pending_scene_performance_warning_enabled_ = k_default_scene_performance_warning_enabled;
     bool scene_performance_warning_enabled_before_dialog_ =
         k_default_scene_performance_warning_enabled;
-    int scene_instance_warning_threshold_ = k_default_scene_instance_warning_threshold;
     int pending_scene_instance_warning_threshold_ = k_default_scene_instance_warning_threshold;
     int scene_instance_warning_threshold_before_dialog_ =
         k_default_scene_instance_warning_threshold;
-    int scene_instance_critical_warning_threshold_ =
-        k_default_scene_instance_critical_warning_threshold;
     int pending_scene_instance_critical_warning_threshold_ =
         k_default_scene_instance_critical_warning_threshold;
     int scene_instance_critical_warning_threshold_before_dialog_ =
@@ -2079,6 +2185,7 @@ private:
     TableFindState creator_message_find_;
     std::string creator_message_selected_id_;
     CreatorMessageCellEdit creator_message_cell_edit_;
+    std::uint64_t creator_message_edit_revision_ = 0;
 
     void* handle_ = nullptr;
     MapModel model_;
@@ -2087,7 +2194,13 @@ private:
     bool edit_mode_enabled_ = false;
     bool edit_mode_warning_dont_show_ = false;
     bool edit_registry_loaded_ = false;
+    std::map<std::string, OtherTrainEnableDraft> other_train_enable_drafts_;
     std::map<std::string, MapElementPendingChange> pending_edit_changes_;
+    struct PendingEditCounts {
+        size_t added = 0;
+        size_t deleted = 0;
+        size_t modified = 0;
+    } pending_edit_counts_;
     bool edit_memory_matches_pending_ledger_ = true;
     std::map<std::string, MapElementPreviewSnapshot> original_edit_rows_;
     std::map<std::string, DistanceResolutionChoice> distance_resolution_choices_;
@@ -2102,14 +2215,13 @@ private:
     std::optional<NewFileCreateRequest> pending_new_file_create_request_;
     std::optional<ResourceListFileChangeRequest>
         pending_resource_list_file_change_request_;
-    std::optional<ResourceListFileChangeRequest>
-        resource_list_file_change_confirmation_;
     std::optional<std::string> pending_other_track_rename_request_;
     OtherTrackRenameState other_track_rename_;
     // Deferred editable-list context-menu actions: recorded while the ImGui
     // table/popup is rendering, executed after EndTable() so draft vectors are
     // never mutated mid-render.
     std::vector<DeferredEditableListAction> pending_editable_list_actions_;
+    std::optional<EditableListCommentDialog> editable_list_comment_dialog_;
     std::optional<SignalAspectColumnConfirmation> signal_aspect_column_confirmation_;
     NewElementWizardState new_element_wizard_;
     NewFileWizardState new_file_wizard_;
@@ -2131,12 +2243,14 @@ private:
     std::string program_status_elapsed_suffix_;
     enum class PendingEditUiOperation {
         None,
-        ApplyInspector,
+        ApplyPlanAlignment,
         ApplyNewElement,
         ApplyOtherTrackRename,
         ApplyCreatorMessages,
         Save,
         SaveAndResolveClose,
+        Undo,
+        Redo,
         Revert,
         DiscardAndResolveClose,
     };
@@ -2150,6 +2264,76 @@ private:
     };
     PendingEditUiOperationState pending_edit_ui_operation_;
 
+    using EditCompletion = std::function<void(bool)>;
+    enum class MapEditAction { Apply, Undo, Redo, Revert, Save };
+    struct QueuedMapEdit {
+        MapEditAction action = MapEditAction::Apply;
+        MapEditStep step;
+        std::optional<MapElementInspectorRequest> inspector;
+        std::string origin;
+        EditCompletion completed;
+        bool deleting = false;
+        bool alignment = false;
+        bool confirm_replacement = false;
+        std::optional<MapElementInspectorState> inspector_draft;
+        std::uint64_t inspector_version = 0;
+        std::uint64_t alignment_version = 0;
+        std::chrono::steady_clock::time_point submitted = std::chrono::steady_clock::now();
+    };
+    struct MapEditRefresh {
+        std::set<std::string> kinds;
+        bool full = false;
+        bool alignment = false;
+        bool repeater_links = false;
+    };
+    class MapEditLogCapture {
+    public:
+        explicit MapEditLogCapture(std::vector<std::string>& logs) noexcept;
+        ~MapEditLogCapture() noexcept;
+        MapEditLogCapture(const MapEditLogCapture&) = delete;
+        MapEditLogCapture& operator=(const MapEditLogCapture&) = delete;
+    };
+    struct PreparedMapEdit {
+        MapHandle handle;
+        std::shared_ptr<const KvEditReportSnapshot> report;
+        std::optional<MapModel> model;
+        std::vector<TableRow> repeater_rows;
+        std::optional<std::vector<TableRow>> signal_aspects;
+        std::optional<std::vector<TableRow>> creator_messages;
+        std::optional<std::vector<TableRow>> other_train_enables;
+        std::optional<std::vector<TableRow>> other_train_stops;
+        std::vector<std::string> logs;
+        std::string error;
+    };
+    struct ActiveMapEdit {
+        QueuedMapEdit intent;
+        MapEditLedger ledger;
+        MapEditRefresh refresh;
+        std::uint64_t generation;
+        std::uint64_t revision;
+    };
+    bool live_map_edits_ = false;
+    bool map_commit_running_ = false;
+#ifndef NDEBUG
+    bool debug_fail_map_commit_start_ = false;
+#endif
+    std::uint64_t edit_document_generation_ = 0;
+    std::uint64_t edit_working_revision_ = 0;
+    std::shared_ptr<KvEditReplay> map_edit_replay_;
+    std::deque<QueuedMapEdit> map_edit_queue_;
+    std::optional<ActiveMapEdit> active_map_edit_;
+    std::optional<QueuedMapEdit> blocked_map_edit_;
+    std::optional<PreparedMapEdit> replacement_candidate_;
+    std::optional<bool> replacement_decision_;
+    std::future<PreparedMapEdit> map_edit_future_;
+    std::thread map_edit_worker_;
+    std::vector<MapEditStep> map_edit_history_;
+    size_t map_edit_history_cursor_ = 0;
+    std::uint64_t map_insert_sequence_ = 0;
+    std::optional<PendingEditUiOperation> queued_document_save_;
+    std::set<std::string> failed_map_edit_origins_;
+    std::map<std::string, MapElementInspectorState> failed_inspector_drafts_;
+
     struct LoadResult {
         bool ok = false;
         bool notify_creator_messages = false;
@@ -2162,7 +2346,7 @@ private:
         bool edit_metadata_only = false;
         std::optional<MapViewRestoreState> view_to_restore;
         std::optional<BackgroundHistory> background_to_restore;
-        void* handle = nullptr;
+        MapHandle handle;
         MapModel model;
         std::string path;
         std::string error;
@@ -2205,41 +2389,25 @@ private:
     double cp_interval_ = 25.0;
     double unit_distance_ = 25.0;
 
-    bool show_stations_ = k_default_station_aux_info_visible;
-    bool show_station_names_ = k_default_station_aux_info_visible;
-    bool show_station_mileage_ = k_default_station_aux_info_visible;
-    bool show_gradient_pos_ = true;
-    bool show_gradient_values_ = true;
-    bool show_curve_values_ = k_default_non_station_aux_info_visible;
-    bool show_curve_gauge_markers_ = k_default_non_station_aux_info_visible;
-    bool show_curve_center_markers_ = k_default_non_station_aux_info_visible;
-    bool show_curve_function_markers_ = k_default_non_station_aux_info_visible;
-    bool show_profile_other_ = false;
-    bool show_speedlimits_ = k_default_non_station_aux_info_visible;
-    bool show_section_markers_ = k_default_non_station_aux_info_visible;
-    bool show_irregularity_markers_ = k_default_non_station_aux_info_visible;
-    bool show_beacon_markers_ = k_default_non_station_aux_info_visible;
-    bool show_pretrain_markers_ = k_default_non_station_aux_info_visible;
-    bool show_map_sound_markers_ = k_default_non_station_aux_info_visible;
-    bool show_map_sound_3d_markers_ = k_default_non_station_aux_info_visible;
-    bool show_rolling_noise_markers_ = k_default_non_station_aux_info_visible;
-    bool show_flange_noise_markers_ = k_default_non_station_aux_info_visible;
-    bool show_joint_noise_markers_ = k_default_non_station_aux_info_visible;
-    bool show_background_markers_ = k_default_non_station_aux_info_visible;
-    bool show_adhesion_markers_ = k_default_non_station_aux_info_visible;
-    bool show_cab_illuminance_markers_ = k_default_non_station_aux_info_visible;
-    bool show_fog_markers_ = k_default_non_station_aux_info_visible;
-    bool show_draw_distance_markers_ = k_default_non_station_aux_info_visible;
-    bool show_scene_owntrack_markers_ = k_default_non_station_aux_info_visible;
-    bool show_scene_current_position_on_plan_ = k_default_non_station_aux_info_visible;
-    bool show_profile_graph_ = true;
-    bool show_radius_graph_ = true;
-    bool show_othertracks_window_ = true;
 
     enum class GridMode { Fixed, Movable, None };
-    enum class Mode { Pan, Measure };
+    enum class Mode { Pan, Measure, Edit, NewAtMileage };
+    std::unique_ptr<canvas2d::AlignmentEditor> plan_alignment_;
+    std::map<std::string, OtherTrackDraft> other_track_drafts_;
+    std::optional<OtherTrackDrag> other_track_drag_;
+    std::optional<std::string> other_track_edit_completion_;
+    std::string other_track_selection_;
+    std::uint64_t other_track_draft_revision_ = 0;
+    std::uint64_t scene_other_track_preview_revision_ = 0;
+    std::uint64_t scene_other_track_preview_source_ = 0;
+    OtherTrackPreviewResult other_track_preview_;
+    std::shared_ptr<const Matrix> other_track_preview_own_;
+    std::uint64_t other_track_preview_source_ = 0;
+    std::future<OtherTrackPreviewResult> other_track_preview_future_;
+    std::thread other_track_preview_worker_;
     GridMode grid_mode_ = GridMode::Fixed;
     Mode mode_ = Mode::Pan;
+    Mode previous_navigation_mode_ = Mode::Pan;
 
     View2D plan_view_;
     bool keep_plan_view_ = false;
@@ -2266,43 +2434,11 @@ private:
     bool profile_plot_rect_valid_ = false;
     ImVec2 profile_plot_pos_ = ImVec2(0.0f, 0.0f);
     ImVec2 profile_plot_size_ = ImVec2(0.0f, 0.0f);
+    std::array<double, 4> profile_plot_limits_{};
     bool reset_profile_axes_next_ = true;
     bool reset_radius_axes_next_ = true;
 
-    bool show_station_list_window_ = false;
-    bool show_structures_window_ = false;
-    bool show_structures_between_window_ = false;
-    bool show_structure_models_window_ = false;
-    bool show_other_trains_window_ = false;
-    bool show_sound_list_window_ = false;
-    bool show_sound_3d_list_window_ = false;
-    bool show_repeaters_window_ = false;
-    bool show_signal_aspects_window_ = false;
-    bool show_signals_window_ = false;
-    bool show_sections_window_ = false;
-    bool show_variables_window_ = false;
-    bool show_creator_messages_window_ = false;
-    bool show_beacons_window_ = false;
-    bool show_irregularities_window_ = false;
-    bool show_map_sounds_window_ = false;
-    bool show_map_sound_3d_window_ = false;
-    bool show_rolling_noises_window_ = false;
-    bool show_flange_noises_window_ = false;
-    bool show_joint_noises_window_ = false;
-    bool show_backgrounds_window_ = false;
-    bool show_adhesions_window_ = false;
-    bool show_cab_illuminance_window_ = false;
-    bool show_fogs_window_ = false;
-    bool show_legacy_fogs_window_ = false;
-    bool show_lighting_window_ = false;
-    bool show_draw_distances_window_ = false;
-    bool show_speed_limits_window_ = false;
     bool show_scenario_file_window_ = false;
-    bool show_file_structure_window_ = false;
-    bool show_console_window_ = true;
-    bool show_plots_window_ = true;
-    bool show_model_preview_window_ = true;
-    bool show_scene_preview_window_ = true;
     bool focus_structures_next_ = false;
     bool focus_structures_between_next_ = false;
     bool focus_other_trains_next_ = false;
@@ -2332,7 +2468,6 @@ private:
     struct PopupState {
         bool range = false;
         bool control_points = false;
-        bool background_adjust = false;
         bool background_align = false;
         bool about = false;
         bool ui_settings = false;
@@ -2344,6 +2479,7 @@ private:
         bool revert_all_edits_confirm = false;
         bool edit_mode_warning = false;
         bool resource_list_file_change_confirm = false;
+        std::string about_text;
     };
     enum class PendingReloadAction { None, MapAndModelPreview, GeometryOnly };
     enum class PendingCloseAction { None, DisableEditMode, ExitApplication };
@@ -2375,7 +2511,8 @@ private:
     TableFindState sound_file_find_;
     TableFindState sound_3d_file_find_;
     std::vector<std::optional<PlanStructureMarker>> structure_marker_cache_;
-    std::vector<RepeaterOverlayRow> repeater_marker_cache_;
+    std::shared_ptr<const std::vector<RepeaterOverlayRow>> repeater_marker_cache_ =
+        std::make_shared<const std::vector<RepeaterOverlayRow>>();
     std::vector<std::optional<PlanSignalMarker>> signal_marker_cache_;
     std::vector<std::optional<PlanSectionMarker>> section_marker_cache_;
     std::vector<std::optional<PlanBeaconMarker>> beacon_marker_cache_;
@@ -2405,6 +2542,7 @@ private:
     struct PlanDataCache {
         bool valid = false;
         std::uint64_t source_revision = 0;
+        std::uint64_t alignment_marker_revision = 0;
         bool has_model = false;
         double distance_min = 0.0;
         double distance_max = 0.0;
@@ -2447,7 +2585,6 @@ private:
     struct MeasureHitTestCache {
         std::uint64_t plan_generation = std::numeric_limits<std::uint64_t>::max();
         double scale = 0.0;
-        double cell_size = 0.0;
         std::unordered_map<MeasureHitTestCell, std::vector<size_t>,
                            MeasureHitTestCellHash> cells;
         std::vector<size_t> unindexed_points;
@@ -2471,6 +2608,8 @@ private:
             std::array<float, 4> color{};
         };
         std::uint64_t source_revision = 0;
+        std::uint64_t alignment_revision = 0;
+        std::uint64_t alignment_marker_revision = 0;
         bool has_model = false;
         double distance_min = 0.0, distance_max = 0.0;
         bool show_other = false;
@@ -2531,7 +2670,11 @@ private:
     double plan_focus_arrow_until_ = 0.0;
     std::unique_ptr<Canvas3D> model_preview_canvas_;
     std::unique_ptr<Canvas3D> scene_preview_canvas_;
+    std::optional<CanvasImageView> canvas_image_view_;
+    CanvasImageFrame canvas_image_frame_;
+    bool canvas_image_waiting_for_dock_ = false;
     ImVec4 model_preview_bg_color_ = ImVec4(0.0f, 0.0f, 0.0f, 1.0f);
+    bool model_preview_show_reference_grid_ = false;
     bool scene_preview_started_ = false;
     bool scene_preview_dirty_ = true;
     bool scene_preview_preserve_models_on_rebuild_ = false;
@@ -2539,19 +2682,14 @@ private:
     std::optional<std::chrono::steady_clock::time_point> pending_scene_preview_started_at_;
 
     TextureImage bg_image_;
-    bool bg_show_ = true;
-    double bg_x_ = 0.0;
-    double bg_y_ = 0.0;
-    double bg_width_ = 5000.0;
-    double bg_height_ = 5000.0;
-    double bg_rotation_deg_ = 0.0;
+    canvas2d::BackgroundTransform bg_transform_{0.0, 0.0, 5000.0, 5000.0, 0.0};
     double bg_brightness_ = 100.0;
-    double pending_bg_x_ = 0.0;
-    double pending_bg_y_ = 0.0;
-    double pending_bg_width_ = 5000.0;
-    double pending_bg_height_ = 5000.0;
-    double pending_bg_rotation_deg_ = 0.0;
+    canvas2d::BackgroundTransform pending_bg_transform_ = bg_transform_;
     double pending_bg_brightness_ = 100.0;
+    bool show_background_adjust_ = false;
+    bool focus_background_adjust_next_ = false;
+    std::optional<canvas2d::BackgroundDrag> bg_drag_;
+    bool bg_left_consumed_ = false;
     int station_jump_index_ = 0;
     char distance_jump_input_[32] = {};
     int align_station1_ = 0;
@@ -2565,6 +2703,7 @@ private:
     static void log_callback(const char* message);
 
     void stop_loader();
+    std::optional<LoadResult> take_pending_load_result();
     void discard_pending_load_result();
     void publish_load_result(LoadResult result);
     MapViewRestoreState capture_map_view_state() const;
@@ -2585,8 +2724,12 @@ private:
                         bool preserve_scene_preview_models = false,
                         bool preserve_scene_preview_camera = false,
                         std::optional<MapViewRestoreState> view_to_restore = std::nullopt,
-                        bool notify_creator_messages = false);
+                        bool notify_creator_messages = false, bool start_log_session = true);
     void apply_load_result(LoadResult result);
+    void adopt_map_load_data(LoadResult& result);
+#ifndef NDEBUG
+    void adopt_headless_map(LoadResult& result, double unit_distance);
+#endif
     void begin_edit_metadata_load();
     void apply_edit_metadata_result(LoadResult result);
     void regenerate_geometry();
@@ -2596,6 +2739,7 @@ private:
     static MapModel build_model_from_handle(void* handle, const std::string& path,
                                             LoadModelOptions options);
     void clear_pending_edit_state();
+    void refresh_pending_edit_counts();
     bool has_pending_edits() const;
     bool parse_and_log_edit_report(const KvEditReportSnapshot& report,
                                    const std::string& success_prefix,
@@ -2603,19 +2747,54 @@ private:
                                    int* delete_count = nullptr,
                                    int* changed_file_count = nullptr,
                                    std::vector<DistanceResolutionRequest>* resolution_requests = nullptr);
-    bool sync_edit_memory_with_ledger(
-        const std::map<std::string, MapElementPendingChange>& changes,
-        std::vector<DistanceResolutionRequest>* resolution_requests = nullptr);
     bool apply_edit_ledger_to_preview(const std::map<std::string, MapElementPendingChange>& changes,
                                       std::optional<MapElementInspectorRequest> reload_request,
                                       bool applying_delete,
-                                      std::string resolution_origin_edit_id = {});
+                                      std::string resolution_origin_edit_id = {},
+                                      bool applying_plan_alignment = false,
+                                      EditCompletion completed = {},
+                                      bool confirm_replacement = false);
+    MapEditLedger projected_map_edit_ledger(const std::string& origin) const;
+    static MapEditRefresh map_edit_refresh(const MapEditStep& step);
+    static PreparedMapEdit prepare_map_edit(KvEditReplay* replay, const MapEditLedger& ledger,
+                                           const MapEditRefresh& refresh, const std::string& path);
+    static PreparedMapEdit prepare_map_commit(MapHandle handle);
+    bool publish_map_edit(ActiveMapEdit& edit, PreparedMapEdit& result);
+    bool consume_map_edit(ActiveMapEdit edit, PreparedMapEdit result);
+    void poll_map_edit_queue();
+    void invalidate_map_edit_queue();
+    void request_map_history_action(MapEditAction action);
+    bool map_edit_queue_busy() const;
+    void finish_resource_replacement(bool confirm);
+    void reject_map_edit(const QueuedMapEdit& edit);
+    bool retry_map_edit(const MapEditLedger& ledger);
+    void start_map_commit(bool refresh_inspector);
+    void finish_map_commit(ActiveMapEdit edit, PreparedMapEdit result);
+    bool publish_map_commit(const KvEditReportSnapshot& report, bool refresh_inspector,
+                            const std::optional<MapElementInspectorRequest>& inspector);
+    void schedule_hot_edit(std::string object, std::function<void()> submit, bool immediate = false);
+    void stage_inspector_hot_edit(bool immediate = false);
+    void stage_other_train_enable_edit(const std::string& edit_id, std::optional<std::string> time,
+                                       std::optional<std::string> distance);
+    bool apply_other_train_enable_draft(const std::string& edit_id);
+    void stage_list_hot_edit(EditableListEditState& edit, const EditableListSpec& spec,
+                             const std::string& row_id = {});
+    void flush_hot_edit(bool force);
+    bool hot_edit_input_active_ = false;
+    bool hot_edit_gesture_active_ = false;
+    std::uint64_t inspector_edit_version_ = 0;
+    std::uint64_t plan_edit_version_ = 0;
+    std::uint64_t lighting_edit_version_ = 0;
+    std::string hot_edit_object_;
+    std::function<void()> hot_edit_submit_;
+    std::chrono::steady_clock::time_point hot_edit_due_{};
     void begin_distance_resolution_workflow(
         const std::map<std::string, MapElementPendingChange>& changes,
         std::optional<MapElementInspectorRequest> reload_request,
         bool applying_delete,
         std::string origin_edit_id,
-        const std::vector<DistanceResolutionRequest>& requests);
+        const std::vector<DistanceResolutionRequest>& requests,
+        bool applying_plan_alignment = false);
     void prepare_distance_resolution_operation(
         const std::map<std::string, MapElementPendingChange>& changes);
     bool distance_resolution_choice_rejected(const DistanceResolutionChoice& choice) const;
@@ -2631,7 +2810,8 @@ private:
     bool snapshot_local_preview_row(const std::string& edit_id, const std::string& row_kind);
     void refresh_local_preview_after_edit(const std::string& row_kind,
                                           const std::string& edit_id = {});
-    void refresh_local_preview_after_edits(const std::map<std::string, std::string>& targets);
+    void refresh_local_preview_after_edits(const std::map<std::string, std::string>& targets,
+                                           bool full_refresh = false);
     void request_element_inspector(const std::string& edit_id, const std::string& row_kind);
     void process_pending_element_inspector();
     void request_element_delete(const std::string& edit_id, const std::string& row_kind,
@@ -2642,14 +2822,13 @@ private:
     void process_pending_include_file_change();
     void request_resource_list_file_change(ResourceListKind kind);
     void process_pending_resource_list_file_change();
-    bool validate_resource_list_file_change_candidate(
-        const std::map<std::string, MapElementPendingChange>& changes,
-        ResourceListKind kind);
     void request_include_file_insert(const std::string& target_file_path,
                                      bool create_new_file);
     void process_pending_include_file_insert();
     void request_new_file_create(NewFileCreateRequest request);
     void process_pending_new_file_create();
+    void create_new_project(const NewFileCreateRequest& request,
+                            const std::filesystem::path& directory);
     bool stage_new_file_reference(NewFileKind kind,
                                   const std::string& target_file_path,
                                   const std::string& selected_file);
@@ -2666,6 +2845,7 @@ private:
     bool open_element_inspector(const std::string& edit_id, const std::string& row_kind);
     bool row_has_pending_edit(const std::string& edit_id) const;
     bool row_is_pending_delete(const std::string& edit_id) const;
+    ImU32 editable_row_bg_color(const std::string& edit_id, ImU32 highlight) const;
     bool edit_actions_available() const;
     void set_edit_mode_enabled(bool enabled);
     void apply_edit_mode_enabled(bool enabled);
@@ -2673,9 +2853,11 @@ private:
     bool resolve_pending_close_action(bool save_changes);
     void finish_pending_close_action();
     bool discard_pending_edits();
+    void discard_edit_drafts();
     bool revert_all_pending_edits();
     void apply_inspector_changes();
-    bool apply_lighting_changes();
+    void resolve_inspector_z_rebase(bool adjust_distance);
+    bool apply_lighting_changes(const std::string& target = {});
     void sync_lighting_edit_state();
     bool has_unsaved_edit_state() const;
     bool has_unapplied_editable_list_drafts() const;
@@ -2694,6 +2876,9 @@ private:
     bool append_empty_list_row_draft(EditableListEditState& edit,
                                      const EditableListSpec& spec);
     void run_pending_editable_list_actions();
+    void start_editable_list_comment_action(const DeferredEditableListAction& action);
+    bool finish_editable_list_comment_dialog(bool accept);
+    void render_editable_list_comment_dialog();
     bool clear_editable_list_cell(EditableListEditState& edit,
                                   const EditableListSpec& spec,
                                   int visible_row, int column);
@@ -2721,14 +2906,19 @@ private:
     void rebind_other_editable_list_drafts(const EditableListEditState* applied);
     void reset_editable_list_find_results(const EditableListSpec& spec);
     bool navigate_repeater_inspector(bool toward_next);
-    void sync_scene_placement_edit_from_inspector();
+    bool sync_scene_placement_edit_from_inspector();
     void apply_scene_placement_drag_update(const Canvas3DPlacementDragUpdate& update);
     bool update_scene_placement_instance_from_model(const std::string& edit_id,
                                                     const std::string& row_kind);
     bool update_scene_repeater_segment_from_model(const std::string& edit_id);
+    void restore_scene_rotation_draft();
     void clear_scene_placement_edit_target();
     bool save_pending_edits(bool refresh_inspector = true);
-    bool save_pending_document_changes(bool refresh_inspector = true);
+    bool check_save_drafts();
+    std::optional<std::string> validated_edit_form_value(
+        MapElementEditFieldState& field, std::string_view row_kind, bool canonicalize_all);
+    bool commit_pending_map_edits(bool refresh_inspector);
+    bool save_pending_document_changes(bool refresh_inspector = true, bool map_saved = false);
     bool has_scenario_unsaved_changes() const;
     bool scenario_edit_actions_available() const;
     void update_scenario_route_warning();
@@ -2736,7 +2926,8 @@ private:
     std::string current_document_entry_path() const;
     void render_element_inspector();
     bool render_map_element_field_control(MapElementEditFieldState& field,
-                                          float width);
+                                          float width,
+                                          std::string_view row_kind = {});
     void render_map_element_field_inputs(
         MapElementInspectorState& inspector,
         bool render_optional_insertion_argument_toggles = false);
@@ -2744,7 +2935,8 @@ private:
     void render_section_values_edit_ui(MapElementInspectorState& inspector);
     void render_new_element_wizard();
     void open_new_element_wizard(std::optional<double> distance_prefill = std::nullopt);
-    bool open_new_element_wizard_for_template(std::string_view template_id);
+    bool open_new_element_wizard_for_template(std::string_view template_id,
+                                              std::string_view train_key = {});
     void render_new_file_wizard();
     void open_new_file_wizard(std::optional<NewFileKind> template_kind = std::nullopt);
     bool can_use_resource_key_in_new_element_wizard(
@@ -2761,23 +2953,49 @@ private:
 
     void handle_shortcuts();
     void render_menu();
+    void render_canvas_image_menu();
+    int begin_canvas_image_capture(CanvasImageView view) const;
+    void end_canvas_image_capture(int first_index, ImVec2 min, ImVec2 max);
+    std::filesystem::path choose_canvas_image_path(std::string& error);
     void render_toolbar();
     void render_status_bar();
     void render_mode_grid_controls();
+    bool plan_alignment_actions_available() const;
+    bool apply_plan_alignment_drafts();
+    OtherTrackDragFields other_track_values(size_t row_index) const;
+    std::optional<double> other_track_draft_field(size_t row_index,
+                                                 std::string_view key) const;
+    bool begin_other_track_drag(size_t row_index, OtherTrackDragSurface surface,
+                                ImVec2 mouse = {});
+    void update_other_track_drag(double distance_delta, double x_delta, double y_delta);
+    bool update_other_track_mouse_drag(double distance_delta, double x_delta, double y_delta);
+    void finish_other_track_drag();
+    void cancel_other_track_drag();
+    void clear_other_track_drafts();
+    void select_other_track_change(size_t row_index);
+    bool apply_other_track_draft(const std::string& edit_id);
+    void poll_other_track_preview();
+    void sync_scene_other_track_preview();
+    const OtherTrackPreview* other_track_preview(size_t track_index) const;
+    std::pair<double, double> other_track_display_range(size_t track_index) const;
+    TrackPoint position_other_track_marker(const OtherTrackChangeMarker& marker) const;
+    const std::string& other_track_marker_label(const OtherTrackChangeMarker& marker) const;
     void render_station_jump_combo();
     void render_distance_jump_control();
     void render_console();
     void reset_plot_axes();
     void render_plots();
-    void render_plan_canvas(ImVec2 size);
+    void render_plan_canvas(ImVec2 size, bool offscreen = false);
     std::optional<double> nearest_plan_measure_distance(
-        const PlanData& data, ImVec2 origin, ImVec2 size, ImVec2 mouse);
+        ImVec2 origin, ImVec2 size, ImVec2 mouse);
     std::vector<PlanContextMenuEntry> collect_plan_context_entries(
-        const PlanData& data, ImVec2 mouse, ImVec2 origin, ImVec2 size,
+        const PlanData& data, const std::vector<PlanCurveInterpolateMarker>* interpolate_markers,
+        const canvas2d::PlanScreenTransform& hit_transform, ImVec2 mouse, ImVec2 origin, ImVec2 size,
         float marker_canvas_margin, double marker_hover_radius_squared,
         bool enabled) const;
-    void render_profile_plot(const ProfileData& data, ImVec2 size);
-    void render_radius_plot(const ProfileData& data, ImVec2 size);
+    void render_profile_plot(const ProfileData& data, ImVec2 size, const ChartImageView* image = nullptr);
+    void render_radius_plot(const ProfileData& data, ImVec2 size, const ChartImageView* image = nullptr);
+    void render_plot_mileage(ImGuiID plot_id, bool include_profile, bool include_radius);
     void render_plan_marker_context_menu(
         const char* popup_id,
         const std::vector<PlanContextMenuEntry>& entries);
@@ -2785,6 +3003,7 @@ private:
         const PlanContextMenuEntry& entry) const;
     void render_othertracks_window();
     void render_station_list_window();
+    bool render_resource_list_header(ResourceListKind kind, NewFileKind new_file_kind);
     void render_editable_list_table(const char* table_id,
                                     const TableColumnDef* columns,
                                     int column_count,
@@ -2860,12 +3079,14 @@ private:
     void render_text_preview_window();
     void render_model_preview_window();
     void render_scene_preview_window();
+    Canvas3DSceneUiText scene_preview_ui_text() const;
     void preview_structure_model(const std::string& path);
     void open_model_preview_file();
     void reload_model_preview();
     void start_scene_preview();
     void stop_scene_preview();
     double rebuild_scene_preview(bool preserve_loaded_models = false, bool preserve_camera = false);
+    void invalidate_scene_preview_preserving_view();
     void finish_pending_scene_preview_load_timing();
     void reload_scene_preview_models();
     void sync_scene_preview_track_visibility();
@@ -2881,11 +3102,11 @@ private:
     void render_scenario_route_pick_popup();
     void confirm_scenario_route_selection();
     void setup_initial_dockspace(ImGuiID dockspace_id);
-    WindowVisibilitySettings current_window_visibility() const;
+    const WindowVisibilitySettings& current_window_visibility() const;
     void apply_window_visibility_settings(const WindowVisibilitySettings& visibility);
     View2DSettings current_view_2d_settings() const;
     void apply_view_2d_settings(const View2DSettings& settings);
-    View3DSettings current_view_3d_settings() const;
+    const View3DSettings& current_view_3d_settings() const;
     void apply_view_3d_settings(const View3DSettings& settings);
     void apply_scene_draw_distance_to_canvas(int distance_m);
     void apply_scene_edit_component_size_to_canvas(int size_percent);
@@ -2900,9 +3121,13 @@ private:
     void restore_scene_settings_preview();
     void save_runtime_settings_if_changed();
     bool persist_user_settings();
+    void capture_runtime_settings();
+    bool write_runtime_settings();
     void invalidate_table_cache();
     void ensure_table_cache();
     void refresh_speed_limit_table_cache();
+    void reset_speed_limit_navigation();
+    void refresh_creator_message_table_cache();
     void reset_structure_model_find_results();
     void run_structure_model_find();
     void run_unused_structure_model_search();
@@ -2934,68 +3159,34 @@ private:
     void locate_signal_row_on_plan(size_t row_index);
     void locate_signal_row_in_list(size_t row_index);
     void locate_signal_row_in_scene_preview(size_t row_index);
-    void locate_section_row_on_plan(size_t row_index);
-    void locate_section_row_in_list(size_t row_index);
-    void locate_standard_marker_on_plan(
-        const std::vector<std::optional<PlanMarker>>& cache,
-        size_t row_index, bool& markers_visible);
-    void locate_standard_marker_in_list(
-        const std::vector<std::optional<PlanMarker>>& cache,
-        size_t row_index, bool& window_visible, bool& focus_window,
-        int& scroll_row, int& highlight_row);
-    void locate_beacon_row_on_plan(size_t row_index);
-    void locate_beacon_row_in_list(size_t row_index);
+    struct StandardMarkerNavigation;
+    static const StandardMarkerNavigation* standard_marker_navigation(Canvas3DSceneMarkerListKind kind);
+    void locate_marker_row_on_plan(Canvas3DSceneMarkerListKind kind, size_t row_index);
+    void locate_marker_row_in_list(Canvas3DSceneMarkerListKind kind, size_t row_index);
+    void locate_scene_marker_row_in_scene_preview(Canvas3DSceneMarkerListKind kind, size_t row_index);
     void locate_other_train_stop_row_on_plan(size_t row_index);
     void locate_other_train_stop_row_in_list(size_t row_index);
-    void locate_irregularity_row_on_plan(size_t row_index);
-    void locate_irregularity_row_in_list(size_t row_index);
-    void locate_map_sound_row_on_plan(size_t row_index);
-    void locate_map_sound_row_in_list(size_t row_index);
-    void locate_map_sound_3d_row_on_plan(size_t row_index);
-    void locate_map_sound_3d_row_in_list(size_t row_index);
-    void locate_rolling_noise_row_on_plan(size_t row_index);
-    void locate_rolling_noise_row_in_list(size_t row_index);
-    void locate_flange_noise_row_on_plan(size_t row_index);
-    void locate_flange_noise_row_in_list(size_t row_index);
-    void locate_joint_noise_row_on_plan(size_t row_index);
-    void locate_joint_noise_row_in_list(size_t row_index);
-    void locate_background_row_on_plan(size_t row_index);
-    void locate_background_row_in_list(size_t row_index);
-    void locate_adhesion_row_on_plan(size_t row_index);
-    void locate_adhesion_row_in_list(size_t row_index);
-    void locate_cab_illuminance_row_on_plan(size_t row_index);
-    void locate_cab_illuminance_row_in_list(size_t row_index);
-    void locate_fog_row_on_plan(size_t row_index);
-    void locate_fog_row_in_list(size_t row_index);
-    void locate_legacy_fog_row_on_plan(size_t row_index);
-    void locate_legacy_fog_row_in_list(size_t row_index);
-    void locate_draw_distance_row_on_plan(size_t row_index);
-    void locate_draw_distance_row_in_list(size_t row_index);
-    void locate_speed_limit_row_on_plan(size_t row_index);
-    void locate_speed_limit_row_in_list(size_t row_index);
-    void locate_scene_marker_row_in_list(Canvas3DSceneMarkerListKind list_kind,
-                                         size_t row_index);
-    void locate_scene_marker_row_in_scene_preview(Canvas3DSceneMarkerListKind list_kind,
-                                                   size_t row_index);
     bool can_locate_scene_preview_row() const;
 
     double current_plan_origin_angle() const;
-    PlanData build_plan_data(bool include_other_tracks = true) const;
+    const canvas2d::AlignmentReprojection* alignment_reprojection() const;
+    PlanData build_plan_data() const;
+    void fit_plan_view(const PlanData& data, ImVec2 size);
     const PlanData& current_plan_data();
     ProfileData build_profile_data() const;
     const ProfileData& current_profile_data();
     size_t nearest_own_index(double distance) const;
-    double interp_own_z(double distance) const;
     std::optional<TrackPoint> track_info_at(double distance) const;
     std::optional<SpeedLimit> speed_at(double distance) const;
+    bool is_2d_mileage_mode() const { return mode_ == Mode::Measure || mode_ == Mode::NewAtMileage; }
     void clear_measure();
+    void set_2d_mode(Mode mode);
     void update_measure(double distance);
     void center_plan_at_distance(double distance);
     void focus_plan_at_distance(double distance);
     std::optional<ImVec2> plan_point_from_model_xy(double x, double y) const;
-    void focus_plan_at_model_point(double x, double y);
+    void focus_plan_at_model_point(double x, double y, std::optional<double> distance = std::nullopt);
     void request_plot_focus(double distance, bool include_profile, bool include_radius);
-    void handle_measure_plot_double_click(bool include_profile, bool include_radius);
     void jump_to_distance(double distance);
     bool export_csv_to_directory(const std::filesystem::path& dir, std::string& error) const;
     void export_csv();
@@ -3007,13 +3198,30 @@ private:
     BackgroundHistory current_background_history() const;
     void sync_pending_background_values();
     void apply_pending_background_values(bool save_history_entry);
+    void render_background_adjust_window();
+    void close_background_adjust();
+    void cancel_background_drag();
     bool apply_background_history(const BackgroundHistory& background);
     void clear_background_image();
     bool load_background_image(const std::string& path, bool reset_parameters = true);
-    bool rebuild_background_texture();
+    const canvas2d::BackgroundTransform& displayed_background_transform() const;
     std::optional<ImVec2> background_uv_from_world(ImVec2 world) const;
-    void draw_background(ImDrawList* draw, const View2D& view, ImVec2 origin, ImVec2 size);
+    std::optional<canvas2d::BackgroundQuad> draw_background(ImDrawList* draw, ImVec2 origin,
+                                                           ImVec2 size) const;
+    bool background_handles_available() const;
+    bool process_background_drag(ImVec2 origin, ImVec2 size, float handle_scale,
+                                 bool hovered, bool mouse_input);
+    void draw_background_handles(ImDrawList* draw, const canvas2d::BackgroundQuad& quad,
+                                 float handle_scale, bool hovered) const;
+#ifndef NDEBUG
+    bool debug_background_drag_contract(const std::filesystem::path& directory, std::ostream& out);
+#endif
     void apply_background_alignment();
+    std::string choose_windows_file(
+        std::initializer_list<std::pair<std::wstring_view, const wchar_t*>> filters,
+        const std::string& initial_directory = {}, const wchar_t* title = nullptr,
+        unsigned long filter_index = 0, const wchar_t* save_extension = nullptr,
+        std::string* export_error = nullptr);
     std::string open_map_dialog();
     std::string open_map_dialog(const std::string& initial_directory,
                                 const char* title_key = "dialog.select_scenario_file");
@@ -3035,9 +3243,7 @@ enum class Canvas3DSceneEditKind;
 extern App* g_app;
 void wake_main_window();
 
-unsigned char ascii_lower(unsigned char ch) noexcept;
-const ImWchar* application_font_glyph_ranges(ImFontAtlas& fonts);
-void merge_required_symbol_glyphs(ImFontAtlas& fonts, float font_size);
+bool load_application_fonts(ImFontAtlas& fonts, float dpi_scale);
 LogSeverity classify_log_severity(std::string_view text) noexcept;
 ImVec4 main_bar_background_color();
 ImVec4 darkened_theme_color(ImVec4 color) noexcept;
@@ -3046,6 +3252,7 @@ std::string format_elapsed_seconds_value(double elapsed_seconds);
 const std::string& edit_field_buffer_text(const MapElementEditFieldState& field);
 void set_edit_field_buffer(MapElementEditFieldState& field, const std::string& value);
 bool parse_gui_edit_number(const std::string& text, double* parsed_value = nullptr);
+std::optional<double> parse_complete_finite_number(const std::string& text);
 MapElementNumericChoiceSet map_element_numeric_choices(
     MapElementNumericConstraint constraint);
 int gui_numeric_choice_option_index(double value, MapElementNumericConstraint constraint);
@@ -3077,8 +3284,8 @@ ListAssetSourcePathResult make_list_asset_source_path(
 std::string list_asset_picker_initial_directory(const std::string& resolved_file,
                                                 const std::string& list_file);
 bool create_utf8_bve_file_exclusive(const std::filesystem::path& path,
-                                    std::string_view header,
-                                    std::string& error);
+                                    std::string_view content,
+                                    std::string& error, bool validate_scenario = false);
 bool create_utf8_bve_map_file_exclusive(const std::filesystem::path& path,
                                         std::string& error);
 // Builds the official BveTs Scenario 2.00 file body for a new file from the
@@ -3095,6 +3302,9 @@ bool new_file_resource_list_is_already_referenced(
     const std::map<std::string, MapElementPendingChange>& changes,
     NewFileKind kind);
 const char* resource_list_name_translation_key(ResourceListKind kind);
+std::vector<TableRow> hydrate_repeater_rows(const KvMapSnapshot& snapshot);
+std::vector<TableRow> hydrate_other_train_enable_rows(const KvMapSnapshot& snapshot);
+std::vector<TableRow> hydrate_other_train_stop_rows(const KvMapSnapshot& snapshot);
 std::vector<TableRow> hydrate_signal_aspect_rows(const KvMapSnapshot& snapshot);
 void bind_station_position_edit_ids(MapModel& model);
 void rebuild_speed_limit_runtime_cache(MapModel& model);
@@ -3113,7 +3323,7 @@ struct RepeaterDeleteChain {
 };
 
 std::optional<RepeaterDeleteChain> repeater_delete_chain_for_edit_id(
-    const std::vector<TableRow>& rows, const std::string& edit_id);
+    const MapModel& model, const std::string& edit_id);
 std::string expected_source_hash_for_edit_target(
     const MapModel& model,
     const std::map<std::string, MapElementPendingChange>& pending_changes,
@@ -3147,6 +3357,8 @@ Canvas3DPlacementEditTarget scene_edit_target_from_row(
     const TableRow& row,
     Canvas3DSceneEditKind kind,
     std::string model_path = {});
+bool environment_edit_fields_complete(const MapElementInspectorState& values,
+                                      std::string_view row_kind, bool full_fog);
 void normalize_station_preview_rows(MapModel& model);
 
 bool is_repeater_structure_key_field(const MapElementEditFieldState& field);
@@ -3168,8 +3380,7 @@ const EditSourceFileInfo* find_model_source_file(const MapModel& model,
                                                  const std::string& path);
 MapElementKeySource map_element_key_source_for_field(
     std::string_view row_kind, std::string_view field_key) noexcept;
-std::vector<std::string> repeater_structure_keys(const TableRow& row);
-void set_repeater_structure_keys(TableRow& row, const std::vector<std::string>& keys);
+void set_repeater_structure_keys(TableRow& row, std::vector<std::string> keys);
 void replace_repeater_structure_key_fields(
     MapElementInspectorState& inspector,
     const std::vector<std::string>& structure_keys);

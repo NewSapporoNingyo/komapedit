@@ -6,6 +6,8 @@
 
 #include "maploader.h"
 #include "repeater_linkage.h"
+#include "../maploader_tasks.h"
+#include "../../shared/track_event_cursor.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -27,6 +29,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -48,6 +51,46 @@ void check(bool condition, const char* message) {
     if (condition) return;
     ++failures;
     std::cerr << "FAIL: " << message << '\n';
+}
+
+void bounded_tasks_contract() {
+    using namespace kme::maploader::detail;
+    struct StartFailure {
+        int& moves;
+
+        explicit StartFailure(int& count) : moves(count) {}
+        StartFailure(StartFailure&& other) : moves(other.moves) {
+            if (++moves == 3) {
+                throw std::system_error(std::make_error_code(
+                    std::errc::resource_unavailable_try_again));
+            }
+        }
+        void operator()() const {}
+    };
+
+    int moves = 0;
+    bool startup_error = false;
+    try {
+        launch_bounded_maploader_task(StartFailure(moves)).wait();
+    } catch (const std::system_error& error) {
+        startup_error = error.code() == std::errc::resource_unavailable_try_again;
+    }
+    check(startup_error && g_active_maploader_tasks == 0,
+          "bounded task startup propagates the error and releases its slot");
+    check(launch_bounded_maploader_task([] { return 1; }).get() == 1 &&
+              g_active_maploader_tasks == 0,
+          "bounded task startup can be retried");
+
+    for (size_t index = 0; index < k_max_parallel_maploader_tasks; ++index) {
+        check(try_acquire_maploader_task_slot(), "bounded task reserve available slot");
+    }
+    auto overflow = launch_bounded_maploader_task([] { return 2; });
+    check(overflow.wait_for(std::chrono::seconds{0}) == std::future_status::deferred &&
+              overflow.get() == 2 && g_active_maploader_tasks == k_max_parallel_maploader_tasks,
+          "a saturated task pool defers work without claiming another slot");
+    for (size_t index = 0; index < k_max_parallel_maploader_tasks; ++index) {
+        release_maploader_task_slot();
+    }
 }
 
 template <typename T>
@@ -458,7 +501,8 @@ int scenario_route_contract();
 void light_contract();
 
 int snapshot_contract() {
-    static_assert(KV_MAPLOADER_API_VERSION == 13u, "maploader API contract version");
+    static_assert(KV_MAPLOADER_API_VERSION == 15u, "maploader API contract version");
+    static_assert(KV_MAP_SNAPSHOT_VERSION == 10u, "map snapshot contract version");
     static_assert(KV_SCENARIO_EDIT_DOCUMENT_VERSION == 2u,
                   "Scenario edit document contract version");
     TempFixture fixture(true);
@@ -1081,6 +1125,34 @@ int scenario_route_contract() {
         return kv_load_scenario_snapshot(path.u8string().c_str(),
                                          KV_SCENARIO_SNAPSHOT_VERSION);
     };
+    auto save_vehicle_draft = [&](const std::filesystem::path& path,
+                                  const KvScenarioSnapshot& baseline,
+                                  const std::vector<KvScenarioEditPathRow>& vehicles,
+                                  const std::string& title) {
+        const auto view = [&](KvStringRef ref) {
+            return KvUtf8View{baseline.string_data + ref.offset, ref.length};
+        };
+        std::vector<KvScenarioEditPathRow> routes;
+        for (uint64_t i = 0; i < baseline.route_count; ++i) {
+            const auto& row = baseline.routes[i];
+            routes.push_back({view(row.path), row.weight, row.has_explicit_weight, 0u});
+        }
+        KvScenarioEditDocument edit{};
+        edit.version = KV_SCENARIO_EDIT_DOCUMENT_VERSION;
+        edit.structure_size = sizeof(edit);
+        edit.expected_source_hash = view(baseline.source_hash);
+        edit.title = utf8_view(title);
+        edit.routes = routes.data();
+        edit.route_count = routes.size();
+        edit.route_title = view(baseline.route_title);
+        edit.vehicles = vehicles.data();
+        edit.vehicle_count = vehicles.size();
+        edit.vehicle_title = view(baseline.vehicle_title);
+        edit.author = view(baseline.author);
+        edit.image = view(baseline.image);
+        edit.comment = view(baseline.comment);
+        return kv_save_scenario_document(path.u8string().c_str(), &edit);
+    };
 
     std::filesystem::create_directories(directory / "maps");
     write_bytes(directory / "maps" / "map-a.txt", "BveTs Map 2.02:utf-8\n0;\n");
@@ -1246,7 +1318,8 @@ int scenario_route_contract() {
         const KvScenarioSnapshot* snapshot =
             load_snapshot(directory / "vehicle-missing.txt");
         check(snapshot != nullptr && snapshot->route_count == 1 &&
-                  snapshot->vehicle_count == 0,
+                  snapshot->vehicle_count == 0 &&
+                  (snapshot->present_fields & KV_SCENARIO_FIELD_VEHICLE) == 0,
               "scenario snapshot loads without a Vehicle entry");
         kv_free_scenario_snapshot(snapshot);
         auto [candidates, count] = resolve(directory / "vehicle-missing.txt");
@@ -1259,6 +1332,40 @@ int scenario_route_contract() {
                   "missing Vehicle does not block the map load");
         }
         kv_free_scenario_candidates(candidates);
+    }
+
+    for (const std::string value : {"", "   \t", " ; keep comment", " # keep comment"}) {
+        const auto path = directory / "vehicle-empty.txt";
+        write_bytes(path, "BveTs Scenario 2.00\nRoute = maps\\map-a.txt\nVehicle =" + value + "\n");
+        {
+            std::lock_guard<std::mutex> lock(diagnostic_log_mutex);
+            diagnostic_logs.clear();
+        }
+        kv_set_log_callback(diagnostic_log_callback);
+        const KvScenarioSnapshot* snapshot = load_snapshot(path);
+        check(snapshot && snapshot->vehicle_count == 0 &&
+                  (snapshot->present_fields & KV_SCENARIO_FIELD_VEHICLE) != 0,
+              "empty Vehicle retains its presence bit with zero candidates");
+        kv_free_scenario_snapshot(snapshot);
+        auto [candidates, count] = resolve(path);
+        check(candidates && count == 1, "empty Vehicle resolves the valid Route");
+        if (candidates && count == 1) {
+            MapHandle handle(kv_load_map_ex(candidates[0].resolved_path, 25.0, KV_LOAD_PREVIEW));
+            check(handle.value != nullptr, "empty Vehicle permits map loading");
+        }
+        kv_free_scenario_candidates(candidates);
+        kv_set_log_callback(nullptr);
+        {
+            std::lock_guard<std::mutex> lock(diagnostic_log_mutex);
+            check(std::any_of(diagnostic_logs.begin(), diagnostic_logs.end(), [](const auto& log) {
+                return log.find("[WARN]") != std::string::npos &&
+                       log.find("empty Vehicle") != std::string::npos;
+            }), "empty Vehicle emits a warning");
+            check(std::none_of(diagnostic_logs.begin(), diagnostic_logs.end(), [](const auto& log) {
+                return log.find("[ERROR]") != std::string::npos;
+            }), "empty Vehicle loading diagnostics stay at warning severity");
+            diagnostic_logs.clear();
+        }
     }
 
     // A Vehicle entry whose target does not exist is preview-only data; it
@@ -1379,6 +1486,15 @@ int scenario_route_contract() {
     expect_failure("wrongheader.txt",
                    "BveTs Map 2.02:utf-8\n0;\n",
                    "Invalid file header", "map header rejected by resolver");
+    expect_failure("vehicle-empty-term.txt",
+                   "BveTs Scenario 2.00\nRoute = maps\\map-a.txt\nVehicle = train.txt |\n",
+                   "empty candidate", "empty Vehicle term rejected");
+    expect_failure("vehicle-weight-without-path.txt",
+                   "BveTs Scenario 2.00\nRoute = maps\\map-a.txt\nVehicle = * 1\n",
+                   "empty candidate", "Vehicle weight requires a path");
+    expect_failure("vehicle-zero-weight.txt",
+                   "BveTs Scenario 2.00\nRoute = maps\\map-a.txt\nVehicle = train.txt * 0\n",
+                   "weight", "non-positive Vehicle weight rejected");
 
     // Scenario source-backed editing writes only the requested draft, keeps
     // duplicate/unknown/comment rows intact, and returns a fresh v2 snapshot.
@@ -1613,9 +1729,7 @@ int scenario_route_contract() {
         }
     }
 
-    // Missing scalar fields are inserted only when the draft contains a
-    // non-empty value. Missing Route/Vehicle fields remain outside the
-    // candidate insertion surface.
+    // Missing scalar fields are inserted when the draft supplies a value.
     {
         const std::filesystem::path path = directory / "missing-scalars.txt";
         write_bytes(path,
@@ -1797,6 +1911,108 @@ int scenario_route_contract() {
         std::ifstream file(path, std::ios::binary);
         return std::string((std::istreambuf_iterator<char>(file)), {});
     };
+    struct VehicleEditCase {
+        const char* name;
+        const char* source;
+        bool weighted;
+    };
+    const VehicleEditCase vehicle_edit_cases[]{
+        {"missing-single", "", false},
+        {"missing-weighted", "", true},
+        {"empty", "Vehicle = \t ; keep\n", false},
+        {"duplicate-empty", "Vehicle = old.txt\nVehicle = \t ; keep\n", true},
+    };
+    const std::string vehicle_a = "trains\\train-a.txt";
+    const std::string vehicle_b = "trains\\train-b.txt";
+    const std::string empty_path;
+    for (const auto& test : vehicle_edit_cases) {
+        const auto path = directory / (std::string("vehicle-edit-") + test.name + ".txt");
+        const std::string original =
+            std::string("BveTs Scenario 2.00\nTitle = Before\nRoute = maps\\map-a.txt\n"
+                        "Unknown = untouched\n") + test.source;
+        write_bytes(path, original);
+        const KvScenarioSnapshot* baseline = load_snapshot(path);
+        check(baseline != nullptr, "empty or missing Vehicle edit baseline loads");
+        if (!baseline) continue;
+        const KvScenarioSnapshot* preserved = save_vehicle_draft(path, *baseline, {}, "After");
+        kv_free_scenario_snapshot(baseline);
+        check(preserved != nullptr, "other fields save with empty or missing Vehicle");
+        if (!preserved) continue;
+        std::string expected = original;
+        expected.replace(expected.find("Before"), 6, "After");
+        check(read_bytes(path) == expected,
+              "saving other fields preserves the empty or missing Vehicle source");
+        const std::vector<KvScenarioEditPathRow> invalid_rows{
+            {utf8_view(empty_path), 1.0, 0u, 0u},
+            {utf8_view(vehicle_a), 0.0, 1u, 0u},
+        };
+        for (const auto& row : invalid_rows) {
+            const KvScenarioSnapshot* rejected = save_vehicle_draft(path, *preserved, {row}, "After");
+            check(rejected == nullptr, "invalid new Vehicle candidate rejected");
+            kv_free_scenario_snapshot(rejected);
+            check(read_bytes(path) == expected, "invalid Vehicle draft preserves source bytes");
+        }
+        const KvScenarioSnapshot* mixed = save_vehicle_draft(path, *preserved,
+            {{utf8_view(vehicle_a), 1.0, 0u, 0u}, {utf8_view(empty_path), 1.0, 0u, 0u}}, "After");
+        check(mixed == nullptr, "Vehicle candidate lists require every path");
+        kv_free_scenario_snapshot(mixed);
+        check(read_bytes(path) == expected, "empty Vehicle term preserves source bytes");
+        const std::vector<KvScenarioEditPathRow> vehicles = test.weighted
+            ? std::vector<KvScenarioEditPathRow>{{utf8_view(vehicle_b), 2.5, 1u, 0u},
+                                               {utf8_view(vehicle_a), 1.0, 0u, 0u}}
+            : std::vector<KvScenarioEditPathRow>{{utf8_view(vehicle_a), 1.0, 0u, 0u}};
+        const std::string value = test.weighted ? vehicle_b + " * 2.5 | " + vehicle_a : vehicle_a;
+        const KvScenarioSnapshot* filled = save_vehicle_draft(path, *preserved, vehicles, "After");
+        kv_free_scenario_snapshot(preserved);
+        check(filled && filled->vehicle_count == vehicles.size() &&
+                  (filled->present_fields & KV_SCENARIO_FIELD_VEHICLE) != 0,
+              "Vehicle insertion or fill saves candidate count and presence");
+        if (!filled) continue;
+        for (size_t i = 0; i < vehicles.size(); ++i) {
+            check(scenario_string(*filled, filled->vehicles[i].path) ==
+                      std::string(vehicles[i].path.data, static_cast<size_t>(vehicles[i].path.length)) &&
+                      nearly_equal(filled->vehicles[i].weight, vehicles[i].weight) &&
+                      filled->vehicles[i].has_explicit_weight == vehicles[i].has_explicit_weight,
+                  "inserted Vehicle paths, order and weights round-trip");
+        }
+        const bool missing = std::string_view(test.source).empty();
+        if (missing) {
+            expected += "Vehicle = " + value + "\n";
+        } else {
+            expected.insert(expected.rfind("; keep"), value + " ");
+        }
+        check(read_bytes(path) == expected,
+              "Vehicle insertion preserves comments, unknown rows and earlier duplicate fields");
+        const KvScenarioSnapshot* cleared = save_vehicle_draft(path, *filled, {}, "After");
+        kv_free_scenario_snapshot(filled);
+        check(cleared && cleared->vehicle_count == 0 &&
+                  (cleared->present_fields & KV_SCENARIO_FIELD_VEHICLE) != 0,
+              "clearing Vehicle retains an empty field");
+        kv_free_scenario_snapshot(cleared);
+        expected.erase(expected.rfind(value), value.size());
+        check(read_bytes(path) == expected, "Vehicle clearing preserves surrounding source bytes");
+        const KvScenarioSnapshot* reloaded = load_snapshot(path);
+        check(reloaded && reloaded->vehicle_count == 0 &&
+                  (reloaded->present_fields & KV_SCENARIO_FIELD_VEHICLE) != 0,
+              "cleared Vehicle survives reload");
+        kv_free_scenario_snapshot(reloaded);
+    }
+    {
+        const auto path = directory / "vehicle-empty-eof.txt";
+        write_bytes(path, "BveTs Scenario 2.00\nRoute = maps\\map-a.txt\nVehicle =");
+        const KvScenarioSnapshot* baseline = load_snapshot(path);
+        check(baseline != nullptr, "empty Vehicle at EOF loads");
+        if (baseline) {
+            const KvScenarioSnapshot* saved = save_vehicle_draft(
+                path, *baseline, {{utf8_view(vehicle_a), 1.0, 0u, 0u}}, "Inserted");
+            check(saved != nullptr, "empty final Vehicle and missing scalar save together");
+            kv_free_scenario_snapshot(saved);
+            check(read_bytes(path) == "BveTs Scenario 2.00\nRoute = maps\\map-a.txt\nVehicle =" +
+                      vehicle_a + "\nTitle = Inserted\n",
+                  "EOF insertion keeps the Vehicle value before appended scalar fields");
+            kv_free_scenario_snapshot(baseline);
+        }
+    }
     auto make_scenario_edit = [&](const KvScenarioSnapshot& baseline,
                                   std::string& hash,
                                   std::string& title,
@@ -1877,6 +2093,51 @@ int scenario_route_contract() {
                             0u, "bad # title");
             kv_free_scenario_snapshot(baseline);
         }
+    }
+
+    {
+        const auto path = directory / "wide-space-fields.txt";
+        const std::string original =
+            u8"BveTs Scenario 2.00:utf-8\r\n"
+            u8"Title = Earlier\r\n"
+            u8"　Title　= Before　 ; keep title comment\r\n"
+            u8" Route　=　maps\\map-a.txt　* 2　 # keep Route comment\r\n"
+            u8"　Vehicle　= train.txt　";
+        write_bytes(path, original);
+        const auto* baseline = load_snapshot(path);
+        check(baseline && baseline->route_count == 1 &&
+                  baseline->routes[0].weight == 2.0 &&
+                  scenario_string(*baseline, baseline->title) == "Before",
+              "Scenario reader handles wide whitespace and the last effective field");
+        if (baseline) {
+            const std::string vehicle = "train.txt";
+            const auto* saved = save_vehicle_draft(
+                path, *baseline, {{utf8_view(vehicle), 1.0, 0u, 0u}}, "After");
+            std::string expected = original;
+            expected.replace(expected.find("Before"), 6, "After");
+            check(saved && scenario_string(*saved, saved->title) == "After" &&
+                      read_bytes(path) == expected,
+                  "Scenario Save changes the effective value and preserves surrounding bytes");
+            kv_free_scenario_snapshot(saved);
+        }
+        kv_free_scenario_snapshot(baseline);
+    }
+
+    {
+        const auto map = directory / "wide-space-map.txt";
+        write_bytes(map, u8"BveTs Map 2.02:utf-8\n$ offset　= 10;\n$offset;\nCurve　. Begin(450);\n");
+        MapHandle spaced(kv_load_map_ex(map.u8string().c_str(), 25.0, KV_LOAD_EDIT_METADATA));
+        KvMapSnapshot parsed{};
+        check(spaced.value &&
+                  kv_get_map_snapshot(spaced.value, KV_MAP_SNAPSHOT_VERSION,
+                                      &parsed, sizeof(parsed)) &&
+                  parsed.curve_count == 1 && nearly_equal(parsed.curves[0].distance, 10.0),
+              "Map statement lookahead shares the wide-space tokenizer");
+        MapHandle invalid_utf8(kv_load_map_ex("\xff-invalid-map.txt", 25.0, KV_LOAD_EDIT_METADATA));
+        const auto* error = kv_get_last_error();
+        check(!invalid_utf8.value && error &&
+                  std::string_view(error).find("UTF-8 path decode failed") != std::string_view::npos,
+              "Map rejects invalid UTF-8 on the file path boundary");
     }
 
     // The expected source hash is a disk concurrency guard. An external
@@ -1978,14 +2239,13 @@ int scenario_route_contract() {
         if (!baseline) continue;
         std::string hash = scenario_string(*baseline, baseline->source_hash);
         std::string title = std::string("After ") + encoding_case.name;
-        std::string original_title_bytes = "Title = Before";
-        std::string replacement_title_bytes = "Title = " + title;
         const std::string_view encoding_name = encoding_case.name;
-        if (encoding_name == "utf16-le" || encoding_name == "utf16-be") {
-            const bool little_endian = encoding_name == "utf16-le";
-            original_title_bytes = utf16_bytes(original_title_bytes, little_endian).substr(2);
-            replacement_title_bytes = utf16_bytes(replacement_title_bytes, little_endian).substr(2);
-        }
+        const auto encode_ascii = [&](const std::string& text) {
+            return encoding_name == "utf16-le" || encoding_name == "utf16-be"
+                ? utf16_bytes(text, encoding_name == "utf16-le").substr(2) : text;
+        };
+        const std::string original_title_bytes = encode_ascii("Title = Before");
+        const std::string replacement_title_bytes = encode_ascii("Title = " + title);
         std::string expected_bytes = encoding_case.bytes;
         const size_t title_offset = expected_bytes.find(original_title_bytes);
         check(title_offset != std::string::npos,
@@ -2024,6 +2284,46 @@ int scenario_route_contract() {
               (std::string(encoding_case.name) +
                " complete encoded document changes only Title, preserving every newline and code unit").c_str());
         kv_free_scenario_snapshot(baseline);
+
+        for (const bool missing : {false, true}) {
+            const auto vehicle_path = directory / (std::string("encoding-vehicle-") +
+                encoding_case.name + (missing ? "-missing.txt" : "-empty.txt"));
+            const std::string vehicle_line = encode_ascii("Vehicle = train.txt") + encoding_case.newline_bytes;
+            const std::string empty_line = encode_ascii("Vehicle = ; keep") + encoding_case.newline_bytes;
+            std::string vehicle_bytes = encoding_case.bytes;
+            vehicle_bytes.replace(vehicle_bytes.find(vehicle_line), vehicle_line.size(),
+                                  missing ? std::string{} : empty_line);
+            write_bytes(vehicle_path, vehicle_bytes);
+            const KvScenarioSnapshot* vehicle_baseline = load_snapshot(vehicle_path);
+            check(vehicle_baseline != nullptr, "encoded empty or missing Vehicle loads");
+            if (!vehicle_baseline) continue;
+            const KvScenarioSnapshot* filled = save_vehicle_draft(
+                vehicle_path, *vehicle_baseline, {vehicle_row}, "Before");
+            kv_free_scenario_snapshot(vehicle_baseline);
+            check(filled && filled->vehicle_count == 1 &&
+                      scenario_string(*filled, filled->vehicles[0].path) == vehicle,
+                  "encoded Vehicle insertion round-trips");
+            if (!filled) continue;
+            if (missing) {
+                vehicle_bytes += vehicle_line;
+            } else {
+                const std::string filled_line = encode_ascii("Vehicle = train.txt ; keep") +
+                    encoding_case.newline_bytes;
+                vehicle_bytes.replace(vehicle_bytes.find(empty_line), empty_line.size(), filled_line);
+            }
+            check(read_bytes(vehicle_path) == vehicle_bytes,
+                  "Vehicle insertion preserves exact encoded bytes, BOM and newlines");
+            const KvScenarioSnapshot* cleared = save_vehicle_draft(vehicle_path, *filled, {}, "Before");
+            kv_free_scenario_snapshot(filled);
+            check(cleared && cleared->vehicle_count == 0 &&
+                      (cleared->present_fields & KV_SCENARIO_FIELD_VEHICLE) != 0,
+                  "encoded Vehicle clearing retains an empty field");
+            kv_free_scenario_snapshot(cleared);
+            const std::string encoded_vehicle = encode_ascii(vehicle);
+            vehicle_bytes.erase(vehicle_bytes.rfind(encoded_vehicle), encoded_vehicle.size());
+            check(read_bytes(vehicle_path) == vehicle_bytes,
+                  "Vehicle clearing preserves exact encoded bytes, BOM and newlines");
+        }
     }
 
     // CP932 cannot represent arbitrary Unicode drafts; writeback rejects the
@@ -2092,6 +2392,109 @@ struct UpdateBatch {
         batch = KvEditBatch{&change, 1, &field, 1};
     }
 };
+
+void review_format_contract() {
+    TempFixture fixture;
+    const auto sound = fixture.directory / "review-sound.csv";
+    const auto sound3d = fixture.directory / "review-sound3d.csv";
+    const std::string original =
+        "BveTs Sound List 2.00\r\n"
+        "omit,omit.wav\r\n"
+        "blank,blank.wav,\r\n"
+        "valid,valid.wav,3\r\n"
+        "bad,bad.wav,abc # keep this comment\r\n"
+        "zero,zero.wav,0\r\n"
+        "negative,negative.wav,-1\r\n"
+        "overflow,overflow.wav,999999999999999999999\r\n";
+    std::ofstream(sound, std::ios::binary) << original;
+    std::ofstream(sound3d, std::ios::binary) << original;
+    std::ofstream map(fixture.map_path, std::ios::binary);
+    map
+        << "BveTs Map 2.02\n"
+           "0; Sound.Load('review-sound.csv'); Sound3D.Load('review-sound3d.csv');\n"
+           "5; Curve.Begin(300,0);\n"
+           "15; Curve.Interpolate(# note\n);\n"
+           "25; Curve.End(// note\n);\n"
+           "$unit = rand(); $scaled = rand(5);\n"
+           "$valid = $unit + $scaled + pow(2,3);\n"
+           "$extra = abs(1,2);\n"
+           "$few = pow(1);\n"
+           "$negative = rand(-1);\n"
+           "$zero = rand(0);\n"
+           "$nan = rand(sqrt(-1));\n"
+           "$extra_rand = rand(1,2);\n"
+           "$tiny_limit = 1e-200 * 5e-124;\n";
+    for (int i = 0; i < 8; ++i) map << "$tiny = rand($tiny_limit);\n";
+    map << "100;\n";
+    map.close();
+    {
+        std::lock_guard<std::mutex> lock(diagnostic_log_mutex);
+        diagnostic_logs.clear();
+    }
+    kv_set_log_callback(diagnostic_log_callback);
+    MapHandle handle(kv_load_map_ex(fixture.map_path.u8string().c_str(), 25, 0));
+    kv_set_log_callback(nullptr);
+    check(handle.value != nullptr, "review format fixture loads");
+    KvMapSnapshot snapshot{};
+    if (!handle.value || !kv_get_map_snapshot(handle.value, KV_MAP_SNAPSHOT_VERSION,
+                                               &snapshot, sizeof(snapshot))) {
+        check(false, "review format snapshot is available");
+        return;
+    }
+    check(snapshot.curve_count == 3 && snapshot.curves[1].argument_count == 0 &&
+          snapshot.curves[2].argument_count == 0, "comments preserve zero-argument curve forms");
+    bool unit_in_range = false;
+    bool scaled_in_range = false;
+    size_t tiny_in_range = 0;
+    for (size_t i = 0; i < snapshot.variable_assignment_count; ++i) {
+        const auto& row = snapshot.variable_assignments[i];
+        if (row.value.kind != KV_VALUE_NUMBER) continue;
+        const auto name = map_string(snapshot, row.normalized_name);
+        const double value = row.value.number_value;
+        if (name == "unit") unit_in_range = value >= 0.0 && value < 1.0;
+        if (name == "scaled") scaled_in_range = value >= 0.0 && value < 5.0;
+        if (name == "tiny" && value == 0.0) ++tiny_in_range;
+    }
+    check(unit_in_range && scaled_in_range, "rand preserves the half-open intervals");
+    check(tiny_in_range == 8, "rand excludes the upper bound of the smallest positive interval");
+    const auto saw = [](std::string_view needle, std::string_view file) {
+        return std::any_of(diagnostic_logs.begin(), diagnostic_logs.end(), [&](const auto& log) {
+            return log.find(needle) != std::string::npos && log.find(file) != std::string::npos;
+        });
+    };
+    check(saw("abs expects one argument", "map.txt") &&
+          saw("pow expects two arguments", "map.txt") &&
+          saw("rand expects zero or one argument", "map.txt") &&
+          saw("rand upper bound must be positive and finite", "map.txt"),
+          "invalid math calls produce diagnostics");
+    check(saw("bufferCount must be a positive integer", "review-sound.csv") &&
+          saw("bufferCount must be a positive integer", "review-sound3d.csv"),
+          "both sound lists report explicit invalid counts");
+    const std::array<int, 7> expected{1, 1, 3, 1, 1, 1, 1};
+    check(snapshot.sound_list_count == 2 * expected.size(), "all sound source rows remain editable");
+    if (snapshot.sound_list_count != 2 * expected.size()) return;
+    for (size_t i = 0; i < snapshot.sound_list_count; ++i) {
+        check(snapshot.sound_list[i].buffer_count == expected[i % expected.size()],
+              "sound buffers use typed defaults and values");
+    }
+    const auto& target = snapshot.sound_list[3];
+    const auto& source = snapshot.source_files[target.metadata.source_file_index];
+    UpdateBatch update(map_string(snapshot, target.metadata.edit_id),
+                       map_string(snapshot, source.source_hash), "1", "bufferCount");
+    const auto bytes = [](const auto& path) {
+        std::ifstream input(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    KvEditReportSnapshot report{};
+    check(kv_edit_apply_to_memory_typed(handle.value, &update.batch, &report, sizeof(report)) &&
+          report.ok && bytes(sound) == original, "sound repair Apply leaves disk untouched");
+    check(kv_edit_commit_typed(handle.value, &report, sizeof(report)) && report.ok,
+          "sound repair Save succeeds");
+    auto corrected = original;
+    corrected.replace(corrected.find("abc"), 3, "1");
+    check(bytes(sound) == corrected && bytes(sound3d) == original,
+          "sound repair writes the explicit field and preserves comments and untouched lists");
+}
 
 struct MultiFieldUpdateBatch {
     std::string change_id;
@@ -2827,7 +3230,38 @@ const KvSignalAspectRow* find_signal_aspect_key(const KvMapSnapshot& snapshot,
     return nullptr;
 }
 
+void linear_continue_cursor_contract() {
+    struct Value {
+        bool continuation;
+        size_t* visits;
+        bool is_continue() const {
+            ++*visits;
+            return continuation;
+        }
+    };
+    struct Event {
+        double distance;
+        std::string_view key;
+        Value value;
+    };
+    constexpr size_t run = 4096;
+    size_t visits = 0;
+    std::vector<Event> events;
+    events.reserve(run);
+    for (size_t index = 0; index < run; ++index) {
+        events.push_back({static_cast<double>(index), "radius", {index != 1, &visits}});
+    }
+    own_track_geometry::TrackPointer cursor(events, "radius");
+    cursor.seeknext();
+    check(cursor.last_value() == -1, "leading Continue preserves the initial value");
+    while (cursor.last() < static_cast<int>(run / 2)) cursor.seeknext();
+    own_track_geometry::TrackPointer restored(events, "radius", cursor.last(), cursor.last_value());
+    while (restored.next() >= 0) restored.seeknext();
+    check(restored.last_value() == 1 && visits == run, "Continue checkpoint restores the explicit origin in linear work");
+}
+
 int geometry_projection_contract() {
+    linear_continue_cursor_contract();
     auto write_map = [](TempFixture& fixture, std::string_view body) {
         std::ofstream map(fixture.map_path, std::ios::binary | std::ios::trunc);
         map << "BveTs Map 2.02:utf-8\n" << body;
@@ -4479,6 +4913,53 @@ void curve_interpolate_edit_contract() {
     check(map_string(baseline, include_source.encoding) == "cp932" &&
               map_string(baseline, include_source.newline) == "crlf",
           "Curve.Interpolate fixture detects Shift-JIS and CRLF source fidelity");
+
+    {
+        const std::unique_ptr<KvEditReplay, decltype(&kv_edit_replay_free)> replay(
+            kv_edit_replay_create(handle.value), kv_edit_replay_free);
+        check(replay != nullptr, "v15 edit replay captures a loaded disk baseline");
+        KvEditReportSnapshot initial_report{};
+        const KvEditBatch initial_empty{};
+        void* initial_candidate = nullptr;
+        check(kv_edit_replay_prepare_typed(replay.get(), &initial_empty, &initial_candidate,
+                  &initial_report, sizeof(initial_report)) != 0 && initial_candidate &&
+                  initial_report.ok && initial_report.full_reparse_ok,
+              "first replay prepares an empty disk baseline");
+        kv_free(initial_candidate);
+        check(initial_report.report_revision == 1 && initial_report.ok,
+              "replay owns the empty-batch report after candidate release");
+        UpdateBatch update(edit_ids[2], source_hash, "0.125", "cant");
+        KvEditReportSnapshot report{};
+        MapHandle candidate(nullptr);
+        check(kv_edit_replay_prepare_typed(replay.get(), &update.batch,
+                  &candidate.value, &report, sizeof(report)) != 0 &&
+                  candidate.value && report.ok && report.full_reparse_ok,
+              "v15 replay prepares and validates an independent candidate");
+        KvMapSnapshot changed{};
+        if (candidate.value && kv_get_map_snapshot(candidate.value, KV_MAP_SNAPSHOT_VERSION,
+                                                   &changed, sizeof(changed))) {
+            check(changed.curve_count == 3 && map_string(changed, changed.curves[2].metadata.edit_id) ==
+                      edit_ids[2] && nearly_equal(changed.curves[2].cant.number_value, 0.125) &&
+                      changed.other_train_definition_count == 1 &&
+                      map_string(changed, changed.other_train_definitions[0].load_file_path.string_value) ==
+                      map_string(baseline, baseline.other_train_definitions[0].load_file_path.string_value),
+                  "replay keeps stable edit IDs and the loaded random evaluation seed");
+        } else {
+            check(false, "replay candidate exposes a typed map snapshot");
+        }
+        UpdateBatch invalid(edit_ids[2], source_hash, "invalid", "cant");
+        MapHandle blocked(nullptr);
+        check(kv_edit_replay_prepare_typed(replay.get(), &invalid.batch, &blocked.value,
+                  &report, sizeof(report)) != 0 && !report.ok && !blocked.value,
+              "blocked replay keeps the published map and existing candidate independent");
+        const KvEditBatch empty{};
+        MapHandle reset(nullptr);
+        check(kv_edit_replay_prepare_typed(replay.get(), &empty, &reset.value,
+                  &report, sizeof(report)) != 0 && reset.value && report.ok &&
+                  nearly_equal(baseline.curves[2].cant.number_value, 0.08) &&
+                  read_source(include_path) == include_before,
+              "empty replay restores the same baseline and leaves source bytes unchanged");
+    }
 
     {
         MapHandle fresh(kv_load_map_ex(
@@ -9198,6 +9679,142 @@ void signal_list_column_snapshot_contract() {
     }
 }
 
+void resource_list_comment_contract() {
+    TempFixture fixture;
+    const std::array<const char*, 5> files = {
+        "stations.csv", "structures.csv", "signals.csv", "sounds.csv", "sounds3d.csv"};
+    const std::array<std::string, 5> headers = {
+        "BveTs Station List 2.00\r\n",
+        "\xEF\xBB\xBF" "BveTs Structure List 2.00:utf-8\r\n",
+        "BveTs Signal Aspects List 2.00\r\n",
+        "BveTs Sound List 2.00:shift_jis\n",
+        "BveTs Sound List 2.00\r\n"};
+    const std::string station = u8"STA , \"車站, A\"  \t // retain  ";
+    const std::string structure = "pole , pole.x ,unknown  # ordinary";
+    const std::string other_structures =
+        "quoted,\"file#--kme--comment:\"\"inside\"\"\"\r\n"
+        "invalid,invalid.x #--kme--comment:\"invalid\\q\"\r\n";
+    const std::string first_glare = "  ,pole,, #--kme--comment:\"first\"\r\n"
+                                    "#--kme--comment:\"standalone\"\r\n";
+    const std::array<std::string, 5> original = {
+        headers[0] + station + "\r\n",
+        headers[1] + structure + " #--kme--comment:\"old\" #--kme--comment:\"effective\"\t\r\n" +
+            other_structures,
+        headers[2] + "aspect,pole,, #--kme--comment:\"main\"\r\n" + first_glare +
+            "  ,pole,, # note #--kme--comment:\"second\"",
+        headers[3] + "tone,tone.wav # plain #--kme--comment:\"\x93\xFA\x96\x7B\"\n",
+        headers[4] + "ambient,ambient.wav #--kme--comment:\"\"\t\r\n"};
+    for (size_t i = 0; i < files.size(); ++i) {
+        std::ofstream(fixture.directory / files[i], std::ios::binary) << original[i];
+    }
+    std::ofstream(fixture.map_path, std::ios::binary)
+        << "BveTs Map 2.02\nStation.Load('stations.csv');\n"
+           "Structure.Load('structures.csv');\nSignal.Load('signals.csv');\n"
+           "Sound.Load('sounds.csv');\nSound3D.Load('sounds3d.csv');\n0;\n100;\n";
+    const auto read_disk = [&](size_t i) {
+        std::ifstream input(fixture.directory / files[i], std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    };
+    const std::string annotation = u8"中文 #, \"quote\" \\path";
+    using Comments = std::array<std::string, 7>;
+    const auto valid_rows = [](const KvMapSnapshot& snapshot) {
+        return snapshot.station_list_count == 1 && snapshot.structure_model_count == 3 &&
+            snapshot.signal_aspect_count == 1 && snapshot.signal_aspects[0].glare_comments.count == 2 &&
+            snapshot.sound_list_count == 2 && !snapshot.sound_list[0].is_3d && snapshot.sound_list[1].is_3d;
+    };
+    const auto comments_match = [&](const KvMapSnapshot& snapshot, const Comments& expected) {
+        if (!valid_rows(snapshot)) return false;
+        const auto& signal = snapshot.signal_aspects[0];
+        return map_string(snapshot, snapshot.station_list[0].comment) == expected[0] &&
+            map_string(snapshot, snapshot.structure_models[0].comment) == expected[1] &&
+            map_string(snapshot, snapshot.structure_models[1].comment).empty() &&
+            map_string(snapshot, snapshot.structure_models[2].comment).empty() &&
+            map_string(snapshot, signal.comment) == expected[2] &&
+            map_string(snapshot, snapshot.string_refs[signal.glare_comments.offset]) == expected[3] &&
+            map_string(snapshot, snapshot.string_refs[signal.glare_comments.offset + 1]) == expected[4] &&
+            map_string(snapshot, snapshot.sound_list[0].comment) == expected[5] &&
+            map_string(snapshot, snapshot.sound_list[1].comment) == expected[6];
+    };
+    const auto get_snapshot = [](void* handle, KvMapSnapshot& snapshot) {
+        return handle && kv_get_map_snapshot(handle, KV_MAP_SNAPSHOT_VERSION, &snapshot, sizeof(snapshot));
+    };
+    const Comments baseline_comments{"", "effective", "main", "first", "second", u8"日本", ""};
+    {
+        MapHandle preview(kv_load_map_ex(fixture.path_utf8().c_str(), 25.0, KV_LOAD_PREVIEW));
+        KvMapSnapshot snapshot{};
+        check(get_snapshot(preview.value, snapshot) && comments_match(snapshot, baseline_comments),
+              "resource comments publish in preview with physical Signal ownership");
+    }
+
+    MapHandle handle(kv_load_map_ex(fixture.path_utf8().c_str(), 25.0, KV_LOAD_EDIT_METADATA));
+    KvMapSnapshot snapshot{};
+    const bool ready = get_snapshot(handle.value, snapshot) && comments_match(snapshot, baseline_comments);
+    check(ready, "resource comments publish with edit metadata");
+    if (!ready) return;
+    const std::array<KvRowMetadata, 5> rows = {
+        snapshot.station_list[0].metadata, snapshot.structure_models[0].metadata,
+        snapshot.signal_aspects[0].metadata, snapshot.sound_list[0].metadata, snapshot.sound_list[1].metadata};
+    std::array<std::string, 5> ids;
+    std::array<std::string, 5> hashes;
+    for (size_t i = 0; i < rows.size(); ++i) {
+        ids[i] = map_string(snapshot, rows[i].edit_id);
+        hashes[i] = map_string(snapshot, snapshot.source_files[rows[i].source_file_index].source_hash);
+    }
+    using Fields = std::vector<std::pair<std::string, std::string>>;
+    const auto apply = [&](size_t i, Fields fields) {
+        MultiFieldUpdateBatch update("comment-edit", ids[i], hashes[i], std::move(fields));
+        KvEditReportSnapshot report{};
+        return kv_edit_apply_to_memory_typed(handle.value, &update.batch, &report, sizeof(report)) &&
+            report.ok && report.full_reparse_ok && report.non_target_changed_count == 0;
+    };
+    check(!apply(0, {{"comment", "line\nbreak"}}) &&
+          !apply(2, {{"glareComment3", "missing"}}) &&
+          !apply(3, {{"comment", u8"\U0001F600"}}),
+          "invalid comment text, source row, and encoding are rejected");
+    check(apply(0, {{"comment", annotation}}) && apply(1, {{"comment", ""}}) &&
+          apply(2, {{"comment", annotation}, {"glareComment2", ""}}) &&
+          apply(3, {{"comment", "sound updated"}}) && apply(4, {{"comment", annotation}}),
+          "all five resource list comment updates pass semantic reparse");
+    const Comments updated{annotation, "", annotation, "first", "", "sound updated", annotation};
+    check(get_snapshot(handle.value, snapshot) && comments_match(snapshot, updated),
+          "resource comment working copy reflects only the targets");
+    for (size_t i = 0; i < files.size(); ++i) {
+        check(read_disk(i) == original[i], "comment Apply preserves resource list disk bytes");
+    }
+    KvEditReportSnapshot report{};
+    check(kv_edit_commit_typed(handle.value, &report, sizeof(report)) && report.ok,
+          "resource comment Save");
+    const std::string escaped = u8R"(#--kme--comment:"中文 #, \"quote\" \\path")";
+    const std::array<std::string, 5> expected = {
+        headers[0] + station + " " + escaped + "\r\n",
+        headers[1] + structure + "\t\r\n" + other_structures,
+        headers[2] + "aspect,pole,, " + escaped + "\r\n" + first_glare + "  ,pole,, # note",
+        headers[3] + "tone,tone.wav # plain #--kme--comment:\"sound updated\"\n",
+        headers[4] + "ambient,ambient.wav " + escaped + "\t\r\n"};
+    for (size_t i = 0; i < files.size(); ++i) {
+        check(read_disk(i) == expected[i], "comment Save changes only the expected suffix bytes");
+    }
+    MapHandle reloaded(kv_load_map_ex(fixture.path_utf8().c_str(), 25.0, KV_LOAD_EDIT_METADATA));
+    check(get_snapshot(reloaded.value, snapshot) && comments_match(snapshot, updated),
+          "resource comments survive reload");
+    if (!reloaded.value) return;
+    SimpleInsertBatch insert((fixture.directory / files[2]).u8string(), "signal-comment-insert",
+        {{"rowKind", "signal.aspect"}, {"signalAspectKey", "added"},
+         {"mainStructureKeyCount", "1"}, {"glareStructureKeyCount", "1"},
+         {"structureKey1", "pole"}, {"structureKey2", "pole"},
+         {"comment", "new main"}, {"glareComment1", "new glare"}});
+    const bool inserted = kv_edit_apply_to_memory_typed(
+        reloaded.value, &insert.batch, &report, sizeof(report)) && report.ok &&
+        get_snapshot(reloaded.value, snapshot);
+    const auto* added = inserted ? find_signal_aspect_key(snapshot, "added") : nullptr;
+    check(added && map_string(snapshot, added->comment) == "new main" &&
+          added->glare_comments.count == 1 &&
+          map_string(snapshot, snapshot.string_refs[added->glare_comments.offset]) == "new glare",
+          "new Signal main and glare rows can include comments in their first Apply");
+    check(kv_edit_reset_memory(reloaded.value) && read_disk(2) == expected[2],
+          "resource comment Revert retains the saved list");
+}
+
 void signal_list_column_shape_contract() {
     using Fields = std::vector<std::pair<std::string, std::string>>;
     const auto shape_fields = [](size_t main, const std::vector<std::string>& values) {
@@ -10946,6 +11563,142 @@ void pretrain_edit_contract() {
     }
 }
 
+void other_train_edit_contract() {
+    const auto write = [](const std::filesystem::path& path, const std::string& bytes) {
+        std::ofstream output(path, std::ios::binary | std::ios::trunc);
+        output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    };
+    const auto read = [](const std::filesystem::path& path) {
+        std::ifstream input(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    for (const bool cp932 : {false, true}) {
+        TempFixture fixture;
+        const auto child = fixture.directory / "events.txt";
+        const std::string child_path = child.u8string();
+        const std::string root = "BveTs Map 2.02:utf-8\n"
+            "0; Curve.SetGauge(1.067);\n"
+            "$train='Reverse'; $clock='8:13:30'; $brake=2;\n"
+            "Train[$train].Load('train.txt','0',-1);\n"
+            "Train.Add('Clock','train.txt','0',1);\n"
+            "Train['Seconds'].Load('train.txt','0',1);\n"
+            "include 'events.txt';\n500; Beacon.Put(1,0,0);\n";
+        const std::string header = cp932 ? "BveTs Map 2.02:shift_jis" :
+            "\xef\xbb\xbf" "BveTs Map 2.02:utf-8";
+        const std::string comment = cp932 ? "# \x93\xfa\x96\x7b" : u8"# 日本";
+        const std::string before = header + "\r\n" + comment + "\r\n"
+            "100;\r\ntRaIn[$train].EnAbLe($clock); // enable comment\r\n"
+            "150;\r\nTrain[$train].Stop($brake, // dwell comment\r\n"
+            "60, (1 + 1), 70); // stop comment\r\n"
+            "Train[$train].Stop(2,0,2,45);\r\n"
+            "250;\r\nTrain[$train].Stop(2,30,2,55);\r\n300;\r\n";
+        write(fixture.map_path, root);
+        write(child, before);
+        write(fixture.directory / "train.txt", "BveTs Train 1.01:utf-8\n");
+
+        const std::string path = fixture.path_utf8();
+        constexpr auto edit_profile = KV_LOAD_PREVIEW | KV_LOAD_EDIT_METADATA;
+        MapHandle handle(kv_load_map_ex(path.c_str(), 25.0, edit_profile));
+        KvMapSnapshot baseline{};
+        const bool loaded = handle.value && kv_get_map_snapshot(
+            handle.value, KV_MAP_SNAPSHOT_VERSION, &baseline, sizeof(baseline)) &&
+            baseline.other_train_definition_count == 3 &&
+            baseline.other_train_enable_count == 1 && baseline.other_train_stop_count == 3;
+        check(loaded, "other-train encoded Include loads with missing enables and zero-stop trains");
+        if (!loaded) continue;
+        check(baseline.other_train_definitions[0].direction.number_value == -1,
+              "other-train reverse definition survives parsing");
+        const std::string enable = map_string(baseline, baseline.other_train_enables[0].metadata.edit_id);
+        const std::string stop = map_string(baseline, baseline.other_train_stops[0].metadata.edit_id);
+        const std::string same_distance = map_string(
+            baseline, baseline.other_train_stops[1].metadata.edit_id);
+        const std::string hash = map_string(baseline,
+            baseline.source_files[baseline.other_train_stops[0].metadata.source_file_index].source_hash);
+        check(!enable.empty() && !stop.empty() && !same_distance.empty() && stop != same_distance,
+              "other-train stable IDs distinguish stops at the same mileage");
+        for (const auto& target_case : {std::make_pair(enable, "otherTrain.enable"),
+                                       std::make_pair(stop, "otherTrain.stop")}) {
+            KvEditTargetSnapshot target{};
+            check(kv_get_edit_target_typed(handle.value, utf8_view(target_case.first),
+                                           &target, sizeof(target)) &&
+                      target.source.include_stack.count >= 2 &&
+                      arena_view(target.string_data, target.string_size, target.row_kind) ==
+                          target_case.second,
+                  "other-train edit target exposes kind and Include provenance");
+        }
+        const auto memory = [&]() {
+            const char* raw = kv_get_source_text(handle.value, child_path.c_str());
+            const std::string result = raw ? raw : "";
+            kv_free_string(raw);
+            return result;
+        };
+        const auto apply = [&](const KvEditBatch& batch) {
+            KvEditReportSnapshot report{};
+            const bool ok = kv_edit_apply_to_memory_typed(handle.value, &batch, &report,
+                sizeof(report)) && report.ok && report.full_reparse_ok &&
+                report.non_target_changed_count == 0;
+            if (!ok) {
+                for (std::uint64_t i = 0; i < report.blocking_error_count; ++i) {
+                    std::cerr << arena_view(report.string_data, report.string_size,
+                                            report.blocking_errors[i]) << '\n';
+                }
+            }
+            return ok;
+        };
+        UpdateBatch move(enable, hash, "250", "distance");
+        check(apply(move.batch) && memory().find("tRaIn[$train].EnAbLe($clock);") != std::string::npos,
+              "other-train mileage move preserves the source statement and expressions");
+        check(kv_edit_reset_memory(handle.value), "other-train reset restores the encoded Include baseline");
+
+        UpdateBatch seconds(enable, hash, "29611.5", "time");
+        UpdateBatch dwell(stop, hash, "61", "stopTime");
+        check(apply(seconds.batch), "other-train enable clock changes to numeric seconds");
+        check(apply(dwell.batch), "other-train stop update uses the saved baseline hash");
+        const std::string edited = memory();
+        check(edited.find("tRaIn[$train].EnAbLe(29611.5); // enable comment") != std::string::npos &&
+                  edited.find("Stop($brake, // dwell comment") != std::string::npos &&
+                  edited.find("61, (1 + 1), 70); // stop comment") != std::string::npos,
+              "other-train parameter edits preserve the key and untouched argument text");
+        SimpleEditBatch remove(same_distance, KV_EDIT_DELETE, hash);
+        check(apply(remove.batch) && memory().find("Stop(2,0,2,45)") == std::string::npos,
+              "other-train delete affects the selected same-mileage stop");
+        SimpleInsertBatch clock(child_path, "add-clock",
+            {{"rowKind", "otherTrain.enable"}, {"trainKey", "Clock"},
+             {"distance", "250"}, {"time", "9:00:00"}});
+        SimpleInsertBatch numeric(child_path, "add-seconds",
+            {{"rowKind", "otherTrain.enable"}, {"trainKey", "Seconds"},
+             {"distance", "250"}, {"time", "950.25"}});
+        SimpleInsertBatch new_stop(child_path, "add-stop",
+            {{"rowKind", "otherTrain.stop"}, {"trainKey", "Clock"}, {"distance", "250"},
+             {"decelerate", "1.5"}, {"stopTime", "0"}, {"accelerate", "2"}, {"speed", "45"}});
+        check(apply(clock.batch) && apply(numeric.batch) && apply(new_stop.batch),
+              "other-train creates both enable forms and a first stop");
+        check(read(child) == before && read(fixture.map_path) == root,
+              "other-train memory Apply leaves physical sources intact");
+        KvEditReportSnapshot saved{};
+        check(kv_edit_commit_typed(handle.value, &saved, sizeof(saved)) &&
+                  saved.ok && saved.full_reparse_ok && saved.changed_file_count == 1,
+              "other-train Save writes one physical source");
+        const std::string committed = read(child);
+        check(committed.find(header + "\r\n" + comment + "\r\n") == 0 &&
+                  committed.find("Train['Clock'].Enable('09:00:00');\r\n") != std::string::npos &&
+                  committed.find("Train['Seconds'].Enable(950.25);\r\n") != std::string::npos &&
+                  read(fixture.map_path) == root,
+              "other-train writeback preserves encoding, BOM, line endings and parent");
+
+        MapHandle reloaded(kv_load_map_ex(path.c_str(), 25.0, edit_profile));
+        KvMapSnapshot snapshot{};
+        check(reloaded.value && kv_get_map_snapshot(
+                  reloaded.value, KV_MAP_SNAPSHOT_VERSION, &snapshot, sizeof(snapshot)) &&
+                  snapshot.other_train_enable_count == 3 && snapshot.other_train_stop_count == 3 &&
+                  snapshot.other_train_enables[0].time.kind == KV_VALUE_NUMBER &&
+                  snapshot.other_train_enables[0].time.number_value == 29611.5 &&
+                  snapshot.other_train_stops[0].stop_time.number_value == 61 &&
+                  snapshot.beacon_count == 1,
+              "other-train source values and the non-target beacon survive reload");
+    }
+}
+
 void creator_message_contract() {
     const auto write = [](const std::filesystem::path& path, const std::string& bytes) {
         std::ofstream output(path, std::ios::binary | std::ios::trunc);
@@ -11274,9 +12027,146 @@ void creator_message_contract() {
     }
 }
 
+void edit_batch_input_contract() {
+    TempFixture fixture;
+    const auto path = fixture.path_utf8();
+    MapHandle map(kv_load_map_ex(path.c_str(), 25.0, KV_LOAD_EDIT_METADATA));
+    check(map.value != nullptr, "edit batch input fixture loads");
+    if (!map.value) return;
+
+    const auto insert = [&](const char* kind) {
+        return SimpleInsertBatch(path, "deduplicated-message",
+            {{"rowKind", kind}, {"content", "typed edit batch"}});
+    };
+    auto first = insert("creator.message");
+    const auto duplicate = [&](const SimpleInsertBatch& other) {
+        std::vector<KvEditField> fields = first.fields;
+        fields.insert(fields.end(), other.fields.begin(), other.fields.end());
+        KvEditChange changes[] = {first.change, other.change};
+        changes[1].fields.offset = first.fields.size();
+        const KvEditBatch batch{changes, 2, fields.data(), fields.size()};
+        KvEditReportSnapshot report{};
+        check(kv_edit_dry_run_typed(map.value, &batch, &report, sizeof(report)) != 0,
+              "duplicate edit batch returns a report");
+        return report;
+    };
+    const auto identical = duplicate(first);
+    check(identical.ok && identical.full_reparse_ok && identical.insert_count == 1,
+          "identical edit entries collapse before full reparse");
+    const auto check_conflict = [&](const SimpleInsertBatch& other, const char* message) {
+        const auto report = duplicate(other);
+        check(!report.ok && edit_report_has_error_prefix(
+            report, "conflicting duplicate editId in one edit batch"), message);
+    };
+    check_conflict(insert("include"), "different insert row kinds conflict");
+    SimpleInsertBatch paired(path, "deduplicated-message",
+        {{"rowKind", "creator.message"}, {"content", "typed edit batch"}, {"repeaterPairId", "pair"}});
+    check_conflict(paired, "different Repeater pair identities conflict");
+    auto confirmed = insert("creator.message");
+    confirmed.change.flags = KV_EDIT_CHANGE_CONFIRM_REPEATER_CHANGE_POINT;
+    check_conflict(confirmed, "different Repeater confirmation flags conflict");
+    const std::string left_key = "a\nb", left_boundary = "c";
+    const std::string right_key = "a", right_boundary = "b\nc";
+    auto unambiguous = insert("creator.message");
+    first.change.distance_resolution_key = utf8_view(left_key);
+    first.change.distance_boundary_token = utf8_view(left_boundary);
+    unambiguous.change.distance_resolution_key = utf8_view(right_key);
+    unambiguous.change.distance_boundary_token = utf8_view(right_boundary);
+    check_conflict(unambiguous, "line breaks cannot alias adjacent duplicate-comparison fields");
+
+    SimpleInsertBatch duplicate_field(path, "duplicate-field",
+        {{"rowKind", "creator.message"}, {"content", "a"}, {"content", "b"}});
+    KvEditReportSnapshot report{};
+    check(!kv_edit_dry_run_typed(map.value, &duplicate_field.batch, &report, sizeof(report)) &&
+          std::string_view(kv_get_last_error()).find("duplicate field: content") != std::string_view::npos,
+          "duplicate typed field names are rejected at the ABI boundary");
+    auto raw = insert("structure.put");
+    const std::string replacement = "Structure['pole'].Put0(0,0,0);";
+    raw.change.replacement_statement = utf8_view(replacement);
+    check(kv_edit_dry_run_typed(map.value, &raw.batch, &report, sizeof(report)) &&
+          !report.ok && edit_report_has_error_prefix(report, "edit change failed for") &&
+          report.preview_snippet_count == 0 && !report.full_reparse_ok,
+          "raw map insert cannot bypass structured validation");
+}
+
+void working_copy_disk_baseline_contract() {
+    TempFixture fixture;
+    const auto child = fixture.directory / "guard-child.txt";
+    const std::string bytes = "BveTs Map 2.02:utf-8\r\n50;\r\nStructure['pole'].Put(0,1,0,0,0,0,0,0,0);\r\n";
+    const auto write = [](const std::filesystem::path& path, const std::string& text) {
+        std::ofstream file(path, std::ios::binary | std::ios::trunc);
+        file << text;
+        file.close();
+        if (!file) throw std::runtime_error("could not write disk-baseline fixture");
+    };
+    write(fixture.map_path, "BveTs Map 2.02:utf-8\r\nStructure.Load('structures.csv');\r\ninclude 'guard-child.txt';\r\n");
+    write(child, bytes);
+
+    const auto path = fixture.path_utf8();
+    MapHandle map(kv_load_map_ex(path.c_str(), 25.0, KV_LOAD_EDIT_METADATA));
+    KvMapSnapshot baseline{};
+    if (!kv_get_map_snapshot(map.value, KV_MAP_SNAPSHOT_VERSION, &baseline, sizeof(baseline)) ||
+        baseline.structure_put_count != 1) {
+        check(false, "disk-baseline fixture has one included Structure.Put");
+        return;
+    }
+    const auto& metadata = baseline.structure_puts[0].metadata;
+    const std::string id = map_string(baseline, metadata.edit_id);
+    const std::string hash = map_string(baseline, baseline.source_files[metadata.source_file_index].source_hash);
+    const auto read = [&] {
+        std::ifstream file(child, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    KvEditReportSnapshot report{};
+    const auto apply = [&](const std::string& value, const std::string& expected) {
+        UpdateBatch edit(id, expected, value);
+        return kv_edit_apply_to_memory_typed(map.value, &edit.batch, &report, sizeof(report)) != 0 && report.ok;
+    };
+    check(apply("2", hash) && apply("3", hash) && read() == bytes,
+          "repeated Include Apply accepts its disk baseline and leaves disk bytes intact");
+    KvEditTargetSnapshot target{};
+    if (!kv_get_edit_target_typed(map.value, utf8_view(id), &target, sizeof(target))) {
+        check(false, "Include target remains available after repeated Apply");
+        return;
+    }
+    const std::string working_hash(arena_view(target.string_data, target.string_size, target.source_hash));
+    check(working_hash != hash &&
+          arena_view(target.string_data, target.string_size, target.expected_source_hash) == hash,
+          "working-copy sourceHash differs from the disk expectedSourceHash");
+    check(!apply("4", working_hash) &&
+          edit_report_has_error_prefix(report, "source file changed externally"),
+          "working-copy hash cannot substitute for the disk baseline");
+    const std::string external = bytes + "# external edit\r\n";
+    write(child, external);
+    check(!apply("5", hash) && edit_report_has_error_prefix(report, "source file changed externally") &&
+          !apply("5", "") && edit_report_has_error_prefix(report, "source file changed externally"),
+          "external Include changes block Apply with explicit and default baselines");
+    check(kv_edit_commit_typed(map.value, &report, sizeof(report)) && !report.ok && read() == external,
+          "external Include changes block Save and preserve outside edits");
+    check(!kv_edit_reset_memory(map.value) &&
+          std::string_view(kv_get_last_error()).find("full Reload is required") != std::string_view::npos,
+          "Revert requires a full Reload after an external Include change");
+
+    MapHandle reloaded(kv_load_map_ex(path.c_str(), 25.0, KV_LOAD_EDIT_METADATA));
+    const bool reloaded_baseline =
+        kv_get_map_snapshot(reloaded.value, KV_MAP_SNAPSHOT_VERSION, &baseline, sizeof(baseline)) &&
+          baseline.structure_put_count == 1 && baseline.structure_puts[0].x == 1.0 &&
+          read() == external;
+    check(reloaded_baseline, "Reload sees the external Include baseline");
+    if (!reloaded_baseline) return;
+    UpdateBatch fresh(map_string(baseline, baseline.structure_puts[0].metadata.edit_id), "", "6");
+    check(kv_edit_apply_to_memory_typed(reloaded.value, &fresh.batch, &report, sizeof(report)) && report.ok &&
+          kv_edit_commit_typed(reloaded.value, &report, sizeof(report)) && report.ok &&
+          read().find("Put(0,6,0,0,0,0,0,0,0);\r\n# external edit\r\n") != std::string::npos,
+          "Save after Reload uses the fresh Include baseline and preserves the external comment");
+}
+
 int edit_contract() {
+    edit_batch_input_contract();
+    working_copy_disk_baseline_contract();
     creator_message_contract();
     pretrain_edit_contract();
+    other_train_edit_contract();
     untouched_object_key_contract();
     section_sparse_bounds_contract();
     repeater_section_field_rejection_contract();
@@ -11291,6 +12181,7 @@ int edit_contract() {
     legacy_fog_edit_contract();
     other_track_key_argument_layout_contract();
     signal_list_append_layout_contract();
+    resource_list_comment_contract();
     signal_list_column_shape_contract();
     signal_list_multiple_glare_contract();
     multiline_statement_removal_contract();
@@ -11356,9 +12247,20 @@ int edit_contract() {
             map_string(baseline, other.metadata.edit_id);
         const KvSourceFileRow& other_source =
             baseline.source_files[other.metadata.source_file_index];
+        const std::string other_source_hash = map_string(baseline, other_source.source_hash);
+        const auto check_parameter = [&](const char* field, const char* value,
+                                         bool expected, const char* description) {
+            UpdateBatch candidate(other_edit_id, other_source_hash, value, field);
+            KvEditReportSnapshot report{};
+            check(kv_edit_dry_run_typed(handle.value, &candidate.batch, &report, sizeof(report)) &&
+                  (report.ok != 0) == expected, description);
+        };
+        check_parameter("parameter01", "0", false, "leading-zero same-value update is rejected");
+        check_parameter("parameter01", "4.25", false, "leading-zero changed value is rejected");
+        check_parameter("parameter999999999999999999999999", "4.25", false,
+                        "unrepresentable other-track parameter index is rejected");
         UpdateBatch other_update(
-            other_edit_id, map_string(baseline, other_source.source_hash),
-            "4.25", "parameter0");
+            other_edit_id, other_source_hash, "4.25", "parameter0");
         KvEditReportSnapshot other_report{};
         {
             std::lock_guard<std::mutex> lock(diagnostic_log_mutex);
@@ -12328,6 +13230,57 @@ void clear_diagnostics() {
     diagnostic_logs.clear();
 }
 
+void map_argument_dispatch_contract() {
+    TempFixture fixture;
+    {
+        std::ofstream map(fixture.map_path, std::ios::binary | std::ios::trunc);
+        map << "BveTs Map 2.02:utf-8\n"
+               "0;\n"
+               "Beacon[0].Put(1, 0); Beacon.Put(1, 0);\n"
+               "Irregularity[0].Change(1, 2, 3, 4, 5);\n"
+               "Legacy[0].Fog(100, 200, 0.1, 0.2);\n"
+               "Light[0].Ambient(0.1, 0.2); Light[0].Diffuse(0.1, 0.2);\n"
+               "Light[0].Direction(1);\n"
+               "Train['unused'].Add('train.txt', '0', 1);\n"
+               "Light.Ambient(0.1, 0.2, 0.3); Light.Diffuse(0.4, 0.5, 0.6); Light.Direction(1, 2);\n"
+               "Curve[0].SetGauge(); Curve.SetCenter(null); Curve.Gauge(1.067);\n"
+               "Section[0].SetSpeedLimit(); Section[0].Begin(0, 1); Section.BeginNew(0, 1);\n"
+               "Track['1'].Position(2, 0); Track['1'].X.Interpolate();\n"
+               "20; Beacon.Put(1, 0, 42); Irregularity.Change(1, 2, 3, 4, 5, 6);\n"
+               "Legacy.Fog(100, 200, 0.1, 0.2, 0.3);\n"
+               "100;\n";
+        check(static_cast<bool>(map), "map dispatch fixture write");
+    }
+    kv_set_log_callback(diagnostic_log_callback);
+    for (const auto profile : {KV_LOAD_PREVIEW, KV_LOAD_EDIT_METADATA}) {
+        clear_diagnostics();
+        MapHandle handle(kv_load_map_ex(fixture.path_utf8().c_str(), 25.0, profile));
+        KvMapSnapshot view{};
+        const bool loaded = handle.value &&
+            kv_get_map_snapshot(handle.value, KV_MAP_SNAPSHOT_VERSION, &view, sizeof(view));
+        check(loaded, "map dispatch fixture loads through trailing valid statements");
+        if (!loaded) continue;
+        check(view.beacon_count == 1 && view.beacons[0].send_data.number_value == 42 &&
+                  view.irregularity_count == 1 && view.legacy_fog_count == 1 &&
+                  view.light_ambient_count == 1 && view.light_diffuse_count == 1 &&
+                  view.light_direction_count == 1 && view.other_train_definition_count == 0,
+              "fixed handlers consume only complete real argument lists");
+        check(view.curve_count == 3 && view.curves[0].argument_count == 0 &&
+                  view.curves[0].radius.kind == KV_VALUE_NULL &&
+                  view.curves[1].argument_count == 1 && view.curves[1].radius.kind == KV_VALUE_NULL &&
+                  view.section_speed_limit_count == 1 && view.section_begin_count == 2 &&
+                  view.other_track_change_count == 2,
+              "compatibility slots keep their original shape and official keyed rows load");
+        check(diagnostics_contain("map.txt:3:") &&
+                  diagnostics_contain("Parameter count error") &&
+                  diagnostics_contain("An element key is not allowed") &&
+                  diagnostics_contain("Ignoring an element key retained for compatibility") &&
+                  diagnostics_contain("A null curve parameter is accepted for compatibility"),
+              "dispatch diagnostics distinguish malformed and compatible source with locations");
+    }
+    kv_set_log_callback(nullptr);
+}
+
 void light_contract() {
     kv_set_log_callback(diagnostic_log_callback);
     TempFixture fixture;
@@ -13158,15 +14111,20 @@ int main(int argc, char** argv) {
     }
     const std::string mode = argv[1];
     if (mode == "snapshot") {
+        bounded_tasks_contract();
         finite_distance_contract();
         snapshot_contract();
         signal_list_column_snapshot_contract();
         include_distance_scope_contract();
+        map_argument_dispatch_contract();
         light_contract();
         return failures == 0 ? 0 : 1;
     }
     if (mode == "geometry") return geometry_projection_contract() == 0 ? 0 : 1;
-    if (mode == "edit") return edit_contract() == 0 ? 0 : 1;
+    if (mode == "edit") {
+        review_format_contract();
+        return edit_contract() == 0 && failures == 0 ? 0 : 1;
+    }
     if (mode == "slop") {
         untouched_object_key_contract();
         section_sparse_bounds_contract();

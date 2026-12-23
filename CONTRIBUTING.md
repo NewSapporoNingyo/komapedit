@@ -72,7 +72,7 @@ Regardless of whether AI tools are used, the non-negotiable constraints in [`AGE
 - Preserve the three runtime components—`maploader.dll`, `model_loader.dll`, and `komapedit.exe`—and their versioned C ABIs. Do not let STL types, C++ classes, or exceptions cross the C ABI boundary.
 - Implement only official BVE syntax; do not add private route syntax extensions. When reading or writing route files, preserve encoding, BOM, line endings, Include statements, comments, and statement order. If you need to add support for older BVE versions or maps from other train simulation games, please contact the maintainers first.
 - Map editing must be implemented through the shared, strongly typed, source-backed editing pipeline. Do not reparse route source in GUI code, and do not duplicate string rewrite logic in UI features.
-- Visible UI text must be updated across all five supported languages simultaneously: English, Simplified Chinese, Traditional Chinese (Hong Kong), Traditional Chinese (Taiwan), and Japanese.
+- Update visible UI text in all six languages together (English, Simplified Chinese, Traditional Chinese for Hong Kong and Taiwan, Japanese, and Korean).
 - Do not modify third-party source code in `third_party`. Adding new dependencies requires clear justification, CMake integration, documentation updates, and license notice updates.
 - Avoid redundant I/O, per-frame rebuilds, and accidental O(n²) operations. Any performance claims must provide before-and-after benchmark data under identical conditions.
 
@@ -132,7 +132,7 @@ ctest --test-dir build --output-on-failure
 - [ ] I have confirmed that this change does not duplicate existing functionality.
 - [ ] The changes comply with `AGENTS.md` and the Developer Guide.
 - [ ] The Debug build succeeded, relevant tests passed, and validation methods have been described.
-- [ ] If visible UI text was changed, all five supported UI languages have been updated simultaneously.
+- [ ] If visible UI text was changed, all six supported UI languages have been updated simultaneously.
 - [ ] Documentation has been updated where necessary.
 - [ ] No build artifacts, generated files, local paths, or unrelated changes are included.
 
@@ -212,7 +212,7 @@ Whether AI coding tools were used, and for which parts.
 - 保留 `maploader.dll`、`model_loader.dll` 和 `komapedit.exe` 三个运行时组件及其带版本的 C ABI。请勿让 STL 类型、C++ 类或异常跨越 C ABI 边界。
 - 只实现官方 BVE 语法，不要添加私有的线路语法扩展。读写线路文件时，请保留编码、BOM、换行符、Include、注释和语句顺序。若需要加入对旧版BVE或其它铁路模拟游戏内的地图的支持，请先联系开发者。
 - 地图编辑必须通过共享的强类型、源码驱动编辑管线实现。请勿在 GUI 中重新解析线路源码，也不要在界面功能中重复编写字符串改写逻辑。
-- 可见的界面文本须同时更新英语、中文（简体、香港繁体、台湾繁体）和日语5种语言。
+- 可见界面文本须同步更新英语、简体中文、香港繁体中文、台湾繁体中文、日语和韩语六种版本。
 - 请勿修改 `third_party` 中的第三方源码。新增依赖需要明确的理由、CMake 集成、文档以及许可证声明的更新。
 - 避免重复 I/O、逐帧重建和意外的 O(n²) 运算。性能改进的结论需要在相同条件下提供前后对比数据。
 
@@ -272,7 +272,7 @@ ctest --test-dir build --output-on-failure
 - [ ] 我已确认该变更没有重复实现已有功能。
 - [ ] 变更遵守 `AGENTS.md` 和开发者指南。
 - [ ] Debug 构建成功，相关测试通过，并已说明验证方式。
-- [ ] 如有可见界面文本变更，已同步更新全部五种界面语言。
+- [ ] 如有可见界面文本变更，已同步更新全部六种界面语言。
 - [ ] 如有需要，已更新文档。
 - [ ] 不包含构建产物、生成文件、本地路径或无关变更。
 
@@ -352,7 +352,7 @@ AI ツールの使用有無にかかわらず、[`AGENTS.md`](AGENTS.md) に記�
 - `maploader.dll`、`model_loader.dll`、`komapedit.exe` の 3 つのランタイムコンポーネントと、それぞれのバージョン付き C ABI を維持してください。STL 型、C++ クラス、例外が C ABI の境界を越えないようにしてください。
 - 公式の BVE 構文のみを実装し、独自の路線構文拡張を追加しないでください。路線ファイルの読み書き時には、文字コード、BOM、改行コード、Include、コメント、文の順序を保持してください。旧バージョンの BVE や他の鉄道シミュレーションゲームのマップ対応を追加する必要がある場合は、まずメンテナーにご相談ください。
 - マップ編集は、共有の静的型付けされたソース主導の編集パイプラインを経由して実装する必要があります。GUI 内で路線ソースを再解析したり、UI 機能側で文字列の書き換えロジックを重複して記述したりしないでください。
-- 表示される UI テキストは、英語、中国語（簡体字、香港繁体字、台湾繁体字）、日本語の 5 言語すべてを同時に更新する必要があります。
+- UI に表示するテキストは、英語、中国語（簡体字、香港繁体字、台湾繁体字）、日本語、韓国語の 6 言語すべてで同時に更新してください。
 - `third_party` にあるサードパーティーのソースコードは変更しないでください。新しい依存関係を追加するには、明確な理由、CMake への統合、ドキュメントの更新、およびライセンス表記の更新が必要です。
 - 重複した I/O、毎フレームの再構築、意図しない O(n²) の演算を避けてください。パフォーマンス改善を主張する場合は、同一条件下での変更前後の比較データを提示する必要があります。
 
@@ -412,6 +412,6 @@ ctest --test-dir build --output-on-failure
 - [ ] この変更が既存の機能と重複していないことを確認した。
 - [ ] 変更内容が `AGENTS.md` および開発者ガイドに準拠している。
 - [ ] Debug ビルドが成功し、関連するテストに合格し、検証方法が記載されている。
-- [ ] 表示される UI テキストを変更した場合、サポートされている 5 つの UI 言語すべてを同時に更新した。
+- [ ] 表示される UI テキストを変更した場合、サポートされている 6 つの UI 言語すべてを同時に更新した。
 - [ ] 必要に応じてドキュメントを更新した。
 - [ ] ビルド成果物、生成ファイル、ローカルパス、または無関係な変更が含まれていない。

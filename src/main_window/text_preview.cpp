@@ -76,7 +76,7 @@ std::string decode_preview_bytes(const std::string& bytes, std::string& encoding
     try {
         encoding = "utf-8";
         return decode_text_bytes(bytes, encoding);
-    } catch (...) {
+    } catch (const InvalidUtf8&) {
         encoding = "cp932";
         return decode_text_bytes(bytes, encoding);
     }
@@ -260,7 +260,7 @@ void App::open_text_preview_for_distance_resolution(const DistanceResolutionRequ
     open_text_preview(request.source_file, true);
     if (!text_preview_.open || text_preview_.file_path != request.source_file ||
         !text_preview_.error.empty()) {
-        KME_ADD_LOG("[error]unable to open the requested distance "
+        KME_ADD_LOG(LogSeverity::Error, "unable to open the requested distance "
                 "source file for boundary selection: " + request.source_file);
         cancel_distance_resolution_workflow();
         return;
